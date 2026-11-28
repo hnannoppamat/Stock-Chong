@@ -60,13 +60,11 @@ const PAYMENT_METHODS: AccountingPaymentMethod[] = [
   "บัตรเครดิต",
 ];
 
-const QUICK_PASTE_SAMPLE_STAFF = `ประเภทกระเป๋าเป้สีหวาน
-รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿
-รหัส 3086 สีครีม8ใบ, น้ำตาล12ใบ 250฿`;
+const QUICK_PASTE_SAMPLE_STAFF = `เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10, 200
+3086, เป้สีหวาน, ครีม8, น้ำตาล12, 250`;
 
-const QUICK_PASTE_SAMPLE_OWNER = `ประเภทกระเป๋าเป้สีหวาน
-รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿ ทุน85
-รหัส 3086 สีครีม8ใบ, น้ำตาล12ใบ 250฿ ทุน110`;
+const QUICK_PASTE_SAMPLE_OWNER = `เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10, 200, 85
+3086, เป้สีหวาน, ครีม8, น้ำตาล12, 250, 110`;
 
 function getTodayIso(): string {
   const now = new Date();
@@ -130,14 +128,30 @@ function resolveColorHex(colorName: string): string {
   return "#C084FC";
 }
 
+function cleanSkuToken(raw: string): string {
+  return raw
+    .replace(/^รหัส(?:สินค้า)?\s*[:：#-]?\s*/i, "")
+    .replace(/^#+|#+$/g, "")
+    .trim();
+}
+
 function normalizeSku(raw: string): string {
-  return raw.trim().toLowerCase();
+  return cleanSkuToken(raw).toLowerCase();
 }
 
 function parseNumericPrice(raw: string): number {
   const cleaned = raw.replace(/[฿,\sบาท]+/gi, "").trim();
   if (!cleaned) return NaN;
   return Number(cleaned);
+}
+
+function parsePurePriceCol(raw: string): number {
+  const stripped = raw
+    .replace(/^(?:ราคาขาย|ราคาทุน|ต้นทุน|ราคา|ทุน)\s*[:：=]?\s*/i, "")
+    .replace(/[฿,\sบาท]+/gi, "")
+    .trim();
+  if (!stripped || !/^\d+(?:\.\d+)?$/.test(stripped)) return NaN;
+  return Number(stripped);
 }
 
 function parseQuantityCount(raw: string): number {
@@ -154,25 +168,36 @@ function cleanColorLabel(raw: string): string {
   return trimmed;
 }
 
-function parseInlineColorCounts(
+function parseColorQtyField(
   raw: string
 ): Array<{ colorName: string; quantity: number }> | null {
-  const segments = raw
-    .split(/[\/|;+]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (segments.length === 0) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
 
-  const parsed: Array<{ colorName: string; quantity: number }> = [];
-  for (const seg of segments) {
-    const match = seg.match(/^([^\d:=x×]+?)\s*[:=x×]?\s*(\d+)\s*(?:ใบ|ชิ้น)?$/i);
-    if (!match) return null;
-    const colorName = cleanColorLabel(match[1]);
-    const quantity = Math.floor(Number(match[2]));
-    if (!colorName || !Number.isFinite(quantity) || quantity <= 0) return null;
-    parsed.push({ colorName, quantity });
+  const pairs: Array<{ colorName: string; quantity: number }> = [];
+  // Matches: "ดำ10ใบ", "สีดำ 10 ใบ", "ดำ+10", "ดำ:10", "ดำx10", "ดำ10 ฟ้า5 ชมพู10", "ดำ10/ฟ้า5", "ดำ10+ฟ้า5"
+  const regex =
+    /(?:^|[\s,;\/|+])(สี?[^\s,;\/|+\d:=x×]+)\s*(?:\+|[:=x×])?\s*(\d+)\s*(?:ใบ|ชิ้น)?(?=$|[\s,;\/|+])/gi;
+  let m: RegExpExecArray | null;
+  let matchedChars = 0;
+
+  while ((m = regex.exec(trimmed)) !== null) {
+    const colorName = cleanColorLabel(m[1]);
+    const quantity = Math.floor(Number(m[2]));
+    if (colorName && Number.isFinite(quantity) && quantity > 0) {
+      pairs.push({ colorName, quantity });
+      matchedChars += m[0].length;
+    }
   }
-  return parsed.length > 0 ? parsed : null;
+
+  if (pairs.length === 0) return null;
+
+  // Ensure the field did not contain unrelated junk tokens
+  const residual = trimmed.replace(regex, "").replace(/[\s,;\/|+]+/g, "");
+  if (residual.length > 0 && matchedChars === 0) return null;
+  if (residual.length > 0) return null;
+
+  return pairs;
 }
 
 function extractNaturalColorCounts(text: string): {
@@ -359,7 +384,9 @@ export function StockInModal({
       const lower = trimmed.toLowerCase();
       if (
         idx === 0 &&
-        ((lower.includes("ประเภท") && lower.includes("รหัส") && trimmed.includes(",")) ||
+        ((lower.includes("ประเภท") &&
+          lower.includes("รหัส") &&
+          (trimmed.includes(",") || trimmed.includes("\t"))) ||
           (lower.includes("category") && lower.includes("sku")))
       ) {
         return;
@@ -367,7 +394,304 @@ export function StockInModal({
 
       let workingLine = trimmed;
 
-      // 1. Check combined line: "ประเภทกระเป๋าเป้สีหวาน รหัส 3085 ..."
+      // 1. Primary format: Comma/Tab-delimited
+      // Supports:
+      //   "เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10 [, 200] [, 85]"
+      //   "3085, เป้สีหวาน, ดำ10, ฟ้า10 [, 200] [, 85]"
+      //   "เป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200 [, 85]"
+      const hasDelim = workingLine.includes("\t") || workingLine.includes(",");
+      if (hasDelim && !/^รหัส/i.test(workingLine)) {
+        const cols = (
+          workingLine.includes("\t")
+            ? workingLine.split("\t")
+            : workingLine.split(",")
+        )
+          .map((c) => c.trim())
+          .filter((c) => c.length > 0);
+
+        const isSkuLike = (rawCol: string): boolean => {
+          const trimmedCol = rawCol.trim();
+          if (!trimmedCol) return false;
+          if (/^(?:ประเภท|หมวดหมู่|หมวด)/i.test(trimmedCol)) return false;
+          if (/^รหัส/i.test(trimmedCol)) return true;
+          const cleaned = cleanSkuToken(trimmedCol);
+          if (!cleaned) return false;
+          if (productBySku.has(normalizeSku(cleaned))) return true;
+          // Code-like: contains digit(s) and no Thai letters (e.g. "3085", "3085#", "70959-EC", "A-12")
+          return /\d/.test(cleaned) && !/[ก-๙]/.test(cleaned);
+        };
+
+        // Legacy 6-7 col format: ประเภท, รหัส, ชื่อสินค้า, สี(ไม่มีตัวเลข), จำนวน, ราคาขาย [, ทุน]
+        const looksLikeLegacy6Col =
+          cols.length >= 6 &&
+          !/\d/.test(cols[3]) &&
+          Number.isFinite(parseQuantityCount(cols[4])) &&
+          parseQuantityCount(cols[4]) > 0 &&
+          Number.isFinite(parsePurePriceCol(cols[5]));
+
+        if (looksLikeLegacy6Col) {
+          const [
+            rawCategory,
+            rawSku,
+            rawName,
+            rawColor,
+            rawQty,
+            rawSell,
+            rawOptCost,
+          ] = cols;
+          const sku = cleanSkuToken(rawSku);
+          const matchedProduct = productBySku.get(normalizeSku(sku));
+          const category =
+            rawCategory
+              .replace(/^(?:ประเภท|หมวดหมู่|หมวด)\s*[:：-]?\s*/i, "")
+              .trim() ||
+            matchedProduct?.category ||
+            currentCategory;
+          currentCategory = category;
+          const name =
+            rawName.trim() || matchedProduct?.name || `${category} ${sku}`;
+          const colorName = cleanColorLabel(rawColor) || "คละสี";
+          const quantity = parseQuantityCount(rawQty);
+          const sellPrice = parsePurePriceCol(rawSell);
+          const parsedOptCost =
+            isOwner && rawOptCost !== undefined && rawOptCost.trim() !== ""
+              ? parsePurePriceCol(rawOptCost)
+              : undefined;
+
+          rows.push({
+            rowKey: `${idx + 1}-0`,
+            lineNumber: idx + 1,
+            rawLine: trimmed,
+            category,
+            sku,
+            name,
+            colorName,
+            quantity: Number.isFinite(quantity) ? quantity : 0,
+            sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
+            parsedCostThb:
+              isOwner &&
+              parsedOptCost !== undefined &&
+              Number.isFinite(parsedOptCost)
+                ? parsedOptCost
+                : isOwner &&
+                    matchedProduct &&
+                    matchedProduct.landedCostThb > 0
+                  ? matchedProduct.landedCostThb
+                  : undefined,
+            matchedProduct,
+            error: !sku ? "ไม่มีรหัสสินค้า" : undefined,
+          });
+          return;
+        }
+
+        if (cols.length >= 2) {
+          let rawCategory = "";
+          let rawSku = "";
+          let restCols: string[] = [];
+
+          // Detect order of first 2 columns:
+          // (A) "3085#, ดำ 10, ฟ้า 10" (SKU first, then colors directly — uses currentCategory)
+          // (B) "3085, เป้สีหวาน, ดำ10, ฟ้า10" (SKU first, Category second)
+          // (C) "เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10" (Category first, SKU second)
+          const col0IsSku = isSkuLike(cols[0]);
+          const col1IsSku = isSkuLike(cols[1]);
+          const col1IsColorQty = parseColorQtyField(cols[1]) !== null;
+
+          if (col0IsSku && col1IsColorQty) {
+            rawSku = cols[0];
+            rawCategory = "";
+            restCols = cols.slice(1);
+          } else if (cols.length >= 3 && col0IsSku && !col1IsSku) {
+            rawSku = cols[0];
+            rawCategory = cols[1];
+            restCols = cols.slice(2);
+          } else if (cols.length >= 3) {
+            rawCategory = cols[0];
+            rawSku = cols[1];
+            restCols = cols.slice(2);
+          }
+
+          if (restCols.length > 0) {
+            const cleanSku = cleanSkuToken(rawSku);
+            const matchedProduct = cleanSku
+              ? productBySku.get(normalizeSku(cleanSku))
+              : undefined;
+            const cleanedCategory = rawCategory
+              .replace(/^(?:ประเภท|หมวดหมู่|หมวด)\s*[:：-]?\s*/i, "")
+              .trim();
+            const resolvedCategory =
+              cleanedCategory ||
+              matchedProduct?.category ||
+              currentCategory ||
+              "กระเป๋าแฟชั่น";
+            if (cleanedCategory) {
+              currentCategory = cleanedCategory;
+            }
+            const resolvedName =
+              matchedProduct?.name || `${resolvedCategory} ${cleanSku}`;
+
+            // Peel off optional trailing sell price & optional owner cost from restCols
+            let end = restCols.length;
+            let explicitCost: number | undefined;
+            let sellPrice = NaN;
+
+            if (end >= 2) {
+              const lastCol = restCols[end - 1];
+              const lastHasCostLabel =
+                /^(?:ราคาทุน|ต้นทุน|ทุน)\s*[:：=]?\s*/i.test(lastCol);
+              const inlineCostMatch = lastCol.match(
+                /(?:ราคาทุน|ต้นทุน|ทุน)\s*[:：=]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:฿|บาท)?/i
+              );
+
+              if (inlineCostMatch && !lastHasCostLabel) {
+                // e.g. last col is "200฿ ทุน85"
+                const parsedCost = parseNumericPrice(inlineCostMatch[1]);
+                const sellPart = (
+                  lastCol.slice(0, inlineCostMatch.index) +
+                  " " +
+                  lastCol.slice(
+                    (inlineCostMatch.index ?? 0) + inlineCostMatch[0].length
+                  )
+                ).trim();
+                const parsedSell = parsePurePriceCol(sellPart);
+                if (Number.isFinite(parsedSell) && parsedSell >= 0) {
+                  sellPrice = parsedSell;
+                  if (isOwner && Number.isFinite(parsedCost) && parsedCost >= 0) {
+                    explicitCost = parsedCost;
+                  }
+                  end -= 1;
+                }
+              } else if (lastHasCostLabel) {
+                // e.g. last col is "ทุน85"
+                const parsedCost = parsePurePriceCol(lastCol);
+                if (Number.isFinite(parsedCost) && parsedCost >= 0) {
+                  if (isOwner) explicitCost = parsedCost;
+                  end -= 1;
+                  if (end >= 2) {
+                    const prevPrice = parsePurePriceCol(restCols[end - 1]);
+                    if (
+                      Number.isFinite(prevPrice) &&
+                      prevPrice >= 0 &&
+                      parseColorQtyField(restCols.slice(0, end - 1).join(", ")) !==
+                        null
+                    ) {
+                      sellPrice = prevPrice;
+                      end -= 1;
+                    }
+                  }
+                }
+              } else {
+                const lastPrice = parsePurePriceCol(lastCol);
+                if (Number.isFinite(lastPrice) && lastPrice >= 0) {
+                  const prevPrice =
+                    end >= 3 ? parsePurePriceCol(restCols[end - 2]) : NaN;
+                  if (
+                    end >= 3 &&
+                    Number.isFinite(prevPrice) &&
+                    prevPrice >= 0 &&
+                    parseColorQtyField(restCols.slice(0, end - 2).join(", ")) !==
+                      null
+                  ) {
+                    // Two trailing price columns: sellPrice, ownerCost
+                    sellPrice = prevPrice;
+                    if (isOwner) explicitCost = lastPrice;
+                    end -= 2;
+                  } else if (
+                    parseColorQtyField(restCols.slice(0, end - 1).join(", ")) !==
+                    null
+                  ) {
+                    // One trailing price column: sellPrice
+                    sellPrice = lastPrice;
+                    end -= 1;
+                  }
+                }
+              }
+            }
+
+            const colorQtyText = restCols.slice(0, end).join(", ");
+            const colorPairs = parseColorQtyField(colorQtyText);
+
+            if (!cleanSku) {
+              rows.push({
+                rowKey: `${idx + 1}-err`,
+                lineNumber: idx + 1,
+                rawLine: trimmed,
+                category: resolvedCategory,
+                sku: "",
+                name: "",
+                colorName: "",
+                quantity: 0,
+                sellPriceThb: 0,
+                error: "ไม่พบรหัสสินค้า กรุณาระบุรหัส เช่น 3085 หรือ 3085#",
+              });
+              return;
+            }
+
+            if (!colorPairs || colorPairs.length === 0) {
+              rows.push({
+                rowKey: `${idx + 1}-err`,
+                lineNumber: idx + 1,
+                rawLine: trimmed,
+                category: resolvedCategory,
+                sku: cleanSku,
+                name: resolvedName,
+                colorName: colorQtyText,
+                quantity: 0,
+                sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
+                error:
+                  "ไม่พบสีและจำนวน ลองพิมพ์ เช่น ดำ 10, ฟ้า 10, ชมพู10 หรือ ดำ10ใบ",
+              });
+              return;
+            }
+
+            const finalSellPrice = Number.isFinite(sellPrice)
+              ? sellPrice
+              : matchedProduct?.sellPriceThb ?? 0;
+
+            colorPairs.forEach((pair, pIdx) => {
+              rows.push({
+                rowKey: `${idx + 1}-${pIdx}`,
+                lineNumber: idx + 1,
+                rawLine: trimmed,
+                category: resolvedCategory,
+                sku: cleanSku,
+                name: resolvedName,
+                colorName: pair.colorName,
+                quantity: pair.quantity,
+                sellPriceThb: finalSellPrice,
+                parsedCostThb:
+                  isOwner && explicitCost !== undefined
+                    ? explicitCost
+                    : isOwner &&
+                        matchedProduct &&
+                        matchedProduct.landedCostThb > 0
+                      ? matchedProduct.landedCostThb
+                      : undefined,
+                matchedProduct,
+              });
+            });
+            return;
+          }
+        }
+
+        // Fewer than 3 columns and not SKU + color
+        rows.push({
+          rowKey: `${idx + 1}-err`,
+          lineNumber: idx + 1,
+          rawLine: trimmed,
+          category: cols[0] || currentCategory,
+          sku: cols[1] || "",
+          name: "",
+          colorName: "",
+          quantity: 0,
+          sellPriceThb: 0,
+          error:
+            "ข้อมูลไม่ครบ ลองพิมพ์ เช่น เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10 หรือ 3085, เป้สีหวาน, ดำ10, ฟ้า10",
+        });
+        return;
+      }
+
+      // 2. Also support natural 2-line style: "ประเภทกระเป๋าเป้สีหวาน" + "รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ 200฿"
       const combinedCatMatch = workingLine.match(
         /^(?:ประเภท|หมวดหมู่|หมวด)\s*[:：-]?\s*(.+?)\s+(?=รหัส(?:สินค้า)?\s*[:：#-]?\s*\S)/i
       );
@@ -377,8 +701,10 @@ export function StockInModal({
         workingLine = workingLine.slice(combinedCatMatch[0].length).trim();
       }
 
-      // 2. Check standalone Category Header line: "ประเภทกระเป๋าเป้สีหวาน" / "ประเภท: เป้" / "หมวดกระเป๋าแฟชั่น"
-      if (/^(?:ประเภท|หมวดหมู่|หมวด)/i.test(workingLine) && !/รหัส/i.test(workingLine)) {
+      if (
+        /^(?:ประเภท|หมวดหมู่|หมวด)/i.test(workingLine) &&
+        !/รหัส/i.test(workingLine)
+      ) {
         const extractedCat = workingLine
           .replace(/^(?:ประเภท|หมวดหมู่|หมวด)\s*[:：-]?\s*/i, "")
           .trim();
@@ -388,16 +714,13 @@ export function StockInModal({
         return;
       }
 
-      // 3. Check Natural Thai Product Line: "รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿ [ทุน85]"
       const looksLikeNaturalProduct =
         /^รหัส/i.test(workingLine) ||
-        (/[ก-๙a-zA-Z]\s*\d+\s*(?:ใบ|ชิ้น)/.test(workingLine) &&
-          !trimmed.includes("\t"));
+        /[ก-๙a-zA-Z]\s*\d+\s*(?:ใบ|ชิ้น)/.test(workingLine);
 
       if (looksLikeNaturalProduct) {
         let rest = workingLine;
 
-        // 3a. Extract optional owner cost ("ทุน85", "ทุน 85฿", "ราคาทุน 85 บาท")
         let explicitCost: number | undefined;
         const costMatch = rest.match(
           /(?:ราคาทุน|ต้นทุน|ทุน)\s*[:：=]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:฿|บาท)?/i
@@ -414,7 +737,6 @@ export function StockInModal({
           ).trim();
         }
 
-        // 3b. Extract sell price ("200฿", "200 บาท", "ราคา 200", or trailing standalone number)
         let sellPrice = NaN;
         const currencyPriceMatch = rest.match(
           /(?:ราคาขาย|ราคา)?\s*[:：=]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:฿|บาท)/i
@@ -452,7 +774,6 @@ export function StockInModal({
           }
         }
 
-        // 3c. Extract SKU ("รหัส 3085 ...", "รหัส70959-EC ...", or bare "3085 สีดำ10ใบ...")
         let sku = "";
         const skuAsciiMatch = rest.match(
           /^รหัส(?:สินค้า)?\s*[:：#-]?\s*([A-Za-z0-9][A-Za-z0-9._\/-]*)\s*(.*)$/i
@@ -496,7 +817,8 @@ export function StockInModal({
             colorName: "",
             quantity: 0,
             sellPriceThb: 0,
-            error: "ไม่พบรหัสสินค้า กรุณาพิมพ์ เช่น รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ 200฿",
+            error:
+              "รูปแบบไม่ถูกต้อง ลองพิมพ์: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)",
           });
           return;
         }
@@ -512,7 +834,7 @@ export function StockInModal({
             colorName: "",
             quantity: 0,
             sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
-            error: "ไม่พบสีและจำนวนใบ กรุณาพิมพ์ เช่น สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ",
+            error: "ไม่พบสีและจำนวนใบ ลองพิมพ์ เช่น ดำ10ใบ ฟ้า5ใบ ชมพู10ใบ",
           });
           return;
         }
@@ -549,138 +871,24 @@ export function StockInModal({
         return;
       }
 
-      // 4. Plain category heading line without commas/numbers (e.g. "กระเป๋าเป้สีหวาน")
-      if (
-        !workingLine.includes(",") &&
-        !workingLine.includes("\t") &&
-        !/\d/.test(workingLine)
-      ) {
+      // 3. Plain category heading line without commas/numbers (e.g. "กระเป๋าเป้สีหวาน")
+      if (!/\d/.test(workingLine)) {
         currentCategory = workingLine;
         return;
       }
 
-      // 5. Fallback: CSV / Tab-delimited row
-      const cols = (
-        workingLine.includes("\t")
-          ? workingLine.split("\t")
-          : workingLine.split(",")
-      ).map((c) => c.trim());
-
-      // Shorthand 5-col format with inline "สี จำนวน" pairs
-      if (cols.length === 5) {
-        const inlinePairs = parseInlineColorCounts(cols[3]);
-        const maybeSell = parseNumericPrice(cols[4]);
-        if (inlinePairs && Number.isFinite(maybeSell) && maybeSell >= 0) {
-          const [rawCategory, rawSku, rawName] = cols;
-          const sku = rawSku.trim();
-          const matchedProduct = productBySku.get(normalizeSku(sku));
-          const category =
-            rawCategory.trim() || matchedProduct?.category || currentCategory;
-          const name =
-            rawName.trim() || matchedProduct?.name || `${category} ${sku}`;
-
-          inlinePairs.forEach((pair, pIdx) => {
-            rows.push({
-              rowKey: `${idx + 1}-${pIdx}`,
-              lineNumber: idx + 1,
-              rawLine: trimmed,
-              category,
-              sku,
-              name,
-              colorName: pair.colorName,
-              quantity: pair.quantity,
-              sellPriceThb: maybeSell,
-              parsedCostThb:
-                isOwner &&
-                matchedProduct &&
-                matchedProduct.landedCostThb > 0
-                  ? matchedProduct.landedCostThb
-                  : undefined,
-              matchedProduct,
-              error: !sku ? "ไม่มีรหัสสินค้า" : undefined,
-            });
-          });
-          return;
-        }
-      }
-
-      if (cols.length < 6) {
-        rows.push({
-          rowKey: `${idx + 1}-err`,
-          lineNumber: idx + 1,
-          rawLine: trimmed,
-          category: cols[0] || currentCategory,
-          sku: cols[1] || "",
-          name: cols[2] || "",
-          colorName: cols[3] || "",
-          quantity: 0,
-          sellPriceThb: 0,
-          error:
-            "รูปแบบไม่ถูกต้อง ลองพิมพ์ เช่น รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿",
-        });
-        return;
-      }
-
-      const [
-        rawCategory,
-        rawSku,
-        rawName,
-        rawColor,
-        rawQty,
-        rawSell,
-        rawOptCost,
-      ] = cols;
-      const sku = rawSku.trim();
-      const matchedProduct = productBySku.get(normalizeSku(sku));
-      const category =
-        rawCategory.trim() || matchedProduct?.category || currentCategory;
-      const name =
-        rawName.trim() || matchedProduct?.name || `${category} ${sku}`;
-      const colorName = cleanColorLabel(rawColor) || "คละสี";
-      const quantity = parseQuantityCount(rawQty);
-      const sellPrice = parseNumericPrice(rawSell);
-      const parsedOptCost =
-        isOwner && rawOptCost !== undefined && rawOptCost.trim() !== ""
-          ? parseNumericPrice(rawOptCost)
-          : undefined;
-
-      const errors: string[] = [];
-      if (!category) errors.push("ไม่มีประเภท");
-      if (!sku) errors.push("ไม่มีรหัสสินค้า");
-      if (!rawColor.trim()) errors.push("กรุณาระบุสี");
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        errors.push("จำนวน (ใบ) ต้องมากกว่า 0");
-      }
-      if (!Number.isFinite(sellPrice) || sellPrice < 0) {
-        errors.push("ราคาขายต้องเป็นตัวเลข");
-      }
-      if (
-        parsedOptCost !== undefined &&
-        (!Number.isFinite(parsedOptCost) || parsedOptCost < 0)
-      ) {
-        errors.push("ราคาทุนต้องเป็นตัวเลข");
-      }
-
       rows.push({
-        rowKey: `${idx + 1}-0`,
+        rowKey: `${idx + 1}-err`,
         lineNumber: idx + 1,
         rawLine: trimmed,
-        category,
-        sku,
-        name,
-        colorName,
-        quantity: Number.isFinite(quantity) ? quantity : 0,
-        sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
-        parsedCostThb:
-          isOwner && parsedOptCost !== undefined && Number.isFinite(parsedOptCost)
-            ? parsedOptCost
-            : isOwner &&
-                matchedProduct &&
-                matchedProduct.landedCostThb > 0
-              ? matchedProduct.landedCostThb
-              : undefined,
-        matchedProduct,
-        error: errors.length > 0 ? errors.join(" · ") : undefined,
+        category: currentCategory,
+        sku: "",
+        name: "",
+        colorName: "",
+        quantity: 0,
+        sellPriceThb: 0,
+        error:
+          "รูปแบบไม่ถูกต้อง กรุณาพิมพ์: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)",
       });
     });
 
@@ -865,7 +1073,7 @@ export function StockInModal({
     setPasteError(null);
     if (validPasteRows.length === 0) {
       setPasteError(
-        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ เช่น ประเภทกระเป๋าเป้สีหวาน แล้วขึ้นบรรทัดใหม่ รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿"
+        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)"
       );
       return;
     }
@@ -1451,21 +1659,24 @@ export function StockInModal({
               <div className="rounded-xl bg-secondary-container/45 border border-secondary/30 p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-[12.5px] font-bold text-on-secondary-container">
-                    พิมพ์แบบข้อความสั้นได้เลย (พิมพ์ชื่อประเภทไว้บรรทัดบน แล้วตามด้วยรหัส สี จำนวนใบ และราคาขาย)
+                    รูปแบบ: ประเภท, รหัส, สี+จำนวน, ราคาขาย (สลับ ประเภท กับ รหัส หรือไม่ใส่ราคาขายก็ได้)
                   </p>
                   <div className="mt-1.5 rounded-lg bg-surface-container-lowest/80 border border-outline-variant/35 px-2.5 py-2 text-[12px] font-mono text-on-surface leading-relaxed">
-                    <div>ประเภทกระเป๋าเป้สีหวาน</div>
                     <div>
-                      {isOwner
-                        ? "รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿ ทุน85"
-                        : "รหัส 3085 สีดำ10ใบ, ฟ้า5ใบ, ชมพู10ใบ 200฿"}
+                      เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10
+                      {isOwner ? ", 200, 85" : ", 200"}
                     </div>
+                    <div>3085, เป้สีหวาน, ดำ10, ฟ้า10</div>
                   </div>
-                  {isOwner && (
-                    <p className="text-[11px] text-on-surface-variant mt-1">
-                      ใส่ <span className="font-mono font-semibold text-on-surface">ทุน85</span> ต่อท้าย หรือค่อยกรอกราคาทุนต่อหน่วยในตารางด้านล่างก็ได้
-                    </p>
-                  )}
+                  <p className="text-[11px] text-on-surface-variant mt-1">
+                    คั่นสีด้วยลูกน้ำหรือเว้นวรรคก็ได้ เช่น{" "}
+                    <span className="font-mono font-semibold text-on-surface">
+                      ดำ 10, ฟ้า 10, ชมพู10
+                    </span>
+                    {isOwner
+                      ? " · ใส่ราคาขายและราคาทุนต่อท้ายหรือกรอกในตารางด้านล่างก็ได้"
+                      : " · ใส่ราคาขายต่อท้ายหรือกรอกในตารางด้านล่างก็ได้"}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1554,13 +1765,12 @@ export function StockInModal({
 
                   <div className="border border-outline-variant/45 rounded-xl overflow-hidden bg-surface-container-lowest">
                     <div className="overflow-x-auto max-h-64">
-                      <table className="w-full text-left border-collapse min-w-[660px] text-[12px]">
+                      <table className="w-full text-left border-collapse min-w-[580px] text-[12px]">
                         <thead className="sticky top-0 bg-surface-container-low border-b border-outline-variant/40 text-[11px] font-semibold text-on-surface-variant">
                           <tr>
                             <th className="py-2 px-3">สถานะ</th>
                             <th className="py-2 px-2.5">ประเภท</th>
                             <th className="py-2 px-2.5">รหัส</th>
-                            <th className="py-2 px-2.5">ชื่อสินค้า</th>
                             <th className="py-2 px-2.5">สี</th>
                             <th className="py-2 px-2.5 text-right">
                               จำนวน (ใบ)
@@ -1585,7 +1795,7 @@ export function StockInModal({
                                     บรรทัด {row.lineNumber}
                                   </td>
                                   <td
-                                    colSpan={isOwner ? 7 : 6}
+                                    colSpan={isOwner ? 6 : 5}
                                     className="py-2 px-2.5"
                                   >
                                     <span className="font-semibold">
@@ -1634,9 +1844,6 @@ export function StockInModal({
                                 </td>
                                 <td className="py-2 px-2.5 font-mono font-semibold text-on-surface whitespace-nowrap">
                                   {row.sku}
-                                </td>
-                                <td className="py-2 px-2.5 font-medium text-on-surface">
-                                  {row.name}
                                 </td>
                                 <td className="py-2 px-2.5 whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1.5">
