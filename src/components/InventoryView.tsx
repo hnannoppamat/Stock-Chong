@@ -23,6 +23,7 @@ interface InventoryViewProps {
   onNotify?: (msg: string, icon?: string) => void;
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
   onNavigateAccounting: () => void;
+  onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
   onOpenAddProduct: () => void;
   onAddCategory: (categoryName: string) => void;
   onSelectProduct: (product: ProductItem) => void;
@@ -75,6 +76,7 @@ export function InventoryView({
   onNotify,
   onQuickCreateOrderForProduct,
   onNavigateAccounting,
+  onOpenStockIn,
   onOpenAddProduct,
   onAddCategory,
   onSelectProduct,
@@ -273,12 +275,40 @@ export function InventoryView({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {onOpenStockIn && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenStockIn("single")}
+                className="h-10 px-4 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[13px] font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  move_to_inbox
+                </span>
+                <span>รับของเข้าคลัง</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenStockIn("quick_paste")}
+                className="h-10 px-3.5 rounded-xl bg-tertiary text-on-tertiary hover:opacity-90 text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  content_paste_go
+                </span>
+                <span>วางรายการสินค้าด่วน</span>
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={onOpenAddProduct}
-            className="h-10 px-4 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[13px] font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            className="h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
           >
-            <span className="material-symbols-outlined text-[18px]">add</span>
+            <span className="material-symbols-outlined text-[18px] text-primary">
+              add
+            </span>
             <span>เพิ่มสินค้าใหม่</span>
           </button>
 

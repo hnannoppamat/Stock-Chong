@@ -1,7 +1,7 @@
 import { FormEvent, useState } from "react";
 import { FIREBASE_AUTH_PROVIDERS_URL } from "../firebase";
 
-interface GoogleLoginScreenProps {
+interface LoginScreenProps {
   isSigningIn: boolean;
   errorMessage: string | null;
   providerDisabled?: boolean;
@@ -14,14 +14,14 @@ interface GoogleLoginScreenProps {
   onClearError?: () => void;
 }
 
-export function GoogleLoginScreen({
+export function LoginScreen({
   isSigningIn,
   errorMessage,
   providerDisabled = false,
   onSignInWithPassword,
   onRegisterWithPassword,
   onClearError,
-}: GoogleLoginScreenProps) {
+}: LoginScreenProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -86,7 +86,7 @@ export function GoogleLoginScreen({
               DenewStock
             </h1>
             <p className="text-[12.5px] text-on-surface-variant mt-0.5 leading-relaxed">
-              เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่านเดียวกันทุกเครื่อง เพื่อดูและซิงก์ข้อมูลร้านชุดเดียวกันแบบเรียลไทม์
+              เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน (Username &amp; Password) เดียวกันทุกเครื่อง เพื่อดูและซิงก์ข้อมูลร้านชุดเดียวกันแบบเรียลไทม์
             </p>
           </div>
         </div>
@@ -101,7 +101,10 @@ export function GoogleLoginScreen({
         )}
 
         {/* Username + Password Form */}
-        <form onSubmit={(e) => void handleSubmit(e)} className="w-full space-y-3 text-left">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="w-full space-y-3 text-left"
+        >
           <div>
             <label
               htmlFor="login-username"
@@ -123,7 +126,7 @@ export function GoogleLoginScreen({
                 disabled={busy}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="เช่น denewshop หรืออีเมล"
+                placeholder="เช่น denewshop"
                 className="w-full h-11 pl-10 pr-3 rounded-xl bg-surface-container-low border border-outline-variant/60 focus:border-primary focus:bg-surface-container-lowest outline-none text-[14px] text-on-surface placeholder:text-on-surface-variant/60 transition-colors"
               />
             </div>
@@ -174,7 +177,9 @@ export function GoogleLoginScreen({
               <input
                 id="login-password"
                 type={showPassword ? "text" : "password"}
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                autoComplete={
+                  mode === "login" ? "current-password" : "new-password"
+                }
                 disabled={busy}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -235,7 +240,9 @@ export function GoogleLoginScreen({
               {providerDisabled && (
                 <div className="pl-6 text-[11.5px] space-y-1">
                   <p className="opacity-90">
-                    วิธีเปิด (ทำครั้งเดียว): เปิด Firebase Console → Authentication → Sign-in method → กดเปิด <strong>Email/Password</strong> แล้วกด Save
+                    วิธีเปิด (ทำครั้งเดียว): เปิด Firebase Console →
+                    Authentication → Sign-in method → กดเปิด{" "}
+                    <strong>Email/Password</strong> แล้วกด Save
                   </p>
                   <a
                     href={FIREBASE_AUTH_PROVIDERS_URL}
@@ -264,7 +271,9 @@ export function GoogleLoginScreen({
                   progress_activity
                 </span>
                 <span>
-                  {mode === "login" ? "กำลังเข้าสู่ระบบ..." : "กำลังสร้างบัญชีร้าน..."}
+                  {mode === "login"
+                    ? "กำลังเข้าสู่ระบบ..."
+                    : "กำลังสร้างบัญชีร้าน..."}
                 </span>
               </>
             ) : (
@@ -274,7 +283,7 @@ export function GoogleLoginScreen({
                 </span>
                 <span>
                   {mode === "login"
-                    ? "เข้าสู่ระบบด้วยชื่อผู้ใช้"
+                    ? "เข้าสู่ระบบ"
                     : "สร้างบัญชีและเข้าใช้งาน"}
                 </span>
               </>
@@ -288,13 +297,18 @@ export function GoogleLoginScreen({
             <span className="material-symbols-outlined text-[17px] text-secondary shrink-0">
               devices
             </span>
-            <span>ใช้ชื่อผู้ใช้และรหัสผ่านเดียวกันทุกเครื่อง ข้อมูลสต็อกและออเดอร์จะตรงกันทันที</span>
+            <span>
+              ใช้ชื่อผู้ใช้และรหัสผ่านเดียวกันทุกเครื่อง
+              ข้อมูลสต็อกและออเดอร์จะตรงกันทันที
+            </span>
           </div>
           <div className="flex items-center gap-2 text-[12px] text-on-surface">
             <span className="material-symbols-outlined text-[17px] text-primary shrink-0">
               lock
             </span>
-            <span>ข้อมูลผูกเฉพาะบัญชีนี้ บัญชีอื่นไม่สามารถเข้ามาดูข้อมูลร้านของคุณได้</span>
+            <span>
+              ข้อมูลผูกเฉพาะบัญชีนี้ บัญชีอื่นไม่สามารถเข้ามาดูข้อมูลร้านของคุณได้
+            </span>
           </div>
         </div>
 

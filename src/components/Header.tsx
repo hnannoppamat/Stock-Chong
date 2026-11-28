@@ -19,7 +19,6 @@ interface HeaderProps {
   cloudStatus: "connected" | "connecting" | "local";
   cloudUserEmail?: string | null;
   cloudUserName?: string | null;
-  cloudUserPhoto?: string | null;
   liveStatus: "connected" | "connecting" | "reconnecting" | "offline";
   onlineDevicesCount: number;
   onCloudSyncClick: () => void;
@@ -48,7 +47,6 @@ export function Header({
   cloudStatus,
   cloudUserEmail,
   cloudUserName,
-  cloudUserPhoto,
   liveStatus,
   onlineDevicesCount,
   onCloudSyncClick,
@@ -285,18 +283,9 @@ export function Header({
               }}
               className="w-9 h-9 rounded-full overflow-hidden border-2 border-primary/40 hover:border-primary flex items-center justify-center bg-primary-fixed text-on-primary-fixed font-bold text-[13px] shrink-0 transition-all active:scale-95 cursor-pointer"
             >
-              {cloudUserPhoto ? (
-                <img
-                  src={cloudUserPhoto}
-                  alt={cloudUserName || cloudUserEmail}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span>
-                  {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
-                </span>
-              )}
+              <span>
+                {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
+              </span>
             </button>
           )}
 
@@ -304,18 +293,9 @@ export function Header({
             <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-xl border border-outline-variant/60 p-3.5 z-50 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-full overflow-hidden border border-outline-variant/60 bg-primary-fixed text-on-primary-fixed font-bold flex items-center justify-center shrink-0">
-                  {cloudUserPhoto ? (
-                    <img
-                      src={cloudUserPhoto}
-                      alt={cloudUserName || cloudUserEmail}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span>
-                      {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
-                    </span>
-                  )}
+                  <span>
+                    {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
+                  </span>
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[13.5px] font-bold text-on-surface truncate">

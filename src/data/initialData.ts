@@ -42,6 +42,7 @@ export const INCOME_CATEGORIES: string[] = [
 ];
 
 export const EXPENSE_CATEGORIES: string[] = [
+  "ค่าสินค้าเข้าสต็อก",
   "สั่งซื้อสต็อกกระเป๋า",
   "ค่าขนส่งนำเข้าจีน-ไทย",
   "ค่าจัดส่งพัสดุในไทย",

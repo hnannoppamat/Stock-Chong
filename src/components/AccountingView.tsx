@@ -22,28 +22,7 @@ import {
   downloadCsvFile,
   exportStockAndSalesReportCsv,
 } from "../utils/csvExport";
-import { readImageAsDataUrl, uploadPhoto } from "../utils/image";
-
-interface ScannedBillLineItem {
-  name: string;
-  qty: number;
-  amountThb: number;
-}
-
-interface ScannedBillResult {
-  type: AccountingEntryType;
-  date: string;
-  merchantName: string;
-  title: string;
-  category: string;
-  amountThb: number;
-  currencyDetected: string;
-  paymentMethod: AccountingPaymentMethod;
-  referenceCode: string;
-  note: string;
-  confidence: "high" | "medium" | "low";
-  items: ScannedBillLineItem[];
-}
+import { uploadPhoto } from "../utils/image";
 
 interface AccountingViewProps {
   role: RoleMode;
@@ -55,6 +34,7 @@ interface AccountingViewProps {
   onDeleteEntry: (id: string) => void;
   onClearAllEntries: () => void;
   onSyncOrdersToAccounting: () => void;
+  onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
   onNotify: (msg: string, icon?: string) => void;
   cloudStatus?: "connected" | "connecting" | "local";
   cloudUserEmail?: string | null;
@@ -113,6 +93,7 @@ export function AccountingView({
   onDeleteEntry,
   onClearAllEntries,
   onSyncOrdersToAccounting,
+  onOpenStockIn,
   onNotify,
   cloudStatus = "local",
   cloudUserEmail,
@@ -161,14 +142,7 @@ export function AccountingView({
   const [formRef, setFormRef] = useState("");
   const [formNote, setFormNote] = useState("");
   const [formReceiptImageUrl, setFormReceiptImageUrl] = useState<string>("");
-
-  // AI Bill Scanner states
-  const [scannerOpen, setScannerOpen] = useState(false);
-  const [isScanningBill, setIsScanningBill] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const [scanPreviewUrl, setScanPreviewUrl] = useState<string>("");
-  const [scanResult, setScanResult] = useState<ScannedBillResult | null>(null);
-  const [isDraggingBill, setIsDraggingBill] = useState(false);
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{
     url: string;
     title: string;
@@ -419,115 +393,27 @@ export function AccountingView({
     }
   };
 
-  const handleScanBillFile = async (file: File | null | undefined) => {
+  const handleAttachReceiptFile = async (file: File | null | undefined) => {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
-      setScanError("กรุณาเลือกไฟล์รูปภาพ (JPG, PNG หรือ WebP)");
-      onNotify("รองรับเฉพาะไฟล์รูปภาพเท่านั้น", "error");
+      onNotify("รองรับเฉพาะไฟล์รูปภาพเท่านั้น (JPG, PNG หรือ WebP)", "error");
       return;
     }
 
-    setScannerOpen(true);
-    setSubTab("ledger");
-    setIsScanningBill(true);
-    setScanError(null);
-    setScanResult(null);
-
+    setIsUploadingReceipt(true);
     try {
-      // Prepare crisp image for Gemini OCR & upload receipt image in parallel
-      const [ocrDataUrl, uploaded] = await Promise.all([
-        readImageAsDataUrl(file, 1400, 950000),
-        uploadPhoto(file, {
-          folder: "receipts",
-          maxDimension: 1200,
-          maxFallbackChars: 135000,
-        }),
-      ]);
-
-      setScanPreviewUrl(uploaded.url || ocrDataUrl);
-      setFormReceiptImageUrl(uploaded.url);
-
-      const response = await fetch("/api/accounting/scan-bill", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataUrl: ocrDataUrl,
-          incomeCategories: INCOME_CATEGORIES,
-          expenseCategories: EXPENSE_CATEGORIES,
-        }),
+      const uploaded = await uploadPhoto(file, {
+        folder: "receipts",
+        maxDimension: 1200,
+        maxFallbackChars: 135000,
       });
-
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        result?: ScannedBillResult;
-        error?: string;
-      };
-
-      if (!response.ok || !data.ok || !data.result) {
-        const errMsg =
-          data.error || "ไม่สามารถอ่านข้อมูลจากบิลนี้ได้ กรุณาลองใหม่อีกครั้ง";
-        setScanError(errMsg);
-        onNotify(errMsg, "error");
-        return;
-      }
-
-      const result = data.result;
-      setScanResult(result);
-
-      // Automatically populate the accounting entry form for instant review or 1-click save
-      setEditingEntryId(null);
-      setFormType(result.type);
-      setFormDate(result.date || getTodayIso());
-      setFormCategory(result.category);
-      setFormTitle(result.title);
-      setFormAmount(result.amountThb > 0 ? String(result.amountThb) : "");
-      setFormPayment(result.paymentMethod);
-      setFormRef(result.referenceCode || "");
-      setFormNote(result.note || "");
       setFormReceiptImageUrl(uploaded.url);
-      setFormOpen(true);
-
-      onNotify(
-        `AI อ่านบิลสำเร็จ: ${result.title}${
-          result.amountThb > 0 ? ` (฿${result.amountThb.toLocaleString()})` : ""
-        }`,
-        "document_scanner"
-      );
+      onNotify("แนบรูปบิล/สลิปเป็นหลักฐานเรียบร้อยแล้ว", "receipt_long");
     } catch {
-      const msg = "เชื่อมต่อระบบสแกนบิล AI ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
-      setScanError(msg);
-      onNotify(msg, "error");
+      onNotify("ไม่สามารถอัปโหลดรูปบิลได้ กรุณาลองใหม่อีกครั้ง", "error");
     } finally {
-      setIsScanningBill(false);
+      setIsUploadingReceipt(false);
     }
-  };
-
-  const handleQuickSaveScannedBill = () => {
-    const cleanTitle = formTitle.trim();
-    const numericAmount = Number(formAmount);
-    if (!cleanTitle || !Number.isFinite(numericAmount) || numericAmount <= 0) {
-      onNotify("กรุณาตรวจสอบชื่อรายการและยอดเงินให้มากกว่า 0 ก่อนบันทึก", "error");
-      return;
-    }
-
-    onAddEntry({
-      date: formDate || getTodayIso(),
-      type: formType,
-      category: formCategory,
-      title: cleanTitle,
-      amountThb: Number(numericAmount.toFixed(2)),
-      paymentMethod: formPayment,
-      referenceCode: formRef.trim() || undefined,
-      note: formNote.trim() || undefined,
-      receiptImageUrl: formReceiptImageUrl || undefined,
-    });
-
-    setFormOpen(false);
-    setScannerOpen(false);
-    setScanResult(null);
-    setScanPreviewUrl("");
-    setFormReceiptImageUrl("");
-    setEditingEntryId(null);
   };
 
   const handleSubmitForm = (e: React.FormEvent) => {
@@ -562,9 +448,6 @@ export function AccountingView({
     }
 
     setFormOpen(false);
-    setScannerOpen(false);
-    setScanResult(null);
-    setScanPreviewUrl("");
     setFormReceiptImageUrl("");
     setEditingEntryId(null);
   };
@@ -636,23 +519,18 @@ export function AccountingView({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => {
-              setScannerOpen((prev) => !prev);
-              setSubTab("ledger");
-            }}
-            className={`h-10 px-3.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap ${
-              scannerOpen
-                ? "bg-on-surface text-surface"
-                : "bg-tertiary text-on-tertiary hover:opacity-90"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[18px]">
-              document_scanner
-            </span>
-            <span>สแกนบิลด้วย AI</span>
-          </button>
+          {onOpenStockIn && (
+            <button
+              type="button"
+              onClick={() => onOpenStockIn("single")}
+              className="h-10 px-3.5 rounded-xl bg-tertiary text-on-tertiary hover:opacity-90 text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                move_to_inbox
+              </span>
+              <span>รับสินค้าเข้าสต็อก</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -713,7 +591,7 @@ export function AccountingView({
         </div>
       </div>
 
-      {/* Hidden File Inputs for AI Bill Scanner */}
+      {/* Hidden File Inputs for Manual Receipt Photo Evidence */}
       <input
         ref={billCameraInputRef}
         type="file"
@@ -723,7 +601,7 @@ export function AccountingView({
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.currentTarget.value = "";
-          void handleScanBillFile(f);
+          void handleAttachReceiptFile(f);
         }}
       />
       <input
@@ -734,7 +612,7 @@ export function AccountingView({
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.currentTarget.value = "";
-          void handleScanBillFile(f);
+          void handleAttachReceiptFile(f);
         }}
       />
 
@@ -759,15 +637,15 @@ export function AccountingView({
           <div className="min-w-0">
             <p className="text-[12.5px] font-bold text-on-surface truncate">
               {cloudStatus === "connected"
-                ? `เชื่อมต่อ Google Cloud แล้ว (${cloudUserEmail || "Firebase Cloud"})`
+                ? `ซิงก์คลาวด์อัตโนมัติแล้ว (${cloudUserEmail || "บัญชีร้าน"})`
                 : cloudStatus === "connecting"
-                  ? "กำลังเชื่อมต่อ Google Cloud..."
-                  : "ยังไม่ได้เชื่อม Google Cloud (บันทึกในเครื่องชั่วคราว)"}
+                  ? "กำลังเชื่อมต่อฐานข้อมูลคลาวด์..."
+                  : "ยังไม่ได้เชื่อมต่อคลาวด์ (บันทึกในเครื่องชั่วคราว)"}
             </p>
             <p className="text-[11px] text-on-surface-variant truncate">
               {cloudStatus === "connected"
-                ? "สมุดบัญชี รูปบิล สต็อก ออเดอร์ และลูกค้าทั้งหมดซิงก์อัตโนมัติขึ้น Google Cloud"
-                : "เชื่อมต่อบัญชี Google เพื่อบันทึกข้อมูลทุกอย่างและรูปบิลถาวรบน Google Cloud"}
+                ? "สมุดบัญชี รูปบิล สต็อก ออเดอร์ และลูกค้าทั้งหมดซิงก์อัตโนมัติบนคลาวด์"
+                : "เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่านเพื่อบันทึกข้อมูลทุกอย่างและรูปบิลถาวรบนคลาวด์"}
             </p>
           </div>
         </div>
@@ -796,300 +674,6 @@ export function AccountingView({
           )}
         </div>
       </div>
-
-      {/* AI Bill & Receipt Auto-Reader Panel */}
-      {scannerOpen && (
-        <section className="bg-surface-container-lowest border border-tertiary/40 rounded-xl p-4 shadow-sm flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-surface-container">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-tertiary/15 text-tertiary flex items-center justify-center shrink-0">
-                <span className="material-symbols-outlined text-[19px]">
-                  document_scanner
-                </span>
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-[14px] font-bold text-on-surface truncate">
-                  สแกนบิล / ใบเสร็จ / สลิปโอนเงิน อ่านอัตโนมัติด้วย AI
-                </h2>
-                <p className="text-[11px] text-on-surface-variant truncate">
-                  อัปโหลดหรือถ่ายรูปบิล AI จะแยกประเภท รายรับ/รายจ่าย วันที่ หมวดหมู่ ยอดเงิน และเลขอ้างอิงให้อัตโนมัติ
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setScannerOpen(false)}
-              className="w-8 h-8 rounded-lg hover:bg-surface-container flex items-center justify-center text-on-surface-variant cursor-pointer shrink-0"
-              aria-label="ปิดหน้าต่างสแกนบิล"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                close
-              </span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
-            {/* Upload / Camera Dropzone */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDraggingBill(true);
-              }}
-              onDragLeave={() => setIsDraggingBill(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDraggingBill(false);
-                const droppedFile = e.dataTransfer.files?.[0];
-                void handleScanBillFile(droppedFile);
-              }}
-              className={`lg:col-span-5 rounded-xl border-2 border-dashed p-4 flex flex-col items-center justify-center text-center gap-2.5 transition-colors ${
-                isDraggingBill
-                  ? "border-tertiary bg-tertiary/10"
-                  : "border-outline-variant/55 bg-surface-container-low/60"
-              }`}
-            >
-              {scanPreviewUrl ? (
-                <div className="w-full flex flex-col items-center gap-2">
-                  <div className="relative w-full max-h-52 overflow-hidden rounded-lg border border-outline-variant/40 bg-surface-container-lowest flex items-center justify-center">
-                    <img
-                      src={scanPreviewUrl}
-                      alt="ตัวอย่างรูปบิลที่สแกน"
-                      className="max-h-52 w-auto object-contain"
-                    />
-                    {isScanningBill && (
-                      <div className="absolute inset-0 bg-on-surface/55 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-surface">
-                        <span className="material-symbols-outlined text-[28px] animate-spin">
-                          progress_activity
-                        </span>
-                        <span className="text-[12.5px] font-semibold">
-                          AI กำลังอ่านข้อมูลในบิล...
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="w-12 h-12 rounded-2xl bg-tertiary/15 text-tertiary flex items-center justify-center">
-                    <span className="material-symbols-outlined text-[26px]">
-                      receipt_long
-                    </span>
-                  </div>
-                  <div>
-                    <p className="text-[13px] font-bold text-on-surface">
-                      วางรูปบิลที่นี่ หรือเลือกถ่ายรูป / อัปโหลด
-                    </p>
-                    <p className="text-[11px] text-on-surface-variant mt-0.5">
-                      รองรับบิลภาษาไทย จีน อังกฤษ · สลิปธนาคาร · ใบเสร็จขนส่ง (JPG, PNG, WebP)
-                    </p>
-                  </div>
-                </>
-              )}
-
-              <div className="flex items-center gap-2 flex-wrap justify-center pt-1">
-                <button
-                  type="button"
-                  disabled={isScanningBill}
-                  onClick={() => billCameraInputRef.current?.click()}
-                  className="h-9 px-3.5 rounded-lg bg-tertiary text-on-tertiary hover:opacity-90 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  <span className="material-symbols-outlined text-[16px]">
-                    photo_camera
-                  </span>
-                  <span>ถ่ายรูปบิล</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isScanningBill}
-                  onClick={() => billFileInputRef.current?.click()}
-                  className="h-9 px-3.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  <span className="material-symbols-outlined text-[16px]">
-                    upload_file
-                  </span>
-                  <span>เลือกรูปบิล / สลิป</span>
-                </button>
-              </div>
-            </div>
-
-            {/* AI Extraction Preview Panel */}
-            <div className="lg:col-span-7 flex flex-col gap-2.5">
-              {isScanningBill && (
-                <div className="rounded-xl bg-surface-container-low border border-outline-variant/35 p-4 flex items-center gap-3">
-                  <span className="material-symbols-outlined text-[24px] text-tertiary animate-spin shrink-0">
-                    autorenew
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-on-surface">
-                      AI กำลังวิเคราะห์รูปบิลและแยกรายการอัตโนมัติ...
-                    </p>
-                    <p className="text-[11.5px] text-on-surface-variant">
-                      กำลังอ่านชื่อร้าน วันที่ หมวดหมู่ ยอดเงินสุทธิ และแปลงสกุลเงิน (หากเป็นหยวน)
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {scanError && !isScanningBill && (
-                <div className="rounded-xl bg-error-container/50 border border-error/30 p-3.5 flex items-start gap-2.5 text-error">
-                  <span className="material-symbols-outlined text-[19px] shrink-0 mt-0.5">
-                    error
-                  </span>
-                  <div className="text-[12.5px]">
-                    <p className="font-bold">ไม่สามารถอ่านบิลได้</p>
-                    <p className="mt-0.5">{scanError}</p>
-                  </div>
-                </div>
-              )}
-
-              {!isScanningBill && !scanError && !scanResult && (
-                <div className="rounded-xl bg-surface-container-low/70 border border-outline-variant/30 p-4 flex flex-col gap-2">
-                  <p className="text-[13px] font-bold text-on-surface">
-                    สิ่งที่ AI อ่านให้อัตโนมัติจากบิลของคุณ:
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[12px] text-on-surface-variant">
-                    <span className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[15px] text-secondary">
-                        check_circle
-                      </span>
-                      แยกประเภท รายรับ / รายจ่าย อัตโนมัติ
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[15px] text-secondary">
-                        check_circle
-                      </span>
-                      อ่านวันที่ (แปลง พ.ศ. → ค.ศ. ให้ทันที)
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[15px] text-secondary">
-                        check_circle
-                      </span>
-                      จัดหมวดบัญชี + ช่องทางชำระเงินให้ตรง
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[15px] text-secondary">
-                        check_circle
-                      </span>
-                      แนบรูปบิลเก็บไว้ใน Google Cloud ตลอดไป
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {scanResult && !isScanningBill && (
-                <div className="rounded-xl bg-surface-container-low/80 border border-secondary/35 p-3.5 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-[18px] text-secondary">
-                        auto_awesome
-                      </span>
-                      <span className="text-[13px] font-bold text-on-surface">
-                        AI อ่านข้อมูลบิลเรียบร้อย — กรอกลงแบบฟอร์มให้แล้ว
-                      </span>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                        scanResult.confidence === "high"
-                          ? "bg-secondary-container text-on-secondary-container"
-                          : scanResult.confidence === "medium"
-                            ? "bg-amber-100 text-amber-900"
-                            : "bg-error-container text-error"
-                      }`}
-                    >
-                      {scanResult.confidence === "high"
-                        ? "ความแม่นยำสูง"
-                        : scanResult.confidence === "medium"
-                          ? "ปานกลาง · ตรวจสอบยอด"
-                          : "ภาพไม่ชัด · กรุณาตรวจทาน"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
-                    <div className="bg-surface-container-lowest rounded-lg p-2 border border-outline-variant/30">
-                      <p className="text-[10.5px] text-on-surface-variant">ประเภท</p>
-                      <p
-                        className={`font-bold mt-0.5 ${
-                          scanResult.type === "income"
-                            ? "text-secondary"
-                            : "text-error"
-                        }`}
-                      >
-                        {scanResult.type === "income" ? "รายรับ (+)" : "รายจ่าย (-)"}
-                      </p>
-                    </div>
-                    <div className="bg-surface-container-lowest rounded-lg p-2 border border-outline-variant/30">
-                      <p className="text-[10.5px] text-on-surface-variant">ยอดสุทธิ</p>
-                      <p className="font-bold text-on-surface tabular-nums mt-0.5">
-                        ฿{scanResult.amountThb.toLocaleString()}
-                        {scanResult.currencyDetected &&
-                          scanResult.currencyDetected !== "THB" && (
-                            <span className="text-[10px] font-medium text-on-surface-variant ml-1">
-                              ({scanResult.currencyDetected})
-                            </span>
-                          )}
-                      </p>
-                    </div>
-                    <div className="bg-surface-container-lowest rounded-lg p-2 border border-outline-variant/30">
-                      <p className="text-[10.5px] text-on-surface-variant">วันที่</p>
-                      <p className="font-semibold text-on-surface tabular-nums mt-0.5">
-                        {formatThaiDate(scanResult.date)}
-                      </p>
-                    </div>
-                    <div className="bg-surface-container-lowest rounded-lg p-2 border border-outline-variant/30">
-                      <p className="text-[10.5px] text-on-surface-variant">หมวดหมู่</p>
-                      <p className="font-semibold text-on-surface truncate mt-0.5">
-                        {scanResult.category}
-                      </p>
-                    </div>
-                  </div>
-
-                  {scanResult.items.length > 0 && (
-                    <div className="bg-surface-container-lowest rounded-lg p-2.5 border border-outline-variant/30">
-                      <p className="text-[11px] font-semibold text-on-surface-variant mb-1.5">
-                        รายการย่อยที่ AI อ่านได้จากบิล ({scanResult.items.length} รายการ)
-                      </p>
-                      <div className="max-h-28 overflow-y-auto divide-y divide-surface-container text-[11.5px]">
-                        {scanResult.items.map((it, idx) => (
-                          <div
-                            key={`${it.name}-${idx}`}
-                            className="py-1 flex items-center justify-between gap-2"
-                          >
-                            <span className="text-on-surface truncate">
-                              {it.name}{" "}
-                              <span className="text-on-surface-variant">
-                                x{it.qty}
-                              </span>
-                            </span>
-                            <span className="font-semibold tabular-nums text-on-surface shrink-0">
-                              ฿{it.amountThb.toLocaleString()}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-                    <span className="text-[11px] text-on-surface-variant">
-                      ตรวจสอบหรือแก้ไขข้อมูลได้ในแบบฟอร์มด้านล่าง แล้วกดบันทึกได้เลย
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleQuickSaveScannedBill}
-                      className="h-9 px-4 rounded-lg bg-secondary text-on-secondary hover:opacity-90 text-[12.5px] font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[17px]">
-                        check_circle
-                      </span>
-                      <span>บันทึกเข้าบัญชีทันที</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* 4-Column Financial KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1469,25 +1053,42 @@ export function AccountingView({
               <div className="min-w-0">
                 <p className="text-[12px] font-semibold text-on-surface truncate">
                   {formReceiptImageUrl
-                    ? "แนบรูปบิล/ใบเสร็จแล้ว (พร้อมบันทึกขึ้น Google Cloud)"
+                    ? "แนบรูปบิล/ใบเสร็จแล้ว (เก็บเป็นหลักฐานบนคลาวด์)"
                     : "ยังไม่ได้แนบรูปบิล/ใบเสร็จ"}
                 </p>
                 <p className="text-[11px] text-on-surface-variant truncate">
-                  สแกนรูปบิลเพื่อให้ AI กรอกข้อมูลอัตโนมัติและเก็บรูปไว้ตรวจสอบย้อนหลัง
+                  แนบรูปบิลหรือสลิปเก็บไว้เป็นหลักฐานประกอบรายการเพื่อตรวจสอบย้อนหลัง
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
               <button
                 type="button"
-                disabled={isScanningBill}
-                onClick={() => billFileInputRef.current?.click()}
-                className="h-8 px-2.5 rounded-lg bg-tertiary/15 text-tertiary hover:bg-tertiary hover:text-on-tertiary text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                disabled={isUploadingReceipt}
+                onClick={() => billCameraInputRef.current?.click()}
+                className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-[15px]">
-                  document_scanner
+                  photo_camera
                 </span>
-                <span>{formReceiptImageUrl ? "สแกนบิลใหม่" : "สแกนบิล AI"}</span>
+                <span>ถ่ายรูปบิล</span>
+              </button>
+              <button
+                type="button"
+                disabled={isUploadingReceipt}
+                onClick={() => billFileInputRef.current?.click()}
+                className="h-8 px-2.5 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-[15px]">
+                  {isUploadingReceipt ? "progress_activity" : "attach_file"}
+                </span>
+                <span>
+                  {isUploadingReceipt
+                    ? "กำลังอัปโหลด..."
+                    : formReceiptImageUrl
+                      ? "เปลี่ยนรูปบิล"
+                      : "แนบรูปบิล"}
+                </span>
               </button>
               {formReceiptImageUrl && (
                 <button

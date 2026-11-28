@@ -4,7 +4,6 @@ import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
-  linkWithCredential,
   reauthenticateWithCredential,
   setPersistence,
   signInWithEmailAndPassword,
@@ -113,20 +112,6 @@ export async function registerWithUsernamePassword(
     await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
   }
   return cred;
-}
-
-export async function linkPasswordToCurrentAccount(newPassword: string) {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error("ไม่พบข้อมูลบัญชีที่เข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่อีกครั้ง");
-  }
-  if (!newPassword || newPassword.length < 6 || newPassword.length > 128) {
-    throw new Error("รหัสผ่านต้องมีความยาว 6–128 ตัวอักษร");
-  }
-  const credential = EmailAuthProvider.credential(user.email, newPassword);
-  await linkWithCredential(user, credential);
-  await user.reload().catch(() => {});
-  return user;
 }
 
 export async function changeAccountPassword(

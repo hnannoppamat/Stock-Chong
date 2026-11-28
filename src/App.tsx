@@ -5,9 +5,9 @@ import { AiChatWidget } from "./components/AiChatWidget";
 import { BottomNav } from "./components/BottomNav";
 import { CustomersView } from "./components/CustomersView";
 import { DashboardView } from "./components/DashboardView";
-import { GoogleLoginScreen } from "./components/GoogleLoginScreen";
 import { Header } from "./components/Header";
 import { InventoryView } from "./components/InventoryView";
+import { LoginScreen } from "./components/LoginScreen";
 import {
   AddProductModal,
   CreateOrderModal,
@@ -24,6 +24,7 @@ import {
   PWAInstallBanner,
   PWAInstallGuideModal,
 } from "./components/PWAInstallPrompt";
+import { StockInBatchPayload, StockInModal } from "./components/StockInModal";
 import { usePWAInstall } from "./hooks/usePWAInstall";
 import {
   INITIAL_CATEGORIES,
@@ -35,7 +36,6 @@ import {
   formatAccountIdentifier,
   formatPasswordAuthError,
   isPasswordAuthUser,
-  linkPasswordToCurrentAccount,
   registerWithUsernamePassword,
   signInWithUsernamePassword,
   signOutUser,
@@ -233,7 +233,7 @@ export default function App() {
   const [inventoryInitialFilter, setInventoryInitialFilter] = useState<
     "all" | "low" | undefined
   >(undefined);
-  // Staff mode by default after Google Sign-In; Owner mode unlocks via 4-digit PIN
+  // Staff mode by default after Username & Password login; Owner mode unlocks via 4-digit PIN
   const [role, setRole] = useState<RoleMode>("staff");
   const [ownerName, setOwnerName] = useState<string>(DEFAULT_OWNER_NAME);
   const [ownerPin, setOwnerPin] = useState<string>(DEFAULT_OWNER_PIN);
@@ -257,7 +257,6 @@ export default function App() {
   >("local");
   const [authError, setAuthError] = useState<string | null>(null);
   const [authProviderDisabled, setAuthProviderDisabled] = useState(false);
-  const [hasPasswordLogin, setHasPasswordLogin] = useState(false);
   const [isSyncingCloudAll, setIsSyncingCloudAll] = useState(false);
 
   const accountRoomId = cloudUser ? `acct-${cloudUser.uid}` : "";
@@ -272,6 +271,9 @@ export default function App() {
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string>("เมื่อสักครู่");
 
   const [showAddProductModal, setShowAddProductModal] = useState(false);
+  const [stockInModalMode, setStockInModalMode] = useState<
+    "single" | "quick_paste" | null
+  >(null);
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(
     null
   );
@@ -356,6 +358,7 @@ export default function App() {
     setPaymentQrOrder(null);
     setConfirmingDeliveryOrder(null);
     setShowAddProductModal(false);
+    setStockInModalMode(null);
     setShowCreateOrderModal(false);
   };
 
@@ -1297,7 +1300,7 @@ export default function App() {
     accountingEntries,
   ]);
 
-  // Real-time Firebase Firestore online sync when user connects with Google
+  // Real-time Firebase Firestore online sync for the authenticated Username & Password store account
   useEffect(() => {
     let activeUnsubscribers: (() => void)[] = [];
     let heartbeatTimer: number | null = null;
@@ -1317,7 +1320,7 @@ export default function App() {
       }
     };
 
-    // Debounced bridge: whenever Firestore delivers real-time changes from Google Cloud,
+    // Debounced bridge: whenever Firestore delivers real-time changes from cloud,
     // push the authoritative snapshot into the WebSocket room so all connected staff devices stay in sync
     const scheduleCloudPushToLiveRoom = () => {
       if (cloudPushTimer !== null) {
@@ -1337,7 +1340,6 @@ export default function App() {
 
       if (!user) {
         setCloudUser(null);
-        setHasPasswordLogin(false);
         setCloudStatus("local");
         setCloudDevices([]);
         setLiveDevices([]);
@@ -1351,17 +1353,18 @@ export default function App() {
         return;
       }
 
-      if (user.emailVerified === false && !isPasswordAuthUser(user)) {
+      // Enforce Username & Password login only: sign out any legacy Google-only session
+      if (!isPasswordAuthUser(user)) {
         setCloudUser(null);
-        setHasPasswordLogin(false);
         setCloudStatus("local");
         setCloudDevices([]);
+        setLiveDevices([]);
+        setLiveEvents([]);
         resetStoreToEmpty();
-        setAuthError("กรุณาใช้อีเมลที่ยืนยันแล้วเพื่อเชื่อมต่อฐานข้อมูล Firebase");
-        showToast(
-          "กรุณาใช้อีเมลที่ยืนยันแล้วเพื่อเชื่อมต่อฐานข้อมูลออนไลน์",
-          "error"
+        setAuthError(
+          "ระบบเปลี่ยนมาใช้การเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน (Username & Password) เท่านั้น กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน"
         );
+        void signOutUser().catch(() => {});
         return;
       }
 
@@ -1376,7 +1379,6 @@ export default function App() {
       setAuthError(null);
       setAuthProviderDisabled(false);
       setCloudUser(user);
-      setHasPasswordLogin(isPasswordAuthUser(user));
       setCloudStatus("connecting");
 
       try {
@@ -1552,7 +1554,6 @@ export default function App() {
         storeDisplayName
       );
       const label = formatAccountIdentifier(cred.user) || username;
-      setHasPasswordLogin(true);
       showToast(`สร้างบัญชีร้าน "${label}" และเข้าสู่ระบบแล้ว`, "cloud_done");
     } catch (err) {
       setCloudStatus(cloudUser ? "connected" : "local");
@@ -1560,32 +1561,6 @@ export default function App() {
       setAuthProviderDisabled(Boolean(parsed.isProviderDisabled));
       setAuthError(parsed.message);
       showToast(parsed.message, "error");
-    }
-  };
-
-  const handleSetupLoginPassword = async (newPassword: string) => {
-    if (role !== "owner") {
-      return {
-        ok: false,
-        error: "เฉพาะเจ้าของร้านเท่านั้นที่สามารถตั้งค่าการเข้าสู่ระบบได้",
-      };
-    }
-    try {
-      await linkPasswordToCurrentAccount(newPassword);
-      setHasPasswordLogin(true);
-      showToast(
-        "ตั้งรหัสผ่านเข้าสู่ระบบสำเร็จ — เครื่องอื่นสามารถล็อกอินด้วยชื่อผู้ใช้และรหัสผ่านนี้ได้ทันที",
-        "verified_user"
-      );
-      return { ok: true };
-    } catch (err) {
-      const parsed = formatPasswordAuthError(err);
-      showToast(parsed.message, "error");
-      return {
-        ok: false,
-        error: parsed.message,
-        providerDisabled: parsed.isProviderDisabled,
-      };
     }
   };
 
@@ -1854,6 +1829,310 @@ export default function App() {
       );
     }
     showToast(`เพิ่มสินค้า "${newProd.name}" เข้าคลังแล้ว`, "add_box");
+  };
+
+  const handleReceiveStockBatch = (payload: StockInBatchPayload) => {
+    const validItems = payload.items.filter(
+      (item) =>
+        item.sku.trim().length > 0 &&
+        Number.isFinite(item.quantity) &&
+        item.quantity > 0 &&
+        Number.isFinite(item.unitCostThb) &&
+        item.unitCostThb >= 0
+    );
+    if (validItems.length === 0) return;
+
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
+      ? payload.date
+      : getTodayIso();
+    const cleanBillNumber = payload.billNumber.trim().slice(0, 64);
+
+    // 1. Auto-register any newly used categories so filters & cloud workspace stay in sync
+    const incomingCategories = Array.from(
+      new Set(
+        validItems
+          .map((item) => item.category.trim().slice(0, 80))
+          .filter(Boolean)
+      )
+    );
+    const missingCategories = incomingCategories.filter(
+      (cat) => !categories.includes(cat)
+    );
+    if (missingCategories.length > 0) {
+      const nextCategories = [...categories, ...missingCategories].slice(0, 40);
+      setCategories(nextCategories);
+      missingCategories.forEach((categoryName) => {
+        emitLiveAction("category:add", { categoryName });
+      });
+      if (cloudUser) {
+        runCloudWrite(
+          updateWorkspaceSettings(cloudUser.uid, { categories: nextCategories })
+        );
+      }
+    }
+
+    // 2. Group incoming rows by normalized SKU so multiple colors of the same SKU merge cleanly
+    const groupedBySku = new Map<string, typeof validItems>();
+    for (const item of validItems) {
+      const key = item.sku.trim().toLowerCase();
+      const existingGroup = groupedBySku.get(key) ?? [];
+      existingGroup.push(item);
+      groupedBySku.set(key, existingGroup);
+    }
+
+    const existingBySku = new Map<string, ProductItem>();
+    for (const prod of products) {
+      existingBySku.set(prod.sku.trim().toLowerCase(), prod);
+    }
+
+    const updatedProductsMap = new Map<string, ProductItem>();
+    const newlyCreatedProducts: ProductItem[] = [];
+    let totalAddedUnits = 0;
+    let totalBatchCostThb = 0;
+    const summarySegments: string[] = [];
+
+    for (const [skuKey, groupItems] of groupedBySku.entries()) {
+      const addedQtyForSku = groupItems.reduce(
+        (sum, it) => sum + Math.round(it.quantity),
+        0
+      );
+      const addedCostForSku = groupItems.reduce(
+        (sum, it) => sum + Math.round(it.quantity) * it.unitCostThb,
+        0
+      );
+      totalAddedUnits += addedQtyForSku;
+      totalBatchCostThb += addedCostForSku;
+
+      const existing = existingBySku.get(skuKey);
+
+      if (existing) {
+        const mergedColors = (existing.colors ?? []).map((c) => ({ ...c }));
+        for (const item of groupItems) {
+          const colorLabel = item.colorName.trim();
+          const qty = Math.round(item.quantity);
+          if (colorLabel) {
+            const colorIdx = mergedColors.findIndex(
+              (c) => c.name.trim().toLowerCase() === colorLabel.toLowerCase()
+            );
+            if (colorIdx >= 0) {
+              mergedColors[colorIdx] = {
+                ...mergedColors[colorIdx],
+                stock: (mergedColors[colorIdx].stock ?? 0) + qty,
+              };
+            } else if (mergedColors.length < 20) {
+              mergedColors.push({
+                name: colorLabel.slice(0, 40),
+                hex: item.colorHex || "#94A3B8",
+                stock: qty,
+              });
+            }
+          }
+          summarySegments.push(
+            `${existing.sku}${colorLabel ? `(${colorLabel})` : ""} x${qty}`
+          );
+        }
+
+        const nextStock = Math.min(1000000, existing.stock + addedQtyForSku);
+        const oldCostTotal = existing.stock * existing.landedCostThb;
+        const nextLandedCost =
+          nextStock > 0
+            ? Math.min(
+                10000000,
+                Number(((oldCostTotal + addedCostForSku) / nextStock).toFixed(2))
+              )
+            : existing.landedCostThb;
+        const firstPositiveSell =
+          groupItems.find((it) => it.sellPriceThb > 0)?.sellPriceThb ?? 0;
+        const nextSellPrice =
+          existing.sellPriceThb > 0
+            ? existing.sellPriceThb
+            : Math.min(10000000, Number(firstPositiveSell.toFixed(2)));
+
+        const updatedProduct: ProductItem = {
+          ...existing,
+          stock: nextStock,
+          landedCostThb: nextLandedCost,
+          sellPriceThb: nextSellPrice,
+          ...(mergedColors.length > 0 ? { colors: mergedColors } : {}),
+          updatedAt: "รับเข้าเมื่อสักครู่",
+        };
+        updatedProductsMap.set(existing.id, updatedProduct);
+
+        emitLiveAction("product:update", {
+          productId: existing.id,
+          updates: {
+            stock: updatedProduct.stock,
+            landedCostThb: updatedProduct.landedCostThb,
+            sellPriceThb: updatedProduct.sellPriceThb,
+            ...(updatedProduct.colors ? { colors: updatedProduct.colors } : {}),
+            updatedAt: updatedProduct.updatedAt,
+          },
+        });
+        if (cloudUser) {
+          runCloudWrite(
+            updateProductDoc(cloudUser.uid, existing.id, {
+              stock: updatedProduct.stock,
+              landedCostThb: updatedProduct.landedCostThb,
+              sellPriceThb: updatedProduct.sellPriceThb,
+              ...(updatedProduct.colors
+                ? { colors: updatedProduct.colors }
+                : {}),
+              updatedAtLabel: "รับเข้าเมื่อสักครู่",
+            }),
+            "อัปเดตสต็อกรับเข้าบนคลาวด์ไม่สำเร็จ"
+          );
+        }
+      } else {
+        const firstItem = groupItems[0];
+        const cleanSku = firstItem.sku.trim().slice(0, 64);
+        const cleanName = (firstItem.name.trim() || `${firstItem.category.trim()} ${cleanSku}`).slice(
+          0,
+          160
+        );
+        const cleanCategory = (
+          firstItem.category.trim() ||
+          categories[0] ||
+          "กระเป๋าแฟชั่น"
+        ).slice(0, 80);
+
+        const colorMap = new Map<
+          string,
+          { name: string; hex: string; stock: number }
+        >();
+        for (const item of groupItems) {
+          const colorLabel = item.colorName.trim();
+          const qty = Math.round(item.quantity);
+          if (colorLabel) {
+            const key = colorLabel.toLowerCase();
+            const existingColor = colorMap.get(key);
+            if (existingColor) {
+              existingColor.stock += qty;
+            } else if (colorMap.size < 20) {
+              colorMap.set(key, {
+                name: colorLabel.slice(0, 40),
+                hex: item.colorHex || "#94A3B8",
+                stock: qty,
+              });
+            }
+          }
+          summarySegments.push(
+            `${cleanSku}${colorLabel ? `(${colorLabel})` : ""} x${qty}`
+          );
+        }
+
+        const nextStock = Math.min(1000000, addedQtyForSku);
+        const avgUnitCost =
+          nextStock > 0
+            ? Math.min(
+                10000000,
+                Number((addedCostForSku / nextStock).toFixed(2))
+              )
+            : 0;
+        const firstPositiveSell =
+          groupItems.find((it) => it.sellPriceThb > 0)?.sellPriceThb ?? 0;
+        const nextSellPrice = Math.min(
+          10000000,
+          Number(
+            (firstPositiveSell > 0
+              ? firstPositiveSell
+              : Math.round(avgUnitCost * 2)
+            ).toFixed(2)
+          )
+        );
+        const newId = makeId("prod");
+        const newProductBody: Omit<ProductItem, "id" | "updatedAt"> = {
+          name: cleanName,
+          sku: cleanSku,
+          origin: "th",
+          category: cleanCategory,
+          stock: nextStock,
+          lowThreshold: Math.max(5, Math.min(20, Math.round(nextStock * 0.2))),
+          landedCostThb: avgUnitCost,
+          sellPriceThb: nextSellPrice,
+          imageUrl: "",
+          ...(colorMap.size > 0
+            ? { colors: Array.from(colorMap.values()) }
+            : {}),
+        };
+        const createdProduct: ProductItem = {
+          ...newProductBody,
+          id: newId,
+          updatedAt: "รับเข้าเมื่อสักครู่",
+        };
+        newlyCreatedProducts.push(createdProduct);
+
+        emitLiveAction("product:create", { product: createdProduct });
+        if (cloudUser) {
+          runCloudWrite(
+            createProductDoc(cloudUser.uid, newId, newProductBody),
+            "บันทึกสินค้าใหม่ลงคลาวด์ไม่สำเร็จ"
+          );
+        }
+      }
+    }
+
+    setProducts((prev) => [
+      ...newlyCreatedProducts,
+      ...prev.map((p) => updatedProductsMap.get(p.id) ?? p),
+    ]);
+
+    // 3. Automatically record total bill cost as an Accounting Expense ("ค่าสินค้าเข้าสต็อก")
+    const roundedTotalCost = Math.min(
+      100000000,
+      Number(totalBatchCostThb.toFixed(2))
+    );
+    if (roundedTotalCost > 0) {
+      const accId = makeId("acc");
+      const skuCount = groupedBySku.size;
+      const expenseTitle = (
+        cleanBillNumber
+          ? `รับสินค้าเข้าสต็อก บิล ${cleanBillNumber} (${skuCount} รุ่น · ${totalAddedUnits.toLocaleString()} ชิ้น)`
+          : `รับสินค้าเข้าสต็อก (${skuCount} รุ่น · ${totalAddedUnits.toLocaleString()} ชิ้น)`
+      ).slice(0, 200);
+      const expenseNote = `รายการรับเข้า: ${summarySegments.join(", ")}`.slice(
+        0,
+        480
+      );
+      const entryBody: Omit<AccountingEntry, "id"> = {
+        date: cleanDate,
+        type: "expense",
+        category: "ค่าสินค้าเข้าสต็อก",
+        title: expenseTitle,
+        amountThb: roundedTotalCost,
+        paymentMethod: payload.paymentMethod,
+        referenceCode: cleanBillNumber || undefined,
+        note: expenseNote,
+        receiptImageUrl: payload.receiptImageUrl || undefined,
+      };
+      const createdEntry: AccountingEntry = { id: accId, ...entryBody };
+      setAccountingEntries((prev) => [createdEntry, ...prev]);
+      emitLiveAction("accounting:create", { entry: createdEntry });
+      if (cloudUser) {
+        runCloudWrite(
+          createAccountingDoc(cloudUser.uid, accId, entryBody),
+          "บันทึกรายจ่ายค่าสินค้าเข้าบัญชีคลาวด์ไม่สำเร็จ"
+        );
+      }
+    }
+
+    pushNotification(
+      "รับสินค้าเข้าสต็อกเรียบร้อย",
+      `${cleanBillNumber ? `บิล ${cleanBillNumber} · ` : ""}เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น)${
+        roundedTotalCost > 0
+          ? ` · ลงรายจ่ายบัญชี ฿${roundedTotalCost.toLocaleString()} อัตโนมัติ`
+          : ""
+      }`,
+      "stock"
+    );
+
+    showToast(
+      `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น${
+        roundedTotalCost > 0
+          ? ` และลงรายจ่าย ฿${roundedTotalCost.toLocaleString()} ในหน้าบัญชีแล้ว`
+          : " เรียบร้อยแล้ว"
+      }`,
+      "move_to_inbox"
+    );
   };
 
   const handleAddCategory = (categoryName: string) => {
@@ -2868,7 +3147,7 @@ export default function App() {
 
   if (!cloudUser) {
     return (
-      <GoogleLoginScreen
+      <LoginScreen
         isSigningIn={cloudStatus === "connecting"}
         errorMessage={authError}
         providerDisabled={authProviderDisabled}
@@ -2929,7 +3208,6 @@ export default function App() {
         cloudStatus={cloudStatus}
         cloudUserEmail={accountIdentifier}
         cloudUserName={cloudUser?.displayName}
-        cloudUserPhoto={cloudUser?.photoURL}
         liveStatus={liveStatus}
         onlineDevicesCount={mergedDevices.length}
         onCloudSyncClick={() => setShowMultiDeviceModal(true)}
@@ -2956,6 +3234,7 @@ export default function App() {
             onDeleteEntry={handleDeleteAccountingEntry}
             onClearAllEntries={handleClearAllAccountingEntries}
             onSyncOrdersToAccounting={handleSyncOrdersToAccounting}
+            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onNotify={showToast}
             cloudStatus={cloudStatus}
             cloudUserEmail={accountIdentifier}
@@ -3012,6 +3291,7 @@ export default function App() {
             onNotify={showToast}
             onQuickCreateOrderForProduct={handleQuickCreateOrderForProduct}
             onNavigateAccounting={() => setActiveTab("accounting")}
+            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onOpenAddProduct={() => setShowAddProductModal(true)}
             onAddCategory={handleAddCategory}
             onSelectProduct={(prod) => setEditingProduct(prod)}
@@ -3107,9 +3387,6 @@ export default function App() {
             cloudStatus={cloudStatus}
             cloudUserEmail={accountIdentifier}
             cloudUserName={cloudUser?.displayName}
-            cloudUserPhoto={cloudUser?.photoURL}
-            hasPasswordLogin={hasPasswordLogin}
-            onSetupLoginPassword={handleSetupLoginPassword}
             onChangeLoginPassword={handleChangeLoginPassword}
             isSyncingCloudAll={isSyncingCloudAll}
             liveStatus={liveStatus}
@@ -3182,6 +3459,17 @@ export default function App() {
           onAddCategory={handleAddCategory}
           onClose={() => setShowAddProductModal(false)}
           onSave={handleAddProduct}
+        />
+      )}
+
+      {stockInModalMode && (
+        <StockInModal
+          initialMode={stockInModalMode}
+          products={products}
+          categories={categories}
+          onSubmitBatch={handleReceiveStockBatch}
+          onNotify={showToast}
+          onClose={() => setStockInModalMode(null)}
         />
       )}
 

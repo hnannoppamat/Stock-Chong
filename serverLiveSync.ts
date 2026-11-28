@@ -115,7 +115,7 @@ export async function verifyFirebaseIdToken(
     return null;
   }
   const signInProvider = payload.firebase?.sign_in_provider;
-  if (payload.email_verified !== true && signInProvider !== "password") {
+  if (signInProvider !== "password") {
     return null;
   }
 

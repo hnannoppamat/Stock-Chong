@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   CourierName,
   Order,
@@ -93,6 +93,62 @@ function generateTrackingCode(courierName: string): string {
   return `SF${num}`;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeCodeText(value: string): string {
+  return value.toLowerCase().replace(/[#\s\-_]+/g, "");
+}
+
+function renderHighlightedText(text: string, query: string): ReactNode {
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/^#+/, ""))
+    .filter((t) => t.length > 0);
+  if (tokens.length === 0) return text;
+
+  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join("|")})`, "gi");
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return text;
+
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={idx}
+        className="bg-primary-fixed/85 text-on-primary-fixed rounded-xs px-0.5 font-semibold"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
+const ORDER_STATUS_META: Record<
+  Order["status"],
+  { label: string; badgeClass: string }
+> = {
+  pending: {
+    label: "รอดำเนินการ",
+    badgeClass: "bg-tertiary-fixed/80 text-on-tertiary-fixed",
+  },
+  packing: {
+    label: "กำลังแพ็ค",
+    badgeClass: "bg-surface-container text-on-surface-variant",
+  },
+  ready_to_ship: {
+    label: "รอจัดส่ง",
+    badgeClass: "bg-primary-fixed/80 text-on-primary-fixed",
+  },
+  shipped: {
+    label: "จัดส่งแล้ว",
+    badgeClass: "bg-secondary-container text-on-secondary-container",
+  },
+};
+
 export function OrdersView({
   role,
   orders,
@@ -108,6 +164,9 @@ export function OrdersView({
   onOpenDeliveryConfirm,
   onDeleteOrder,
 }: OrdersViewProps) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchAllStatuses, setSearchAllStatuses] = useState(true);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
     null
   );
@@ -127,15 +186,97 @@ export function OrdersView({
     Record<string, string>
   >({});
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   const pendingOrders = orders.filter((o) => o.status === "pending");
   const packingOrders = orders.filter((o) => o.status === "packing");
   const readyToShipOrders = orders.filter((o) => o.status === "ready_to_ship");
   const shippedOrders = orders.filter((o) => o.status === "shipped");
 
-  const isWeeklyChartTab = role === "owner" && activeOrderTab === "weekly_chart";
-  const visibleOrders = isWeeklyChartTab
-    ? []
-    : orders.filter((o) => o.status === activeOrderTab);
+  const hasActiveSearch = searchQuery.trim().length > 0;
+
+  const allSearchMatches = useMemo(() => {
+    const trimmed = searchQuery.trim().toLowerCase();
+    if (!trimmed) return orders;
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    const normalizedQuery = normalizeCodeText(trimmed);
+
+    return orders.filter((order) => {
+      const customerLower = order.customerName.toLowerCase();
+      const idLower = order.id.toLowerCase();
+      const idWithHash = `#${idLower}`;
+      const normalizedId = normalizeCodeText(order.id);
+      const effectiveTracking = (
+        trackingByOrder[order.id] ??
+        order.trackingCode ??
+        ""
+      ).trim();
+      const trackingLower = effectiveTracking.toLowerCase();
+      const normalizedTracking = normalizeCodeText(effectiveTracking);
+
+      if (
+        normalizedQuery.length > 0 &&
+        (normalizedId.includes(normalizedQuery) ||
+          (normalizedTracking.length > 0 &&
+            normalizedTracking.includes(normalizedQuery)))
+      ) {
+        return true;
+      }
+
+      return tokens.every((token) => {
+        const cleanToken = token.replace(/^#+/, "");
+        const normalizedToken = normalizeCodeText(token);
+        return (
+          customerLower.includes(token) ||
+          idLower.includes(cleanToken) ||
+          idWithHash.includes(token) ||
+          (normalizedToken.length > 0 &&
+            normalizedId.includes(normalizedToken)) ||
+          (trackingLower.length > 0 && trackingLower.includes(cleanToken)) ||
+          (normalizedToken.length > 0 &&
+            normalizedTracking.length > 0 &&
+            normalizedTracking.includes(normalizedToken))
+        );
+      });
+    });
+  }, [orders, searchQuery, trackingByOrder]);
+
+  const isWeeklyChartTab =
+    role === "owner" && activeOrderTab === "weekly_chart" && !hasActiveSearch;
+
+  const visibleOrders = useMemo(() => {
+    if (isWeeklyChartTab) return [];
+    if (hasActiveSearch && searchAllStatuses) {
+      return allSearchMatches;
+    }
+    const base = hasActiveSearch ? allSearchMatches : orders;
+    return base.filter((o) => o.status === activeOrderTab);
+  }, [
+    isWeeklyChartTab,
+    hasActiveSearch,
+    searchAllStatuses,
+    allSearchMatches,
+    orders,
+    activeOrderTab,
+  ]);
 
   const getSelectedShippingOption = (order: Order): ShippingOption => {
     if (shippingOptionByOrder[order.id]) return shippingOptionByOrder[order.id];
@@ -370,6 +511,96 @@ export function OrdersView({
         </div>
       </div>
 
+      {/* Order Search Bar (Customer Name, Order ID, Tracking Code) */}
+      <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shadow-xs">
+        <div
+          role="search"
+          aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
+          className="relative flex items-center flex-1 bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+        >
+          <span
+            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
+              hasActiveSearch ? "text-primary" : "text-on-surface-variant"
+            }`}
+          >
+            search
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="searchbox"
+            aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                setSearchQuery("");
+              }
+            }}
+            placeholder="ค้นหาชื่อลูกค้า, เลขออเดอร์ (#ORD...) หรือเลขพัสดุ..."
+            className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13px] focus:outline-none"
+          />
+          {hasActiveSearch ? (
+            <div className="flex items-center gap-1.5 shrink-0 ml-2">
+              <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
+                พบ {visibleOrders.length}
+              </span>
+              <button
+                type="button"
+                aria-label="ล้างคำค้นหาออเดอร์"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[17px]">
+                  close
+                </span>
+              </button>
+            </div>
+          ) : (
+            <kbd
+              title="กดปุ่ม / เพื่อค้นหาทันที"
+              className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
+            >
+              /
+            </kbd>
+          )}
+        </div>
+
+        {/* Search Scope Toggle */}
+        <div
+          role="group"
+          aria-label="ขอบเขตการค้นหาออเดอร์"
+          className="inline-flex items-center rounded-xl bg-surface-container p-1 h-11 shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => setSearchAllStatuses(true)}
+            className={`flex-1 sm:flex-initial h-9 px-3 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              searchAllStatuses
+                ? "bg-surface-container-lowest text-primary shadow-xs"
+                : "text-on-surface-variant hover:text-on-surface"
+            }`}
+          >
+            ทุกสถานะ
+          </button>
+          <button
+            type="button"
+            onClick={() => setSearchAllStatuses(false)}
+            className={`flex-1 sm:flex-initial h-9 px-3 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              !searchAllStatuses
+                ? "bg-surface-container-lowest text-primary shadow-xs"
+                : "text-on-surface-variant hover:text-on-surface"
+            }`}
+          >
+            เฉพาะแท็บนี้
+          </button>
+        </div>
+      </div>
+
       {/* Status + Weekly Chart Tabs */}
       <div
         className={`bg-surface-container rounded-xl p-1 grid gap-1 ${
@@ -380,14 +611,21 @@ export function OrdersView({
         role="tablist"
       >
         {tabs.map((tab) => {
-          const isActive = activeOrderTab === tab.id;
+          const isActive =
+            activeOrderTab === tab.id &&
+            !(hasActiveSearch && searchAllStatuses);
           return (
             <button
               key={tab.id}
               type="button"
               role="tab"
               aria-selected={isActive}
-              onClick={() => onTabChange(tab.id)}
+              onClick={() => {
+                if (hasActiveSearch && searchAllStatuses) {
+                  setSearchAllStatuses(false);
+                }
+                onTabChange(tab.id);
+              }}
               className={`py-2.5 px-2 rounded-lg text-[12px] font-medium transition-all flex items-center justify-center gap-1.5 min-h-[44px] cursor-pointer ${
                 isActive
                   ? "bg-surface-container-lowest text-primary shadow-sm font-semibold"
@@ -418,6 +656,26 @@ export function OrdersView({
         })}
       </div>
 
+      {/* Active Search Summary Strip */}
+      {hasActiveSearch && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-on-surface-variant tabular-nums">
+          <span>
+            แสดง {visibleOrders.length} ออเดอร์
+            {searchAllStatuses
+              ? ` จากทุกสถานะ (${orders.length} ออเดอร์)`
+              : ` ในสถานะที่เลือก`}
+            {` · ค้นหา: "${searchQuery.trim()}"`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSearchQuery("")}
+            className="text-[11.5px] font-semibold text-primary hover:underline cursor-pointer"
+          >
+            ล้างคำค้นหา
+          </button>
+        </div>
+      )}
+
       {/* Weekly Sales Chart Tab (Owner Only) */}
       {isWeeklyChartTab ? (
         <WeeklySalesChart
@@ -428,20 +686,45 @@ export function OrdersView({
         <div className="bg-surface-container-lowest rounded-xl p-10 text-center flex flex-col items-center justify-center gap-2 shadow-sm border border-outline-variant/30">
           <div className="w-14 h-14 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
             <span className="material-symbols-outlined text-[28px]">
-              inventory_2
+              {hasActiveSearch ? "search_off" : "inventory_2"}
             </span>
           </div>
           <p className="text-[16px] font-semibold text-on-surface">
-            ไม่มีออเดอร์ในหมวดนี้
+            {hasActiveSearch
+              ? "ไม่พบออเดอร์ที่ตรงกับคำค้นหา"
+              : "ไม่มีออเดอร์ในหมวดนี้"}
           </p>
           <p className="text-[13px] text-on-surface-variant">
-            ออเดอร์ที่อัปเดตสถานะแล้วจะแสดงที่นี่โดยอัตโนมัติ
+            {hasActiveSearch
+              ? `ไม่พบข้อมูลสำหรับ "${searchQuery.trim()}" จากชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ`
+              : "ออเดอร์ที่อัปเดตสถานะแล้วจะแสดงที่นี่โดยอัตโนมัติ"}
           </p>
+          {hasActiveSearch && (
+            <div className="flex items-center justify-center gap-2 flex-wrap mt-2">
+              {!searchAllStatuses && allSearchMatches.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchAllStatuses(true)}
+                  className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold cursor-pointer"
+                >
+                  พบ {allSearchMatches.length} ออเดอร์ในสถานะอื่น · แสดงทั้งหมด
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="h-9 px-3.5 rounded-lg bg-surface-container text-on-surface text-[12px] font-semibold cursor-pointer"
+              >
+                ล้างคำค้นหา
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {visibleOrders.map((order) => {
             const pickedCount = order.items.filter((i) => i.picked).length;
+            const statusMeta = ORDER_STATUS_META[order.status];
             const orderTypeLabel =
               order.orderType === "walk_in"
                 ? "Walk-in"
@@ -458,8 +741,15 @@ export function OrdersView({
                   <div className="flex flex-col gap-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[16px] font-semibold text-on-surface">
-                        #{order.id}
+                        #{renderHighlightedText(order.id, searchQuery)}
                       </span>
+                      {hasActiveSearch && searchAllStatuses && (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      )}
                       {orderTypeLabel && (
                         <span
                           className={`text-[12px] font-semibold inline-flex items-center gap-1 ${
@@ -486,7 +776,7 @@ export function OrdersView({
                         person
                       </span>
                       <span className="text-[14px] text-on-surface font-medium">
-                        {order.customerName}
+                        {renderHighlightedText(order.customerName, searchQuery)}
                       </span>
                       <span className="text-[11px] text-on-surface-variant">
                         · {order.createdAt}
@@ -824,7 +1114,10 @@ export function OrdersView({
                             <>
                               {" · "}
                               <span className="font-mono">
-                                {order.trackingCode}
+                                {renderHighlightedText(
+                                  order.trackingCode,
+                                  searchQuery
+                                )}
                               </span>
                             </>
                           ) : null}

@@ -40,9 +40,6 @@ interface OwnerAuthViewProps {
   cloudStatus: "connected" | "connecting" | "local";
   cloudUserEmail?: string | null;
   cloudUserName?: string | null;
-  cloudUserPhoto?: string | null;
-  hasPasswordLogin?: boolean;
-  onSetupLoginPassword?: (newPassword: string) => Promise<PasswordActionResult>;
   onChangeLoginPassword?: (
     currentPassword: string,
     newPassword: string
@@ -82,9 +79,6 @@ export function OwnerAuthView({
   cloudStatus,
   cloudUserEmail,
   cloudUserName,
-  cloudUserPhoto,
-  hasPasswordLogin = false,
-  onSetupLoginPassword,
   onChangeLoginPassword,
   isSyncingCloudAll = false,
   liveStatus,
@@ -160,7 +154,7 @@ export function OwnerAuthView({
     setLoginPwdError(null);
     setLoginPwdProviderDisabled(false);
 
-    if (hasPasswordLogin && currentLoginPwd.length < 6) {
+    if (currentLoginPwd.length < 6) {
       setLoginPwdError("กรุณากรอกรหัสผ่านเดิมอย่างน้อย 6 ตัวอักษร");
       return;
     }
@@ -175,9 +169,10 @@ export function OwnerAuthView({
 
     setLoginPwdBusy(true);
     try {
-      const result = hasPasswordLogin
-        ? await onChangeLoginPassword?.(currentLoginPwd, newLoginPwd)
-        : await onSetupLoginPassword?.(newLoginPwd);
+      const result = await onChangeLoginPassword?.(
+        currentLoginPwd,
+        newLoginPwd
+      );
 
       if (!result) return;
       if (result.ok) {
@@ -578,9 +573,7 @@ export function OwnerAuthView({
                           </span>
                         </div>
                         <p className="text-[11px] text-on-surface-variant mt-0.5 leading-snug">
-                          {hasPasswordLogin
-                            ? "เปิดใช้งานล็อกอินด้วยชื่อผู้ใช้และรหัสผ่านแล้ว — สามารถเปลี่ยนรหัสผ่านได้ที่นี่"
-                            : "ตั้งรหัสผ่านให้บัญชีร้านนี้ เพื่อให้เครื่องอื่นเข้าสู่ระบบด้วยชื่อผู้ใช้/อีเมลเดียวกันได้"}
+                          ใช้ชื่อผู้ใช้และรหัสผ่านเดียวกันทุกเครื่อง — เจ้าของร้านสามารถเปลี่ยนรหัสผ่านเข้าสู่ระบบได้ที่นี่
                         </p>
                       </div>
                     </div>
@@ -593,11 +586,7 @@ export function OwnerAuthView({
                       }}
                       className="px-2.5 py-1 rounded-lg bg-primary text-on-primary text-[11px] font-semibold hover:bg-primary-dim transition-colors cursor-pointer shrink-0"
                     >
-                      {showLoginSettings
-                        ? "ปิด"
-                        : hasPasswordLogin
-                          ? "เปลี่ยนรหัสผ่านล็อกอิน"
-                          : "ตั้งรหัสผ่านล็อกอิน"}
+                      {showLoginSettings ? "ปิด" : "เปลี่ยนรหัสผ่านล็อกอิน"}
                     </button>
                   </div>
 
@@ -629,29 +618,25 @@ export function OwnerAuthView({
                       onSubmit={(e) => void handleSaveLoginPassword(e)}
                       className="flex flex-col gap-2.5 pt-2 border-t border-outline-variant/25"
                     >
-                      {hasPasswordLogin && (
-                        <label className="flex flex-col gap-1">
-                          <span className="text-[11px] font-medium text-on-surface-variant">
-                            รหัสผ่านเข้าสู่ระบบเดิม
-                          </span>
-                          <input
-                            type={showLoginPwdChars ? "text" : "password"}
-                            autoComplete="current-password"
-                            disabled={loginPwdBusy}
-                            value={currentLoginPwd}
-                            onChange={(e) => setCurrentLoginPwd(e.target.value)}
-                            placeholder="กรอกรหัสผ่านเดิมเพื่อยืนยันตัวตน"
-                            className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
-                          />
-                        </label>
-                      )}
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium text-on-surface-variant">
+                          รหัสผ่านเข้าสู่ระบบเดิม
+                        </span>
+                        <input
+                          type={showLoginPwdChars ? "text" : "password"}
+                          autoComplete="current-password"
+                          disabled={loginPwdBusy}
+                          value={currentLoginPwd}
+                          onChange={(e) => setCurrentLoginPwd(e.target.value)}
+                          placeholder="กรอกรหัสผ่านเดิมเพื่อยืนยันตัวตน"
+                          className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                        />
+                      </label>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <label className="flex flex-col gap-1">
                           <span className="text-[11px] font-medium text-on-surface-variant">
-                            {hasPasswordLogin
-                              ? "รหัสผ่านเข้าสู่ระบบใหม่"
-                              : "ตั้งรหัสผ่านเข้าสู่ระบบ"}
+                            รหัสผ่านเข้าสู่ระบบใหม่
                           </span>
                           <input
                             type={showLoginPwdChars ? "text" : "password"}
@@ -723,9 +708,7 @@ export function OwnerAuthView({
                         <span>
                           {loginPwdBusy
                             ? "กำลังบันทึกรหัสผ่าน..."
-                            : hasPasswordLogin
-                              ? "บันทึกรหัสผ่านล็อกอินใหม่"
-                              : "เปิดใช้งานและบันทึกรหัสผ่านล็อกอิน"}
+                            : "บันทึกรหัสผ่านล็อกอินใหม่"}
                         </span>
                       </button>
                     </form>
@@ -1170,18 +1153,9 @@ export function OwnerAuthView({
               <div className="flex items-center gap-3 min-w-0">
                 {cloudUserEmail ? (
                   <div className="w-11 h-11 rounded-full overflow-hidden border-2 border-primary/35 bg-primary-fixed text-on-primary-fixed font-bold flex items-center justify-center shrink-0">
-                    {cloudUserPhoto ? (
-                      <img
-                        src={cloudUserPhoto}
-                        alt={cloudUserName || cloudUserEmail}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <span>
-                        {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
-                      </span>
-                    )}
+                    <span>
+                      {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
+                    </span>
                   </div>
                 ) : (
                   <div className="w-11 h-11 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
