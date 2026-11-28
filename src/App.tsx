@@ -1832,14 +1832,20 @@ export default function App() {
   };
 
   const handleReceiveStockBatch = (payload: StockInBatchPayload) => {
-    const validItems = payload.items.filter(
-      (item) =>
-        item.sku.trim().length > 0 &&
-        Number.isFinite(item.quantity) &&
-        item.quantity > 0 &&
-        Number.isFinite(item.unitCostThb) &&
-        item.unitCostThb >= 0
-    );
+    const canRecordCost = role === "owner";
+    const validItems = payload.items
+      .filter(
+        (item) =>
+          item.sku.trim().length > 0 &&
+          Number.isFinite(item.quantity) &&
+          item.quantity >= 0 &&
+          (item.unitCostThb === undefined ||
+            (Number.isFinite(item.unitCostThb) && item.unitCostThb >= 0))
+      )
+      .map((item) => ({
+        ...item,
+        unitCostThb: canRecordCost ? item.unitCostThb : undefined,
+      }));
     if (validItems.length === 0) return;
 
     const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
@@ -1896,12 +1902,16 @@ export default function App() {
         (sum, it) => sum + Math.round(it.quantity),
         0
       );
+      const hasExplicitCostForSku =
+        canRecordCost && groupItems.some((it) => it.unitCostThb !== undefined);
       const addedCostForSku = groupItems.reduce(
-        (sum, it) => sum + Math.round(it.quantity) * it.unitCostThb,
+        (sum, it) => sum + Math.round(it.quantity) * (it.unitCostThb ?? 0),
         0
       );
       totalAddedUnits += addedQtyForSku;
-      totalBatchCostThb += addedCostForSku;
+      if (hasExplicitCostForSku) {
+        totalBatchCostThb += addedCostForSku;
+      }
 
       const existing = existingBySku.get(skuKey);
 
@@ -1910,7 +1920,7 @@ export default function App() {
         for (const item of groupItems) {
           const colorLabel = item.colorName.trim();
           const qty = Math.round(item.quantity);
-          if (colorLabel) {
+          if (colorLabel && qty > 0) {
             const colorIdx = mergedColors.findIndex(
               (c) => c.name.trim().toLowerCase() === colorLabel.toLowerCase()
             );
@@ -1933,20 +1943,25 @@ export default function App() {
         }
 
         const nextStock = Math.min(1000000, existing.stock + addedQtyForSku);
-        const oldCostTotal = existing.stock * existing.landedCostThb;
+        // Preserve existing landedCostThb if cost was omitted (e.g. staff mode)
         const nextLandedCost =
-          nextStock > 0
+          hasExplicitCostForSku && nextStock > 0
             ? Math.min(
                 10000000,
-                Number(((oldCostTotal + addedCostForSku) / nextStock).toFixed(2))
+                Number(
+                  (
+                    (existing.stock * existing.landedCostThb + addedCostForSku) /
+                    nextStock
+                  ).toFixed(2)
+                )
               )
             : existing.landedCostThb;
         const firstPositiveSell =
           groupItems.find((it) => it.sellPriceThb > 0)?.sellPriceThb ?? 0;
         const nextSellPrice =
-          existing.sellPriceThb > 0
-            ? existing.sellPriceThb
-            : Math.min(10000000, Number(firstPositiveSell.toFixed(2)));
+          firstPositiveSell > 0
+            ? Math.min(10000000, Number(firstPositiveSell.toFixed(2)))
+            : existing.sellPriceThb;
 
         const updatedProduct: ProductItem = {
           ...existing,
@@ -1985,10 +2000,9 @@ export default function App() {
       } else {
         const firstItem = groupItems[0];
         const cleanSku = firstItem.sku.trim().slice(0, 64);
-        const cleanName = (firstItem.name.trim() || `${firstItem.category.trim()} ${cleanSku}`).slice(
-          0,
-          160
-        );
+        const cleanName = (
+          firstItem.name.trim() || `${firstItem.category.trim()} ${cleanSku}`
+        ).slice(0, 160);
         const cleanCategory = (
           firstItem.category.trim() ||
           categories[0] ||
@@ -2002,7 +2016,7 @@ export default function App() {
         for (const item of groupItems) {
           const colorLabel = item.colorName.trim();
           const qty = Math.round(item.quantity);
-          if (colorLabel) {
+          if (colorLabel && qty > 0) {
             const key = colorLabel.toLowerCase();
             const existingColor = colorMap.get(key);
             if (existingColor) {
@@ -2021,13 +2035,16 @@ export default function App() {
         }
 
         const nextStock = Math.min(1000000, addedQtyForSku);
+        const firstExplicitCost =
+          groupItems.find((it) => it.unitCostThb !== undefined)?.unitCostThb ??
+          0;
         const avgUnitCost =
-          nextStock > 0
+          hasExplicitCostForSku && nextStock > 0
             ? Math.min(
                 10000000,
                 Number((addedCostForSku / nextStock).toFixed(2))
               )
-            : 0;
+            : Math.min(10000000, Number(firstExplicitCost.toFixed(2)));
         const firstPositiveSell =
           groupItems.find((it) => it.sellPriceThb > 0)?.sellPriceThb ?? 0;
         const nextSellPrice = Math.min(
@@ -2076,12 +2093,11 @@ export default function App() {
       ...prev.map((p) => updatedProductsMap.get(p.id) ?? p),
     ]);
 
-    // 3. Automatically record total bill cost as an Accounting Expense ("ค่าสินค้าเข้าสต็อก")
-    const roundedTotalCost = Math.min(
-      100000000,
-      Number(totalBatchCostThb.toFixed(2))
-    );
-    if (roundedTotalCost > 0) {
+    // 3. Automatically record total bill cost as an Accounting Expense ("ค่าสินค้าเข้าสต็อก") in Owner mode when cost is provided
+    const roundedTotalCost = canRecordCost
+      ? Math.min(100000000, Number(totalBatchCostThb.toFixed(2)))
+      : 0;
+    if (canRecordCost && roundedTotalCost > 0) {
       const accId = makeId("acc");
       const skuCount = groupedBySku.size;
       const expenseTitle = (
@@ -2115,19 +2131,16 @@ export default function App() {
       }
     }
 
+    // Shared notification stays free of purchase cost figures so staff mode never sees cost
     pushNotification(
       "รับสินค้าเข้าสต็อกเรียบร้อย",
-      `${cleanBillNumber ? `บิล ${cleanBillNumber} · ` : ""}เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น)${
-        roundedTotalCost > 0
-          ? ` · ลงรายจ่ายบัญชี ฿${roundedTotalCost.toLocaleString()} อัตโนมัติ`
-          : ""
-      }`,
+      `${cleanBillNumber ? `บิล ${cleanBillNumber} · ` : ""}เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น) เข้าคลังแล้ว`,
       "stock"
     );
 
     showToast(
       `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น${
-        roundedTotalCost > 0
+        canRecordCost && roundedTotalCost > 0
           ? ` และลงรายจ่าย ฿${roundedTotalCost.toLocaleString()} ในหน้าบัญชีแล้ว`
           : " เรียบร้อยแล้ว"
       }`,
@@ -3464,6 +3477,7 @@ export default function App() {
 
       {stockInModalMode && (
         <StockInModal
+          role={role}
           initialMode={stockInModalMode}
           products={products}
           categories={categories}
