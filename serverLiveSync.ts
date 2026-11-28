@@ -190,6 +190,7 @@ interface RoomState {
   approvals: Record<string, unknown>[];
   notifications: Record<string, unknown>[];
   accountingEntries: Record<string, unknown>[];
+  stockInRecords: Record<string, unknown>[];
   recentEvents: LiveActivityEvent[];
 }
 
@@ -237,6 +238,7 @@ function createEmptyRoomState(): RoomState {
     approvals: [],
     notifications: [],
     accountingEntries: [],
+    stockInRecords: [],
     recentEvents: [],
   };
 }
@@ -254,6 +256,7 @@ function computeStateDigest(state: RoomState): string {
     approvals: state.approvals,
     notifications: state.notifications,
     accountingEntries: state.accountingEntries,
+    stockInRecords: state.stockInRecords,
   };
   return crypto.createHash("sha1").update(JSON.stringify(core)).digest("hex");
 }
@@ -312,6 +315,7 @@ function applyHydrateState(target: RoomState, incoming: Record<string, unknown>)
   target.approvals = coerceArray(incoming.approvals, 500);
   target.notifications = coerceArray(incoming.notifications, 100);
   target.accountingEntries = coerceArray(incoming.accountingEntries, 2000);
+  target.stockInRecords = coerceArray(incoming.stockInRecords, 1000);
   if (Array.isArray(incoming.recentEvents) && target.recentEvents.length === 0) {
     target.recentEvents = coerceRecentEvents(incoming.recentEvents);
   }
@@ -333,6 +337,7 @@ function snapshotPublicState(state: RoomState) {
     approvals: state.approvals,
     notifications: state.notifications,
     accountingEntries: state.accountingEntries,
+    stockInRecords: state.stockInRecords,
     recentEvents: state.recentEvents.slice(0, 25),
   };
 }
@@ -425,6 +430,14 @@ function describeActionActivity(
       const entries = Array.isArray(payload.entries) ? payload.entries.length : 0;
       return mk("accounting", `ดึงยอดขายจากออเดอร์เข้าบัญชี ${entries} รายการ`);
     }
+    case "stock_in:create": {
+      const rec = payload.record as Record<string, unknown> | undefined;
+      const bill = typeof rec?.billNumber === "string" && rec.billNumber ? ` บิล ${rec.billNumber}` : "";
+      const units = Number(rec?.totalUnits || 0).toLocaleString();
+      return mk("stock", `บันทึกประวัติรับเข้าสต็อก${bill} (+${units} ชิ้น)`);
+    }
+    case "stock_in:delete":
+      return mk("stock", "ลบรายการประวัติรับเข้าสต็อก");
     case "settings:update":
       return mk("system", "อัปเดตการตั้งค่าร้านค้า");
     default:
@@ -958,6 +971,23 @@ export async function attachLiveSyncServer(httpServer: HttpServer) {
         s.accountingEntries = [...toAdd, ...s.accountingEntries];
         s.version += 1;
         return { applied: true, broadcastPayload: { entries: toAdd } };
+      }
+
+      case "stock_in:create": {
+        const record = payload.record as Record<string, unknown> | undefined;
+        if (!record || typeof record.id !== "string") return { applied: false };
+        if (s.stockInRecords.some((r) => r.id === record.id)) return { applied: false };
+        s.stockInRecords = [record, ...s.stockInRecords].slice(0, 1000);
+        s.version += 1;
+        return { applied: true, broadcastPayload: { record } };
+      }
+
+      case "stock_in:delete": {
+        const recordId = payload.recordId;
+        if (typeof recordId !== "string") return { applied: false };
+        s.stockInRecords = s.stockInRecords.filter((r) => r.id !== recordId);
+        s.version += 1;
+        return { applied: true, broadcastPayload: { recordId } };
       }
 
       case "notification:create": {

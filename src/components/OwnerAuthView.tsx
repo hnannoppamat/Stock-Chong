@@ -50,6 +50,15 @@ interface OwnerAuthViewProps {
   onOpenMultiDevice: () => void;
   onDisconnectCloud: () => void;
   onSyncAllToCloud?: () => void;
+  backupCounts?: {
+    products: number;
+    orders: number;
+    customers: number;
+    accounting: number;
+    stockInRecords: number;
+  };
+  lastJsonBackupLabel?: string | null;
+  onExportStoreBackupJson?: () => void;
   isStandalone?: boolean;
   onInstallApp?: () => void;
 }
@@ -86,6 +95,9 @@ export function OwnerAuthView({
   onOpenMultiDevice,
   onDisconnectCloud,
   onSyncAllToCloud,
+  backupCounts,
+  lastJsonBackupLabel,
+  onExportStoreBackupJson,
   isStandalone = false,
   onInstallApp,
 }: OwnerAuthViewProps) {
@@ -1376,6 +1388,98 @@ export function OwnerAuthView({
               )}
             </div>
           </div>
+
+          {/* Manual Full Store JSON Backup Card (Owner Only) */}
+          {role === "owner" && onExportStoreBackupJson && (
+            <div className="bg-surface-container-lowest rounded-xl p-4 border border-primary/25 shadow-sm flex flex-col gap-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined text-[22px]">
+                      database
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-[15px] font-bold text-on-surface">
+                      สำรองข้อมูลร้านค้าทั้งหมด (Export JSON)
+                    </h3>
+                    <p className="text-[12px] text-on-surface-variant">
+                      ดาวน์โหลดข้อมูลเก็บไว้บนเครื่องของคุณด้วยตนเอง เฉพาะเจ้าของร้าน
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed text-[10.5px] font-bold shrink-0">
+                  เจ้าของร้าน
+                </span>
+              </div>
+
+              {backupCounts && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="rounded-lg bg-surface-container-low px-2.5 py-2 border border-outline-variant/30">
+                    <p className="text-[10.5px] text-on-surface-variant">
+                      สินค้า (products)
+                    </p>
+                    <p className="text-[15px] font-bold text-on-surface tabular-nums">
+                      {backupCounts.products.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-surface-container-low px-2.5 py-2 border border-outline-variant/30">
+                    <p className="text-[10.5px] text-on-surface-variant">
+                      ออเดอร์ (orders)
+                    </p>
+                    <p className="text-[15px] font-bold text-on-surface tabular-nums">
+                      {backupCounts.orders.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-surface-container-low px-2.5 py-2 border border-outline-variant/30">
+                    <p className="text-[10.5px] text-on-surface-variant">
+                      ลูกค้า (customers)
+                    </p>
+                    <p className="text-[15px] font-bold text-on-surface tabular-nums">
+                      {backupCounts.customers.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-surface-container-low px-2.5 py-2 border border-outline-variant/30">
+                    <p className="text-[10.5px] text-on-surface-variant">
+                      บัญชี (accounting)
+                    </p>
+                    <p className="text-[15px] font-bold text-on-surface tabular-nums">
+                      {backupCounts.accounting.toLocaleString()}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11.5px] text-on-surface-variant leading-relaxed">
+                ไฟล์สำรองรูปแบบ <span className="font-mono font-semibold text-on-surface">.json</span> รวมข้อมูลสินค้า ออเดอร์ ลูกค้า บัญชี
+                {backupCounts && backupCounts.stockInRecords > 0
+                  ? ` และประวัติรับเข้าสต็อก (${backupCounts.stockInRecords.toLocaleString()} รายการ)`
+                  : " และประวัติรับเข้าสต็อก"}{" "}
+                โดยไม่บันทึกรหัสผ่านหรือ PIN 4 หลักไว้ในไฟล์เพื่อความปลอดภัย
+              </p>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={onExportStoreBackupJson}
+                  className="h-10 px-4 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer active:scale-95"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    download
+                  </span>
+                  <span>ดาวน์โหลดไฟล์สำรองข้อมูล (.json)</span>
+                </button>
+                {lastJsonBackupLabel && (
+                  <span className="text-[11.5px] text-on-surface-variant flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px] text-secondary">
+                      history
+                    </span>
+                    <span>สำรองล่าสุด: {lastJsonBackupLabel}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Permission Summary Card */}
           <div className="bg-surface-container-low rounded-xl p-4 flex flex-col gap-3">

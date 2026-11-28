@@ -239,6 +239,36 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStockInRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'date', 'receivedAtLabel', 'billNumber',
+          'paymentMethod', 'totalUnits', 'skuCount', 'recordedBy',
+          'items', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'date', 'receivedAtLabel', 'billNumber',
+          'paymentMethod', 'totalUnits', 'skuCount', 'totalCostThb',
+          'recordedBy', 'receiptImageUrl', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.receivedAtLabel is string && data.receivedAtLabel.size() >= 1 && data.receivedAtLabel.size() <= 60 &&
+        data.billNumber is string && data.billNumber.size() >= 1 && data.billNumber.size() <= 64 &&
+        data.paymentMethod is string && data.paymentMethod in [
+          'เงินสด', 'โอนธนาคาร', 'พร้อมเพย์', 'บัตรเครดิต', 'แพลตฟอร์ม (Shopee/TikTok)'
+        ] &&
+        data.totalUnits is int && data.totalUnits >= 0 && data.totalUnits <= 10000000 &&
+        data.skuCount is int && data.skuCount >= 1 && data.skuCount <= 500 &&
+        isOptionalNumber(data, 'totalCostThb', 0, 100000000) &&
+        data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 80 &&
+        isOptionalString(data, 'receiptImageUrl', 150000) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 100 &&
+        data.items[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidDeviceSession(data, userId) {
       return data.keys().hasAll([
           'ownerUid', 'deviceName', 'deviceType', 'roleMode',
@@ -547,6 +577,41 @@ service cloud.firestore {
           );
         allow delete: if isSignedIn() &&
           isValidId(userId) && isValidId(entryId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+      }
+
+      // --- Stock-In History Subcollection (Receipt & Bill Audit Trail) ---
+      match /stockInRecords/{recordId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
+          request.auth.uid == userId &&
+          isValidStockInRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(userId);
+        allow update: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
+          isValidStockInRecord(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == userId &&
+              // Action: Update bill number or attach receipt image
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'billNumber', 'receiptImageUrl', 'updatedAt'
+              ]) &&
+              workspaceExists(userId)
+            )
+          );
+        allow delete: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
           (request.auth.uid == userId || isAdmin()) &&
           workspaceExists(userId);
       }

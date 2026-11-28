@@ -24,6 +24,8 @@ interface InventoryViewProps {
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
   onNavigateAccounting: () => void;
   onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
+  onOpenStockHistory?: () => void;
+  stockInCount?: number;
   onOpenAddProduct: () => void;
   onAddCategory: (categoryName: string) => void;
   onSelectProduct: (product: ProductItem) => void;
@@ -77,6 +79,8 @@ export function InventoryView({
   onQuickCreateOrderForProduct,
   onNavigateAccounting,
   onOpenStockIn,
+  onOpenStockHistory,
+  stockInCount = 0,
   onOpenAddProduct,
   onAddCategory,
   onSelectProduct,
@@ -261,6 +265,39 @@ export function InventoryView({
 
   return (
     <div className="flex flex-col w-full gap-4 pb-24">
+      {/* Inventory / Stock-In History Sub-Navigation Switcher */}
+      {onOpenStockHistory && (
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="inline-flex items-center bg-surface-container/85 p-1 rounded-xl border border-outline-variant/40">
+            <button
+              type="button"
+              aria-current="page"
+              className="h-9 px-3.5 rounded-lg bg-surface-container-lowest text-primary shadow-xs text-[13px] font-bold flex items-center gap-1.5 cursor-default"
+            >
+              <span className="material-symbols-outlined text-[17px] material-symbols-filled">
+                inventory_2
+              </span>
+              <span>คลังสินค้าปัจจุบัน</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenStockHistory}
+              className="h-9 px-3.5 rounded-lg text-[13px] font-semibold text-on-surface-variant hover:text-primary flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[17px]">
+                history
+              </span>
+              <span>ประวัติการรับเข้าสต็อก</span>
+              {stockInCount > 0 && (
+                <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-primary-fixed text-on-primary-fixed text-[11px] font-bold flex items-center justify-center tabular-nums">
+                  {stockInCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Page Header & Primary Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>

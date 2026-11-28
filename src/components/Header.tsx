@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { AppNotification, ProductItem, RoleMode, TabId } from "../types";
+import { PushPermissionState } from "../utils/pushNotifications";
 
 interface HeaderProps {
   role: RoleMode;
@@ -24,9 +25,23 @@ interface HeaderProps {
   onCloudSyncClick: () => void;
   onDisconnectCloud?: () => void;
   onSyncAllToCloud?: () => void;
+  onExportStoreBackupJson?: () => void;
   isSyncingCloudAll?: boolean;
   isStandalone?: boolean;
   onInstallApp?: () => void;
+  pendingOrdersCount: number;
+  readyToShipOrdersCount: number;
+  pendingApprovalsCount: number;
+  onJumpToOrdersTab: (tab: "pending" | "ready_to_ship") => void;
+  soundEnabled: boolean;
+  remindReadyToShip: boolean;
+  onToggleSound: () => void;
+  onToggleRemindReadyToShip: () => void;
+  onTestSound: () => void;
+  pushPermission: PushPermissionState;
+  pushEnabled: boolean;
+  onEnableOrTogglePush: () => void;
+  onSendLowStockPushNow: () => void;
 }
 
 export function Header({
@@ -52,15 +67,30 @@ export function Header({
   onCloudSyncClick,
   onDisconnectCloud,
   onSyncAllToCloud,
+  onExportStoreBackupJson,
   isSyncingCloudAll = false,
   isStandalone = false,
   onInstallApp,
+  pendingOrdersCount,
+  readyToShipOrdersCount,
+  pendingApprovalsCount,
+  onJumpToOrdersTab,
+  soundEnabled,
+  remindReadyToShip,
+  onToggleSound,
+  onToggleRemindReadyToShip,
+  onTestSound,
+  pushPermission,
+  pushEnabled,
+  onEnableOrTogglePush,
+  onSendLowStockPushNow,
 }: HeaderProps) {
   const [openNoti, setOpenNoti] = useState(false);
   const [openAccount, setOpenAccount] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const urgentOrdersCount = pendingOrdersCount + readyToShipOrdersCount;
   const totalAlertCount = unreadCount + lowStockProducts.length;
 
   useEffect(() => {
@@ -94,7 +124,12 @@ export function Header({
     ...(role === "owner"
       ? [{ id: "accounting" as const, label: "บัญชี", icon: "account_balance_wallet" }]
       : []),
-    { id: "orders", label: "ออเดอร์", icon: "receipt_long" },
+    {
+      id: "orders",
+      label: "ออเดอร์",
+      icon: "receipt_long",
+      badge: urgentOrdersCount > 0 ? urgentOrdersCount : undefined,
+    },
     { id: "customers", label: "ลูกค้า", icon: "group" },
     { id: "owner-auth", label: roleTabLabel, icon: roleTabIcon },
   ];
@@ -129,7 +164,9 @@ export function Header({
           className="hidden md:flex items-center gap-1 bg-surface-container/80 p-1 rounded-xl"
         >
           {navItems.map((item) => {
-            const isActive = activeTab === item.id;
+            const isActive =
+              activeTab === item.id ||
+              (item.id === "inventory" && activeTab === "stock-history");
             return (
               <button
                 key={item.id}
@@ -257,6 +294,26 @@ export function Header({
 
           <button
             type="button"
+            aria-label={soundEnabled ? "ปิดเสียงแจ้งเตือน" : "เปิดเสียงแจ้งเตือน"}
+            title={
+              soundEnabled
+                ? "เสียงแจ้งเตือน: เปิดอยู่ (คลิกเพื่อปิด)"
+                : "เสียงแจ้งเตือน: ปิดอยู่ (คลิกเพื่อเปิด)"
+            }
+            onClick={onToggleSound}
+            className={`w-9 h-9 flex items-center justify-center rounded-full transition-colors cursor-pointer active:scale-95 shrink-0 ${
+              soundEnabled
+                ? "bg-primary-fixed/55 text-primary hover:bg-primary-fixed"
+                : "text-on-surface-variant/65 hover:text-on-surface hover:bg-surface-container"
+            }`}
+          >
+            <span className="material-symbols-outlined text-[20px]">
+              {soundEnabled ? "volume_up" : "volume_off"}
+            </span>
+          </button>
+
+          <button
+            type="button"
             aria-label="การแจ้งเตือน"
             onClick={() => {
               setOpenAccount(false);
@@ -334,6 +391,21 @@ export function Header({
                     <span>ซิงก์ข้อมูลทั้งหมดขึ้น Firebase</span>
                   </button>
                 )}
+                {role === "owner" && onExportStoreBackupJson && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenAccount(false);
+                      onExportStoreBackupJson();
+                    }}
+                    className="w-full h-9 px-3 rounded-xl bg-secondary-container/75 hover:bg-secondary-container text-on-secondary-container text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      download
+                    </span>
+                    <span>สำรองข้อมูลร้านค้าทั้งหมด (JSON)</span>
+                  </button>
+                )}
                 {onDisconnectCloud && (
                   <button
                     type="button"
@@ -383,6 +455,178 @@ export function Header({
                   )}
                 </div>
               </div>
+
+              {/* Sound Alert Control Strip for Internal Store Operations */}
+              <div className="mt-2 pb-2 border-b border-surface-container flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2 bg-surface-container-low/80 rounded-lg px-2.5 py-2">
+                  <button
+                    type="button"
+                    onClick={onToggleSound}
+                    className="flex items-center gap-1.5 text-[12px] font-semibold text-on-surface cursor-pointer min-w-0"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[18px] ${
+                        soundEnabled ? "text-primary" : "text-on-surface-variant"
+                      }`}
+                    >
+                      {soundEnabled ? "notifications_active" : "notifications_off"}
+                    </span>
+                    <span className="truncate">
+                      เสียงแจ้งเตือน: {soundEnabled ? "เปิดอยู่" : "ปิดเสียง"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onTestSound}
+                    className="h-7 px-2.5 rounded-md bg-primary-fixed/70 hover:bg-primary-fixed text-on-primary-fixed text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">
+                      play_arrow
+                    </span>
+                    <span>ทดสอบเสียง</span>
+                  </button>
+                </div>
+                {soundEnabled && (
+                  <label className="flex items-center gap-2 px-1 text-[11px] text-on-surface-variant cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={remindReadyToShip}
+                      onChange={onToggleRemindReadyToShip}
+                      className="rounded border-outline-variant accent-primary cursor-pointer"
+                    />
+                    <span>เตือนซ้ำทุก 5 นาทีเมื่อมีออเดอร์ใหม่หรือรอจัดส่ง</span>
+                  </label>
+                )}
+
+                {/* Browser/PWA Push Notification Control for Low Stock */}
+                {pushPermission !== "unsupported" && (
+                  <div className="flex items-center justify-between gap-2 bg-error-container/35 border border-error/20 rounded-lg px-2.5 py-2 mt-0.5">
+                    <button
+                      type="button"
+                      onClick={onEnableOrTogglePush}
+                      className="flex items-center gap-1.5 text-[12px] font-semibold text-on-surface cursor-pointer min-w-0 text-left"
+                    >
+                      <span
+                        className={`material-symbols-outlined text-[18px] ${
+                          pushPermission === "granted" && pushEnabled
+                            ? "text-error"
+                            : "text-on-surface-variant"
+                        }`}
+                      >
+                        {pushPermission === "granted" && pushEnabled
+                          ? "add_alert"
+                          : "notifications_paused"}
+                      </span>
+                      <span className="truncate">
+                        Push สต็อกต่ำ:{" "}
+                        {pushPermission === "granted" && pushEnabled
+                          ? "เปิดอยู่"
+                          : pushPermission === "denied"
+                            ? "ถูกบล็อก"
+                            : "ปิดอยู่"}
+                      </span>
+                    </button>
+                    {pushPermission === "granted" && pushEnabled ? (
+                      <button
+                        type="button"
+                        onClick={onSendLowStockPushNow}
+                        className="h-7 px-2.5 rounded-md bg-error text-on-error text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          send
+                        </span>
+                        <span>ทดสอบ Push</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onEnableOrTogglePush}
+                        className="h-7 px-2.5 rounded-md bg-primary text-on-primary text-[11px] font-semibold shrink-0 cursor-pointer active:scale-95"
+                      >
+                        {pushPermission === "denied" ? "วิธีเปิด" : "เปิดรับ Push"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Critical Store Queue Shortcuts (New Orders / Ready to Ship / Approvals) */}
+              {(pendingOrdersCount > 0 ||
+                readyToShipOrdersCount > 0 ||
+                (role === "owner" && pendingApprovalsCount > 0)) && (
+                <div className="mt-2 pb-2 border-b border-surface-container flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold text-primary px-1 flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[15px]">
+                      priority_high
+                    </span>
+                    <span>รายการสำคัญที่รอจัดการ</span>
+                  </span>
+                  {pendingOrdersCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onJumpToOrdersTab("pending");
+                        setOpenNoti(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg bg-primary-fixed/45 hover:bg-primary-fixed/70 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-[12px] font-semibold text-on-primary-fixed flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]">
+                          add_shopping_cart
+                        </span>
+                        <span>ออเดอร์ใหม่รอแพ็ค ({pendingOrdersCount} รายการ)</span>
+                      </span>
+                      <span className="text-[11px] font-bold text-primary shrink-0">
+                        เปิดดู →
+                      </span>
+                    </button>
+                  )}
+                  {readyToShipOrdersCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onJumpToOrdersTab("ready_to_ship");
+                        setOpenNoti(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg bg-secondary-container/70 hover:bg-secondary-container transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-[12px] font-semibold text-on-secondary-container flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]">
+                          local_shipping
+                        </span>
+                        <span>
+                          ออเดอร์รอการจัดส่ง ({readyToShipOrdersCount} รายการ)
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-bold text-secondary shrink-0">
+                        จัดส่ง →
+                      </span>
+                    </button>
+                  )}
+                  {role === "owner" && pendingApprovalsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onTabChange("owner-auth");
+                        setOpenNoti(false);
+                      }}
+                      className="text-left px-2.5 py-2 rounded-lg bg-error-container/55 hover:bg-error-container/80 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-[12px] font-semibold text-on-error-container flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]">
+                          approval
+                        </span>
+                        <span>
+                          คำขออนุมัติปรับสต็อก ({pendingApprovalsCount} รายการ)
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-bold text-error shrink-0">
+                        อนุมัติ →
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Low-Stock Reorder Alert Section inside Notification Bell */}
               {lowStockProducts.length > 0 && (

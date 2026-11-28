@@ -552,11 +552,11 @@ export function AddProductModal({
               <div className="flex flex-col gap-2 pt-1 border-t border-outline-variant/30">
                 {selectedColors.map((color, idx) => (
                   <div
-                    key={color.name}
+                    key={idx}
                     className="flex flex-col gap-2 p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/30"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
                           {color.imageUrl ? (
                             <img
@@ -571,17 +571,47 @@ export function AddProductModal({
                             />
                           )}
                         </div>
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span
-                              className="w-3 h-3 rounded-full border border-black/15 shrink-0"
+                            <label
+                              title="เปลี่ยนเฉดสี"
+                              className="relative w-4 h-4 rounded-full border border-black/15 shrink-0 cursor-pointer overflow-hidden"
                               style={{ backgroundColor: color.hex }}
+                            >
+                              <input
+                                type="color"
+                                aria-label={`เฉดสี ${color.name}`}
+                                value={color.hex}
+                                onChange={(e) =>
+                                  setSelectedColors((prev) =>
+                                    prev.map((c, i) =>
+                                      i === idx
+                                        ? { ...c, hex: e.target.value }
+                                        : c
+                                    )
+                                  )
+                                }
+                                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                              />
+                            </label>
+                            <input
+                              type="text"
+                              value={color.name}
+                              aria-label={`แก้ไขชื่อสี ${idx + 1}`}
+                              placeholder="ชื่อสี"
+                              onChange={(e) =>
+                                setSelectedColors((prev) =>
+                                  prev.map((c, i) =>
+                                    i === idx
+                                      ? { ...c, name: e.target.value }
+                                      : c
+                                  )
+                                )
+                              }
+                              className="h-7 px-2 rounded-md bg-surface-container-low border border-outline-variant/50 text-[12px] font-semibold text-on-surface w-full max-w-[140px] focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
                             />
-                            <span className="text-[12px] font-semibold text-on-surface truncate">
-                              สี{color.name}
-                            </span>
                           </div>
-                          <p className="text-[10px] text-on-surface-variant">
+                          <p className="text-[10px] text-on-surface-variant mt-0.5">
                             {uploadingColorIdx === idx
                               ? "กำลังอัปโหลดรูป..."
                               : color.imageUrl
@@ -852,7 +882,14 @@ interface EditProductModalProps {
   onUpdateProductDetails: (
     updated: Pick<
       ProductItem,
-      "id" | "name" | "sku" | "category" | "sellPriceThb" | "lowThreshold" | "imageUrl"
+      | "id"
+      | "name"
+      | "sku"
+      | "category"
+      | "sellPriceThb"
+      | "lowThreshold"
+      | "imageUrl"
+      | "colors"
     >
   ) => void;
   onRequestStockChange: (
@@ -889,6 +926,9 @@ export function EditProductModal({
   const [landedCost, setLandedCost] = useState(String(product.landedCostThb));
   const [stock, setStock] = useState(String(product.stock));
   const [imageUrl, setImageUrl] = useState<string | undefined>(product.imageUrl);
+  const [editableColors, setEditableColors] = useState<ProductColorVariant[]>(
+    () => (product.colors ?? []).map((c) => ({ ...c }))
+  );
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [reason, setReason] = useState("ตรวจนับสต็อกจริงหน้าร้าน");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -932,6 +972,15 @@ export function EditProductModal({
     const cleanedSku = sku.trim() || product.sku;
     const parsedPrice = Math.max(0, parseFloat(sellPrice) || 0);
     const parsedThreshold = Math.max(0, parseInt(lowThreshold, 10) || 0);
+    const cleanedColors =
+      editableColors.length > 0
+        ? editableColors
+            .map((c, i) => ({
+              ...c,
+              name: c.name.trim() || product.colors?.[i]?.name || `สี ${i + 1}`,
+            }))
+            .filter((c) => c.name.length > 0)
+        : product.colors;
 
     if (role === "owner") {
       onUpdateOwner({
@@ -944,6 +993,7 @@ export function EditProductModal({
         landedCostThb: Math.max(0, parseFloat(landedCost) || 0),
         stock: parsedStock,
         imageUrl,
+        colors: cleanedColors,
         updatedAt: "เมื่อสักครู่",
       });
       onClose();
@@ -956,6 +1006,7 @@ export function EditProductModal({
         sellPriceThb: parsedPrice,
         lowThreshold: parsedThreshold,
         imageUrl,
+        colors: cleanedColors,
       });
     }
   };
@@ -1172,6 +1223,61 @@ export function EditProductModal({
                 </div>
               )}
             </div>
+
+            {editableColors.length > 0 && (
+              <div className="flex flex-col gap-2 pt-2 border-t border-outline-variant/30">
+                <label className="block text-[12px] font-medium text-on-surface-variant">
+                  สีสินค้า (แก้ไขชื่อสีได้)
+                </label>
+                <div className="flex flex-col gap-1.5">
+                  {editableColors.map((col, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center gap-2 p-2 rounded-lg bg-surface-container-lowest border border-outline-variant/35"
+                    >
+                      <label
+                        title="เปลี่ยนเฉดสี"
+                        className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden"
+                        style={{ backgroundColor: col.hex || "#94A3B8" }}
+                      >
+                        <input
+                          type="color"
+                          aria-label={`เฉดสี ${idx + 1}`}
+                          value={col.hex || "#94A3B8"}
+                          onChange={(e) =>
+                            setEditableColors((prev) =>
+                              prev.map((c, i) =>
+                                i === idx ? { ...c, hex: e.target.value } : c
+                              )
+                            )
+                          }
+                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={col.name}
+                        placeholder="ชื่อสี"
+                        aria-label={`ชื่อสี ${idx + 1}`}
+                        onChange={(e) =>
+                          setEditableColors((prev) =>
+                            prev.map((c, i) =>
+                              i === idx ? { ...c, name: e.target.value } : c
+                            )
+                          )
+                        }
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-surface-container-low border border-outline-variant/50 text-[12.5px] font-semibold text-on-surface focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
+                      />
+                      {col.stock !== undefined && (
+                        <span className="text-[11.5px] font-semibold text-on-surface-variant tabular-nums shrink-0 px-1.5">
+                          {col.stock} ใบ
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {role === "staff" && (
               <button

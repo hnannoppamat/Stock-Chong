@@ -35,6 +35,8 @@ import {
   RoleMode,
   ShippingOption,
   StockApprovalRequest,
+  StockInRecord,
+  StockInRecordItem,
 } from "../types";
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
@@ -112,6 +114,7 @@ export interface LocalSeedSnapshot {
   approvals?: StockApprovalRequest[];
   notifications?: AppNotification[];
   accountingEntries?: AccountingEntry[];
+  stockInRecords?: StockInRecord[];
 }
 
 function clampString(value: string, maxLen: number, fallback = "-"): string {
@@ -258,6 +261,62 @@ function buildAccountingPayload(
   });
 }
 
+function sanitizeStockInItems(items: StockInRecordItem[]): StockInRecordItem[] {
+  return items.slice(0, 100).map((item) => {
+    const clean: StockInRecordItem = {
+      sku: clampString(item.sku, LIMITS.SKU_MAX, "SKU"),
+      name: clampString(item.name, LIMITS.PRODUCT_NAME_MAX, "สินค้า"),
+      category: clampString(item.category, LIMITS.CATEGORY_MAX, "ทั่วไป"),
+      quantity: Math.round(clampNumber(item.quantity, 0, 1000000)),
+      sellPriceThb: Number(clampNumber(item.sellPriceThb, 0, 10000000).toFixed(2)),
+    };
+    if (typeof item.colorName === "string" && item.colorName.trim()) {
+      clean.colorName = item.colorName.trim().slice(0, 40);
+    }
+    if (typeof item.colorHex === "string" && item.colorHex.trim()) {
+      clean.colorHex = item.colorHex.trim().slice(0, 16);
+    }
+    if (typeof item.unitCostThb === "number" && Number.isFinite(item.unitCostThb)) {
+      clean.unitCostThb = Number(clampNumber(item.unitCostThb, 0, 10000000).toFixed(2));
+    }
+    return clean;
+  });
+}
+
+function buildStockInRecordPayload(
+  uid: string,
+  record: Omit<StockInRecord, "id" | "createdAtMillis">
+): Record<string, unknown> {
+  const paymentMethod: AccountingPaymentMethod = ALLOWED_PAYMENT_METHODS.includes(
+    record.paymentMethod
+  )
+    ? record.paymentMethod
+    : "โอนธนาคาร";
+
+  const cleanItems = sanitizeStockInItems(record.items);
+  return stripUndefined({
+    ownerUid: uid,
+    date: normalizeIsoDate(record.date),
+    receivedAtLabel: clampString(record.receivedAtLabel, LIMITS.LABEL_MAX, "วันนี้"),
+    billNumber: clampString(record.billNumber, LIMITS.ACC_REF_MAX, "-"),
+    paymentMethod,
+    totalUnits: Math.round(clampNumber(record.totalUnits, 0, 10000000)),
+    skuCount: Math.max(1, Math.round(clampNumber(record.skuCount, 1, 500))),
+    totalCostThb:
+      typeof record.totalCostThb === "number" && Number.isFinite(record.totalCostThb)
+        ? Number(clampNumber(record.totalCostThb, 0, 100000000).toFixed(2))
+        : undefined,
+    recordedBy: clampString(record.recordedBy, LIMITS.OWNER_NAME_MAX, "อุปกรณ์ร้านค้า"),
+    receiptImageUrl:
+      typeof record.receiptImageUrl === "string" &&
+      record.receiptImageUrl.trim().length > 0 &&
+      record.receiptImageUrl.trim().length <= LIMITS.IMAGE_URL_MAX
+        ? record.receiptImageUrl.trim()
+        : undefined,
+    items: cleanItems,
+  });
+}
+
 export async function ensureUserWorkspace(
   uid: string,
   defaultOwnerName: string,
@@ -362,6 +421,7 @@ export async function ensureUserWorkspace(
   const seedApprovals = seedSnapshot?.approvals ?? [];
   const seedNotifications = seedSnapshot?.notifications ?? [];
   const seedAccounting = seedSnapshot?.accountingEntries ?? [];
+  const seedStockInRecords = seedSnapshot?.stockInRecords ?? [];
 
   const seededProductIds = new Set<string>();
   const seededCustomerIds = new Set<string>();
@@ -502,6 +562,17 @@ export async function ensureUserWorkspace(
     const ref = doc(db, "users", uid, "accounting", id);
     restBatch.set(ref, {
       ...buildAccountingPayload(uid, entry),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  for (const rec of seedStockInRecords) {
+    if (!Array.isArray(rec.items) || rec.items.length === 0) continue;
+    const id = sanitizeDocId(rec.id);
+    const ref = doc(db, "users", uid, "stockInRecords", id);
+    restBatch.set(ref, {
+      ...buildStockInRecordPayload(uid, rec),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -850,6 +921,76 @@ export function subscribeAccounting(
         })
         .sort((a, b) => b._sort - a._sort)
         .map((item) => item.entry);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export function subscribeStockInRecords(
+  uid: string,
+  onData: (records: StockInRecord[]) => void,
+  onError: (err: unknown) => void
+) {
+  const path = `users/${uid}/stockInRecords`;
+  const q = query(
+    collection(db, "users", uid, "stockInRecords"),
+    where("ownerUid", "==", uid)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: StockInRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          const createdMillis =
+            data.createdAt && typeof data.createdAt.toMillis === "function"
+              ? data.createdAt.toMillis()
+              : 0;
+          return {
+            _sort: createdMillis,
+            record: {
+              id: d.id,
+              date: String(data.date || normalizeIsoDate("")),
+              receivedAtLabel: String(data.receivedAtLabel || ""),
+              createdAtMillis: createdMillis > 0 ? createdMillis : undefined,
+              billNumber: String(data.billNumber || "-"),
+              paymentMethod: (ALLOWED_PAYMENT_METHODS.includes(
+                data.paymentMethod as AccountingPaymentMethod
+              )
+                ? data.paymentMethod
+                : "โอนธนาคาร") as AccountingPaymentMethod,
+              totalUnits: Number(data.totalUnits || 0),
+              skuCount: Number(data.skuCount || 1),
+              totalCostThb:
+                typeof data.totalCostThb === "number"
+                  ? data.totalCostThb
+                  : undefined,
+              recordedBy: String(data.recordedBy || "อุปกรณ์ร้านค้า"),
+              receiptImageUrl:
+                typeof data.receiptImageUrl === "string" &&
+                data.receiptImageUrl.trim().length > 0
+                  ? data.receiptImageUrl
+                  : undefined,
+              items: Array.isArray(data.items)
+                ? (data.items as StockInRecordItem[])
+                : [],
+            } as StockInRecord,
+          };
+        })
+        .sort((a, b) => {
+          if (b.record.date !== a.record.date) {
+            return b.record.date.localeCompare(a.record.date);
+          }
+          return b._sort - a._sort;
+        })
+        .map((entry) => entry.record);
       onData(list);
     },
     (error) => {
@@ -1412,6 +1553,35 @@ export async function deleteAccountingDoc(uid: string, entryId: string) {
   }
 }
 
+export async function createStockInRecordDoc(
+  uid: string,
+  recordId: string,
+  record: Omit<StockInRecord, "id" | "createdAtMillis">
+) {
+  if (!Array.isArray(record.items) || record.items.length === 0) return;
+  const id = sanitizeDocId(recordId);
+  const path = `users/${uid}/stockInRecords/${id}`;
+  try {
+    await setDoc(doc(db, "users", uid, "stockInRecords", id), {
+      ...buildStockInRecordPayload(uid, record),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteStockInRecordDoc(uid: string, recordId: string) {
+  const id = sanitizeDocId(recordId);
+  const path = `users/${uid}/stockInRecords/${id}`;
+  try {
+    await deleteDoc(doc(db, "users", uid, "stockInRecords", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function deleteDocsBatch(
   uid: string,
   subcollection: "accounting" | "approvals" | "notifications",
@@ -1577,6 +1747,7 @@ export interface FullCloudSyncSummary {
   approvals: number;
   notifications: number;
   accounting: number;
+  stockInRecords: number;
   totalSynced: number;
 }
 
@@ -1638,6 +1809,7 @@ export async function syncFullWorkspaceToCloud(
     existingApprovalsSnap,
     existingNotisSnap,
     existingAccountingSnap,
+    existingStockInSnap,
   ] = await Promise.all([
     getDocs(query(collection(db, "users", uid, "products"), where("ownerUid", "==", uid))),
     getDocs(query(collection(db, "users", uid, "customers"), where("ownerUid", "==", uid))),
@@ -1645,6 +1817,7 @@ export async function syncFullWorkspaceToCloud(
     getDocs(query(collection(db, "users", uid, "approvals"), where("ownerUid", "==", uid))),
     getDocs(query(collection(db, "users", uid, "notifications"), where("ownerUid", "==", uid))),
     getDocs(query(collection(db, "users", uid, "accounting"), where("ownerUid", "==", uid))),
+    getDocs(query(collection(db, "users", uid, "stockInRecords"), where("ownerUid", "==", uid))),
   ]);
 
   const existingProductIds = new Set(existingProductsSnap.docs.map((d) => d.id));
@@ -1657,6 +1830,7 @@ export async function syncFullWorkspaceToCloud(
     existingNotisSnap.docs.map((d) => [d.id, Boolean(d.data().read)])
   );
   const existingAccountingIds = new Set(existingAccountingSnap.docs.map((d) => d.id));
+  const existingStockInIds = new Set(existingStockInSnap.docs.map((d) => d.id));
 
   const summary: FullCloudSyncSummary = {
     products: 0,
@@ -1665,6 +1839,7 @@ export async function syncFullWorkspaceToCloud(
     approvals: 0,
     notifications: 0,
     accounting: 0,
+    stockInRecords: 0,
     totalSynced: 0,
   };
 
@@ -1912,6 +2087,24 @@ export async function syncFullWorkspaceToCloud(
     summary.accounting += 1;
   }
 
+  for (const rec of snapshot.stockInRecords ?? []) {
+    if (!Array.isArray(rec.items) || rec.items.length === 0) continue;
+    const id = sanitizeDocId(rec.id);
+    if (existingStockInIds.has(id)) {
+      summary.stockInRecords += 1;
+      continue;
+    }
+    const ref = doc(db, "users", uid, "stockInRecords", id);
+    stage2Ops.push((batch) =>
+      batch.set(ref, {
+        ...buildStockInRecordPayload(uid, rec),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    summary.stockInRecords += 1;
+  }
+
   if (stage2Ops.length > 0) {
     await commitOps(stage2Ops, `users/${uid}/accounting`);
   }
@@ -1922,7 +2115,8 @@ export async function syncFullWorkspaceToCloud(
     summary.orders +
     summary.approvals +
     summary.notifications +
-    summary.accounting;
+    summary.accounting +
+    summary.stockInRecords;
 
   return summary;
 }

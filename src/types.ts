@@ -1,6 +1,7 @@
 export type TabId =
   | "dashboard"
   | "inventory"
+  | "stock-history"
   | "accounting"
   | "orders"
   | "customers"
@@ -47,6 +48,32 @@ export interface AccountingEntry {
   note?: string;
   sourceOrderId?: string;
   receiptImageUrl?: string;
+}
+
+export interface StockInRecordItem {
+  sku: string;
+  name: string;
+  category: string;
+  colorName?: string;
+  colorHex?: string;
+  quantity: number;
+  unitCostThb?: number;
+  sellPriceThb: number;
+}
+
+export interface StockInRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  receivedAtLabel: string;
+  createdAtMillis?: number;
+  billNumber: string;
+  paymentMethod: AccountingPaymentMethod;
+  totalUnits: number;
+  skuCount: number;
+  totalCostThb?: number;
+  recordedBy: string;
+  receiptImageUrl?: string;
+  items: StockInRecordItem[];
 }
 
 export interface ProductColorVariant {
@@ -193,5 +220,6 @@ export interface LiveStoreSnapshot {
   approvals: StockApprovalRequest[];
   notifications: AppNotification[];
   accountingEntries: AccountingEntry[];
+  stockInRecords?: StockInRecord[];
   recentEvents?: LiveActivityEvent[];
 }

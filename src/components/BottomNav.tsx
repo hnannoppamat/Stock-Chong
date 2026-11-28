@@ -64,7 +64,9 @@ export function BottomNav({
         }`}
       >
         {tabs.map((tab) => {
-          const isActive = activeTab === tab.id;
+          const isActive =
+            activeTab === tab.id ||
+            (tab.id === "inventory" && activeTab === "stock-history");
           return (
             <button
               key={tab.id}

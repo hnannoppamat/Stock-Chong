@@ -174,30 +174,56 @@ function parseColorQtyField(
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const pairs: Array<{ colorName: string; quantity: number }> = [];
-  // Matches: "ดำ10ใบ", "สีดำ 10 ใบ", "ดำ+10", "ดำ:10", "ดำx10", "ดำ10 ฟ้า5 ชมพู10", "ดำ10/ฟ้า5", "ดำ10+ฟ้า5"
-  const regex =
-    /(?:^|[\s,;\/|+])(สี?[^\s,;\/|+\d:=x×]+)\s*(?:\+|[:=x×])?\s*(\d+)\s*(?:ใบ|ชิ้น)?(?=$|[\s,;\/|+])/gi;
-  let m: RegExpExecArray | null;
-  let matchedChars = 0;
+  const parseSegment = (
+    seg: string
+  ): Array<{ colorName: string; quantity: number }> | null => {
+    const cleanSeg = seg.trim();
+    if (!cleanSeg) return [];
 
-  while ((m = regex.exec(trimmed)) !== null) {
-    const colorName = cleanColorLabel(m[1]);
-    const quantity = Math.floor(Number(m[2]));
-    if (colorName && Number.isFinite(quantity) && quantity > 0) {
-      pairs.push({ colorName, quantity });
-      matchedChars += m[0].length;
+    // First try single multi-word color + quantity (e.g. "ชมพู อ่อน 10 ใบ", "น้ำตาล เข้ม+5")
+    const singleMatch = cleanSeg.match(
+      /^([^\d:=x×]+?)\s*(?:\+|[:=x×])?\s*(\d+)\s*(?:ใบ|ชิ้น)?$/i
+    );
+    if (singleMatch && !/[;\/|+]/.test(singleMatch[1])) {
+      const colorName = cleanColorLabel(singleMatch[1]);
+      const quantity = Math.floor(Number(singleMatch[2]));
+      if (colorName && Number.isFinite(quantity) && quantity > 0) {
+        return [{ colorName, quantity }];
+      }
     }
+
+    // Otherwise extract multiple pairs inside the segment (e.g. "ดำ10ใบ ฟ้า5ใบ ชมพู10ใบ" or "ดำ10/ฟ้า5")
+    const pairs: Array<{ colorName: string; quantity: number }> = [];
+    const regex =
+      /(?:^|[\s;\/|+])(สี?[^\s;\/|+\d:=x×]+)\s*(?:\+|[:=x×])?\s*(\d+)\s*(?:ใบ|ชิ้น)?(?=$|[\s;\/|+])/gi;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(cleanSeg)) !== null) {
+      const colorName = cleanColorLabel(m[1]);
+      const quantity = Math.floor(Number(m[2]));
+      if (colorName && Number.isFinite(quantity) && quantity > 0) {
+        pairs.push({ colorName, quantity });
+      }
+    }
+    if (pairs.length === 0) return null;
+
+    const residual = cleanSeg.replace(regex, "").replace(/[\s;\/|+]+/g, "");
+    if (residual.length > 0) return null;
+    return pairs;
+  };
+
+  const segments = trimmed
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return null;
+
+  const allPairs: Array<{ colorName: string; quantity: number }> = [];
+  for (const seg of segments) {
+    const segPairs = parseSegment(seg);
+    if (!segPairs || segPairs.length === 0) return null;
+    allPairs.push(...segPairs);
   }
-
-  if (pairs.length === 0) return null;
-
-  // Ensure the field did not contain unrelated junk tokens
-  const residual = trimmed.replace(regex, "").replace(/[\s,;\/|+]+/g, "");
-  if (residual.length > 0 && matchedChars === 0) return null;
-  if (residual.length > 0) return null;
-
-  return pairs;
+  return allPairs.length > 0 ? allPairs : null;
 }
 
 function extractNaturalColorCounts(text: string): {
@@ -357,6 +383,9 @@ export function StockInModal({
   // --- Tab 2: Quick Paste state (ประเภท, รหัส, ชื่อสินค้า+รหัส, สี, จำนวน(ใบ), ราคาขาย [+ optional ราคาทุน for owner]) ---
   const [pasteText, setPasteText] = useState("");
   const [pasteColorOverrides, setPasteColorOverrides] = useState<
+    Record<string, string>
+  >({});
+  const [pasteColorHexOverrides, setPasteColorHexOverrides] = useState<
     Record<string, string>
   >({});
   const [pasteQtyOverrides, setPasteQtyOverrides] = useState<
@@ -906,6 +935,12 @@ export function StockInModal({
     return row.colorName;
   };
 
+  const getRowColorHex = (row: ParsedPasteRow): string => {
+    const customHex = pasteColorHexOverrides[row.rowKey];
+    if (customHex) return customHex;
+    return resolveColorHex(getRowColor(row));
+  };
+
   const getRowQty = (row: ParsedPasteRow): number => {
     const raw = pasteQtyOverrides[row.rowKey];
     if (raw !== undefined && raw.trim() !== "") {
@@ -1089,7 +1124,7 @@ export function StockInModal({
         name: row.name,
         category: row.category,
         colorName,
-        colorHex: resolveColorHex(colorName),
+        colorHex: getRowColorHex(row),
         quantity: qty,
         unitCostThb:
           isOwner && costPrice !== undefined
@@ -1687,6 +1722,7 @@ export function StockInModal({
                         : QUICK_PASTE_SAMPLE_STAFF
                     );
                     setPasteColorOverrides({});
+                    setPasteColorHexOverrides({});
                     setPasteQtyOverrides({});
                     setPasteCostOverrides({});
                     setPasteSellOverrides({});
@@ -1713,6 +1749,7 @@ export function StockInModal({
                       onClick={() => {
                         setPasteText("");
                         setPasteColorOverrides({});
+                        setPasteColorHexOverrides({});
                         setPasteQtyOverrides({});
                         setPasteCostOverrides({});
                         setPasteSellOverrides({});
@@ -1745,10 +1782,15 @@ export function StockInModal({
               {parsedPasteRows.length > 0 && (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <p className="text-[12.5px] font-bold text-on-surface">
-                      ตรวจสอบรายการ ({validPasteRows.length}/
-                      {parsedPasteRows.length} รายการพร้อมนำเข้า)
-                    </p>
+                    <div>
+                      <p className="text-[12.5px] font-bold text-on-surface">
+                        ตรวจสอบรายการ ({validPasteRows.length}/
+                        {parsedPasteRows.length} รายการพร้อมนำเข้า)
+                      </p>
+                      <p className="text-[11px] text-on-surface-variant">
+                        คลิกแก้ไขชื่อสี จุดสี จำนวน หรือราคาในตารางก่อนนำเข้าได้ทันที
+                      </p>
+                    </div>
                     <div className="flex items-center gap-2 text-[11.5px] tabular-nums">
                       {pasteTotals.existingCount > 0 && (
                         <span className="px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-semibold">
@@ -1763,15 +1805,21 @@ export function StockInModal({
                     </div>
                   </div>
 
+                  <datalist id="quick-paste-color-presets">
+                    {PRESET_COLORS.map((c) => (
+                      <option key={c.name} value={c.name} />
+                    ))}
+                  </datalist>
+
                   <div className="border border-outline-variant/45 rounded-xl overflow-hidden bg-surface-container-lowest">
                     <div className="overflow-x-auto max-h-64">
-                      <table className="w-full text-left border-collapse min-w-[580px] text-[12px]">
+                      <table className="w-full text-left border-collapse min-w-[620px] text-[12px]">
                         <thead className="sticky top-0 bg-surface-container-low border-b border-outline-variant/40 text-[11px] font-semibold text-on-surface-variant">
                           <tr>
                             <th className="py-2 px-3">สถานะ</th>
                             <th className="py-2 px-2.5">ประเภท</th>
                             <th className="py-2 px-2.5">รหัส</th>
-                            <th className="py-2 px-2.5">สี</th>
+                            <th className="py-2 px-2.5">ชื่อสี (แก้ไขได้)</th>
                             <th className="py-2 px-2.5 text-right">
                               จำนวน (ใบ)
                             </th>
@@ -1811,6 +1859,9 @@ export function StockInModal({
 
                             const colorVal =
                               pasteColorOverrides[row.rowKey] ?? row.colorName;
+                            const colorHexVal =
+                              pasteColorHexOverrides[row.rowKey] ??
+                              resolveColorHex(colorVal);
                             const qtyVal =
                               pasteQtyOverrides[row.rowKey] ??
                               String(row.quantity);
@@ -1847,24 +1898,38 @@ export function StockInModal({
                                 </td>
                                 <td className="py-2 px-2.5 whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1.5">
-                                    <span
-                                      className="w-3 h-3 rounded-full border border-black/15 shrink-0"
-                                      style={{
-                                        backgroundColor:
-                                          resolveColorHex(colorVal),
-                                      }}
-                                    />
+                                    <label
+                                      title="เปลี่ยนเฉดสี"
+                                      className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden shadow-xs"
+                                      style={{ backgroundColor: colorHexVal }}
+                                    >
+                                      <input
+                                        type="color"
+                                        aria-label={`เฉดสี ${row.sku}`}
+                                        value={colorHexVal}
+                                        onChange={(e) =>
+                                          setPasteColorHexOverrides((prev) => ({
+                                            ...prev,
+                                            [row.rowKey]: e.target.value,
+                                          }))
+                                        }
+                                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                      />
+                                    </label>
                                     <input
                                       type="text"
-                                      aria-label={`สี ${row.sku}`}
+                                      list="quick-paste-color-presets"
+                                      placeholder="พิมพ์ชื่อสี"
+                                      aria-label={`ชื่อสี ${row.sku}`}
                                       value={colorVal}
-                                      onChange={(e) =>
+                                      onChange={(e) => {
+                                        const nextName = e.target.value;
                                         setPasteColorOverrides((prev) => ({
                                           ...prev,
-                                          [row.rowKey]: e.target.value,
-                                        }))
-                                      }
-                                      className="w-20 h-7 px-2 rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-medium text-on-surface focus:outline-none focus:border-primary"
+                                          [row.rowKey]: nextName,
+                                        }));
+                                      }}
+                                      className="w-28 sm:w-32 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/65 text-[12px] font-semibold text-on-surface focus:outline-none focus:border-primary"
                                     />
                                   </div>
                                 </td>

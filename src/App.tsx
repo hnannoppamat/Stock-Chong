@@ -24,8 +24,33 @@ import {
   PWAInstallBanner,
   PWAInstallGuideModal,
 } from "./components/PWAInstallPrompt";
+import { StockInHistoryView } from "./components/StockInHistoryView";
 import { StockInBatchPayload, StockInModal } from "./components/StockInModal";
 import { usePWAInstall } from "./hooks/usePWAInstall";
+import {
+  AlertSoundType,
+  loadSoundPreferences,
+  playAlertSound,
+  saveSoundPreferences,
+  SoundAlertPreferences,
+  unlockAudioContext,
+} from "./utils/soundAlerts";
+import {
+  getPushPermissionState,
+  hasSentSessionInitialLowStockPush,
+  loadPushEnabledPreference,
+  markSessionInitialLowStockPushSent,
+  PushPermissionState,
+  requestBrowserPushPermission,
+  savePushEnabledPreference,
+  sendLowStockPushNotification,
+  sendPushEnabledConfirmation,
+} from "./utils/pushNotifications";
+import {
+  exportStoreBackupJson,
+  formatBackupSize,
+  loadLastJsonBackupLabel,
+} from "./utils/jsonBackupExport";
 import {
   INITIAL_CATEGORIES,
   LEGACY_DEFAULT_CATEGORIES,
@@ -49,6 +74,7 @@ import {
   createNotificationDoc,
   createOrderDoc,
   createProductDoc,
+  createStockInRecordDoc,
   deleteAccountingDoc,
   deleteApprovalDoc,
   deleteCustomerDoc,
@@ -57,6 +83,7 @@ import {
   deleteNotificationDoc,
   deleteOrderDoc,
   deleteProductDoc,
+  deleteStockInRecordDoc,
   ensureUserWorkspace,
   markNotificationReadDoc,
   markOrderReadyToShipDoc,
@@ -69,6 +96,7 @@ import {
   subscribeNotifications,
   subscribeOrders,
   subscribeProducts,
+  subscribeStockInRecords,
   subscribeWorkspace,
   syncFullWorkspaceToCloud,
   updateAccountingDoc,
@@ -96,6 +124,8 @@ import {
   RoleMode,
   ShippingOption,
   StockApprovalRequest,
+  StockInRecord,
+  StockInRecordItem,
   TabId,
 } from "./types";
 import {
@@ -129,6 +159,7 @@ interface PersistedStore {
   approvals: StockApprovalRequest[];
   notifications: AppNotification[];
   accountingEntries: AccountingEntry[];
+  stockInRecords: StockInRecord[];
 }
 
 function isLegacyOnlyCategories(cats: unknown): boolean {
@@ -159,6 +190,7 @@ function createEmptyStore(): PersistedStore {
     approvals: [],
     notifications: [],
     accountingEntries: [],
+    stockInRecords: [],
   };
 }
 
@@ -201,6 +233,9 @@ function loadAccountStore(uid: string): PersistedStore | null {
         : [],
       accountingEntries: Array.isArray(parsed.accountingEntries)
         ? parsed.accountingEntries
+        : [],
+      stockInRecords: Array.isArray(parsed.stockInRecords)
+        ? parsed.stockInRecords
         : [],
     };
   } catch {
@@ -248,6 +283,7 @@ export default function App() {
   const [accountingEntries, setAccountingEntries] = useState<AccountingEntry[]>(
     []
   );
+  const [stockInRecords, setStockInRecords] = useState<StockInRecord[]>([]);
 
   // Online Cloud Sync state (Firebase Auth + real-time Firestore)
   const [authReady, setAuthReady] = useState(false);
@@ -258,6 +294,9 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authProviderDisabled, setAuthProviderDisabled] = useState(false);
   const [isSyncingCloudAll, setIsSyncingCloudAll] = useState(false);
+  const [lastJsonBackupLabel, setLastJsonBackupLabel] = useState<string | null>(
+    () => loadLastJsonBackupLabel()
+  );
 
   const accountRoomId = cloudUser ? `acct-${cloudUser.uid}` : "";
   const accountIdentifier = formatAccountIdentifier(cloudUser);
@@ -284,6 +323,54 @@ export default function App() {
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const pwa = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [soundPrefs, setSoundPrefs] = useState<SoundAlertPreferences>(() =>
+    loadSoundPreferences()
+  );
+  const soundPrefsRef = useRef(soundPrefs);
+  soundPrefsRef.current = soundPrefs;
+
+  const seenOrderStatusesRef = useRef<Map<string, Order["status"]>>(new Map());
+  const hasHydratedOrdersRef = useRef(false);
+  const seenApprovalIdsRef = useRef<Set<string>>(new Set());
+  const hasHydratedApprovalsRef = useRef(false);
+
+  // Browser / PWA Push Notification state for Low-Stock Threshold alerts
+  const [pushPermission, setPushPermission] = useState<PushPermissionState>(
+    () => getPushPermissionState()
+  );
+  const [pushEnabled, setPushEnabled] = useState<boolean>(() =>
+    loadPushEnabledPreference()
+  );
+  const prevLowStockMapRef = useRef<Map<string, number>>(new Map());
+  const hasHydratedLowStockPushRef = useRef(false);
+
+  const triggerAlertSound = (type: AlertSoundType, force = false) => {
+    playAlertSound(type, {
+      enabled: soundPrefsRef.current.enabled,
+      force,
+    });
+  };
+
+  useEffect(() => {
+    saveSoundPreferences(soundPrefs);
+  }, [soundPrefs]);
+
+  useEffect(() => {
+    savePushEnabledPreference(pushEnabled);
+  }, [pushEnabled]);
+
+  // Unlock browser Web Audio on first tap/click/key so real-time incoming alerts always ring
+  useEffect(() => {
+    const handleUnlock = () => {
+      unlockAudioContext();
+    };
+    window.addEventListener("pointerdown", handleUnlock, { passive: true });
+    window.addEventListener("keydown", handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleUnlock);
+      window.removeEventListener("keydown", handleUnlock);
+    };
+  }, []);
 
   const [toast, setToast] = useState<{
     visible: boolean;
@@ -317,6 +404,7 @@ export default function App() {
     approvals,
     notifications,
     accountingEntries,
+    stockInRecords,
   });
   localSnapshotRef.current = {
     ownerName,
@@ -330,6 +418,7 @@ export default function App() {
     approvals,
     notifications,
     accountingEntries,
+    stockInRecords,
   };
 
   const applyStoreState = (store: PersistedStore) => {
@@ -346,6 +435,7 @@ export default function App() {
     setApprovals(store.approvals);
     setNotifications(store.notifications);
     setAccountingEntries(store.accountingEntries);
+    setStockInRecords(store.stockInRecords);
   };
 
   const resetStoreToEmpty = () => {
@@ -713,6 +803,20 @@ export default function App() {
         }
         break;
       }
+      case "stock_in:create": {
+        const record = p.record as StockInRecord | undefined;
+        if (record?.id) {
+          const { id, createdAtMillis: _c, ...rest } = record;
+          runCloudWrite(createStockInRecordDoc(uid, id, rest));
+        }
+        break;
+      }
+      case "stock_in:delete": {
+        if (typeof p.recordId === "string") {
+          runCloudWrite(deleteStockInRecordDoc(uid, p.recordId));
+        }
+        break;
+      }
       case "notification:create": {
         const noti = p.notification as AppNotification | undefined;
         if (noti?.id) {
@@ -754,6 +858,7 @@ export default function App() {
           prev.some((item) => item.id === product.id) ? prev : [product, ...prev]
         );
         if (isFromOtherDevice) {
+          triggerAlertSound("important_change");
           showToast(
             `${event.senderDeviceName} เพิ่มสินค้า "${product.name}"`,
             "add_box"
@@ -774,6 +879,9 @@ export default function App() {
         setEditingProduct((prev) =>
           prev && prev.id === productId ? { ...prev, ...updates } : prev
         );
+        if (isFromOtherDevice) {
+          triggerAlertSound("important_change");
+        }
         break;
       }
 
@@ -833,6 +941,7 @@ export default function App() {
           );
         }
         if (isFromOtherDevice) {
+          triggerAlertSound("new_order");
           showToast(
             `ออเดอร์ใหม่ #${order.id} จาก ${event.senderDeviceName}`,
             "add_shopping_cart"
@@ -885,6 +994,7 @@ export default function App() {
           )
         );
         if (isFromOtherDevice) {
+          triggerAlertSound("important_change");
           showToast(
             `${event.senderDeviceName} แพ็ค #${orderId} และตัดสต็อกแล้ว`,
             "inventory_2"
@@ -901,6 +1011,21 @@ export default function App() {
             o.id === orderId ? { ...o, status: "ready_to_ship" } : o
           )
         );
+        const noti = p.notification as AppNotification | undefined;
+        if (noti?.id) {
+          setNotifications((prev) =>
+            prev.some((n) => n.id === noti.id)
+              ? prev
+              : [noti, ...prev].slice(0, 50)
+          );
+        }
+        if (isFromOtherDevice) {
+          triggerAlertSound("ready_to_ship");
+          showToast(
+            `ออเดอร์ #${orderId} รอการจัดส่งแล้ว (${event.senderDeviceName})`,
+            "outbox"
+          );
+        }
         break;
       }
 
@@ -914,6 +1039,7 @@ export default function App() {
           )
         );
         if (isFromOtherDevice) {
+          triggerAlertSound("important_change");
           showToast(
             `${event.senderDeviceName} จัดส่งออเดอร์ #${orderId} แล้ว`,
             "local_shipping"
@@ -959,6 +1085,7 @@ export default function App() {
           );
         }
         if (isFromOtherDevice) {
+          triggerAlertSound("urgent_alert");
           showToast(
             `คำขออนุมัติปรับสต็อก ${approval.sku} จาก ${event.senderDeviceName}`,
             "approval"
@@ -987,6 +1114,7 @@ export default function App() {
           );
         }
         if (isFromOtherDevice) {
+          triggerAlertSound("important_change");
           showToast(
             approve
               ? `เจ้าของร้านอนุมัติคำขอ #${reqId} แล้ว (อัปเดตสต็อกทันที)`
@@ -1085,6 +1213,22 @@ export default function App() {
           const toAdd = entries.filter((e) => !existingIds.has(e.id));
           return toAdd.length > 0 ? [...toAdd, ...prev] : prev;
         });
+        break;
+      }
+
+      case "stock_in:create": {
+        const record = p.record as StockInRecord | undefined;
+        if (!record?.id) return;
+        setStockInRecords((prev) =>
+          prev.some((r) => r.id === record.id) ? prev : [record, ...prev]
+        );
+        break;
+      }
+
+      case "stock_in:delete": {
+        const recordId = p.recordId as string | undefined;
+        if (!recordId) return;
+        setStockInRecords((prev) => prev.filter((r) => r.id !== recordId));
         break;
       }
 
@@ -1198,6 +1342,9 @@ export default function App() {
         if (Array.isArray(snapshot.accountingEntries)) {
           setAccountingEntries(snapshot.accountingEntries);
         }
+        if (Array.isArray(snapshot.stockInRecords)) {
+          setStockInRecords(snapshot.stockInRecords);
+        }
         stampSynced();
       },
       onRemoteAction: (event) => {
@@ -1276,6 +1423,7 @@ export default function App() {
         approvals,
         notifications,
         accountingEntries,
+        stockInRecords,
       };
       window.localStorage.setItem(
         getAccountStorageKey(cloudUser.uid),
@@ -1298,6 +1446,7 @@ export default function App() {
     approvals,
     notifications,
     accountingEntries,
+    stockInRecords,
   ]);
 
   // Real-time Firebase Firestore online sync for the authenticated Username & Password store account
@@ -1336,6 +1485,10 @@ export default function App() {
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       cleanupSubs();
+      hasHydratedOrdersRef.current = false;
+      seenOrderStatusesRef.current = new Map();
+      hasHydratedApprovalsRef.current = false;
+      seenApprovalIdsRef.current = new Set();
       setAuthReady(true);
 
       if (!user) {
@@ -1451,6 +1604,42 @@ export default function App() {
         subscribeOrders(
           user.uid,
           (cloudOrders) => {
+            if (!hasHydratedOrdersRef.current) {
+              seenOrderStatusesRef.current = new Map(
+                cloudOrders.map((o) => [o.id, o.status])
+              );
+              hasHydratedOrdersRef.current = true;
+            } else {
+              let hasNewOrder = false;
+              let hasNewReadyToShip = false;
+              let hasOtherOrderChange = false;
+              const prevMap = seenOrderStatusesRef.current;
+
+              for (const o of cloudOrders) {
+                const prevStatus = prevMap.get(o.id);
+                if (!prevStatus) {
+                  hasNewOrder = true;
+                } else if (prevStatus !== o.status) {
+                  if (o.status === "ready_to_ship") {
+                    hasNewReadyToShip = true;
+                  } else if (o.status === "packing" || o.status === "shipped") {
+                    hasOtherOrderChange = true;
+                  }
+                }
+              }
+
+              seenOrderStatusesRef.current = new Map(
+                cloudOrders.map((o) => [o.id, o.status])
+              );
+
+              if (hasNewOrder) {
+                triggerAlertSound("new_order");
+              } else if (hasNewReadyToShip) {
+                triggerAlertSound("ready_to_ship");
+              } else if (hasOtherOrderChange) {
+                triggerAlertSound("important_change");
+              }
+            }
             setOrders(cloudOrders);
             stampSynced();
             scheduleCloudPushToLiveRoom();
@@ -1469,6 +1658,23 @@ export default function App() {
         subscribeApprovals(
           user.uid,
           (cloudApprovals) => {
+            if (!hasHydratedApprovalsRef.current) {
+              seenApprovalIdsRef.current = new Set(
+                cloudApprovals.map((a) => a.id)
+              );
+              hasHydratedApprovalsRef.current = true;
+            } else {
+              const prevSet = seenApprovalIdsRef.current;
+              const hasNewPendingApproval = cloudApprovals.some(
+                (a) => a.status === "pending" && !prevSet.has(a.id)
+              );
+              seenApprovalIdsRef.current = new Set(
+                cloudApprovals.map((a) => a.id)
+              );
+              if (hasNewPendingApproval) {
+                triggerAlertSound("urgent_alert");
+              }
+            }
             setApprovals(cloudApprovals);
             stampSynced();
             scheduleCloudPushToLiveRoom();
@@ -1488,6 +1694,15 @@ export default function App() {
           user.uid,
           (cloudAccounting) => {
             setAccountingEntries(cloudAccounting);
+            stampSynced();
+            scheduleCloudPushToLiveRoom();
+          },
+          handleSnapshotError
+        ),
+        subscribeStockInRecords(
+          user.uid,
+          (cloudStockInRecords) => {
+            setStockInRecords(cloudStockInRecords);
             stampSynced();
             scheduleCloudPushToLiveRoom();
           },
@@ -1638,6 +1853,44 @@ export default function App() {
     }
   };
 
+  const handleExportStoreBackupJson = () => {
+    if (role !== "owner") {
+      showToast(
+        "เฉพาะเจ้าของร้านเท่านั้นที่สามารถส่งออกไฟล์สำรองข้อมูลได้",
+        "lock"
+      );
+      return;
+    }
+
+    try {
+      const result = exportStoreBackupJson({
+        ownerName,
+        accountIdentifier,
+        promptPayId,
+        promptPayName,
+        categories,
+        products,
+        orders,
+        customers,
+        accountingEntries,
+        stockInRecords,
+        approvals,
+        notifications,
+      });
+      setLastJsonBackupLabel(result.exportedAtLabel);
+      showToast(
+        `ดาวน์โหลดไฟล์สำรอง ${result.filename} (${formatBackupSize(result.sizeBytes)}) เรียบร้อยแล้ว`,
+        "download_done"
+      );
+    } catch (err) {
+      console.error("Failed to export store JSON backup:", err);
+      showToast(
+        "ไม่สามารถสร้างไฟล์สำรองข้อมูลได้ กรุณาลองใหม่อีกครั้ง",
+        "error"
+      );
+    }
+  };
+
   const handleRenameDevice = (nextName: string) => {
     const clean = saveDeviceName(nextName);
     setDeviceName(clean);
@@ -1694,6 +1947,195 @@ export default function App() {
       const ratioB = b.lowThreshold > 0 ? b.stock / b.lowThreshold : 0;
       return ratioA - ratioB;
     });
+
+  // Periodic reminder chime every 5 minutes when urgent orders are still waiting
+  useEffect(() => {
+    if (!cloudUser || !soundPrefs.enabled || !soundPrefs.remindReadyToShip) {
+      return;
+    }
+    if (pendingOrdersCount === 0 && readyToShipOrdersCount === 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (!soundPrefsRef.current.enabled || !soundPrefsRef.current.remindReadyToShip) {
+        return;
+      }
+      playAlertSound("ready_to_ship", { enabled: true });
+      const parts: string[] = [];
+      if (pendingOrdersCount > 0) parts.push(`ออเดอร์ใหม่ ${pendingOrdersCount}`);
+      if (readyToShipOrdersCount > 0) {
+        parts.push(`รอจัดส่ง ${readyToShipOrdersCount}`);
+      }
+      if (parts.length > 0) {
+        showToast(`แจ้งเตือนรายการรอจัดการ: ${parts.join(" · ")} รายการ`, "notifications_active");
+      }
+    }, 5 * 60_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    cloudUser?.uid,
+    soundPrefs.enabled,
+    soundPrefs.remindReadyToShip,
+    pendingOrdersCount,
+    readyToShipOrdersCount,
+  ]);
+
+  // Automatic Push Notification when any product drops below its Low Threshold (or hits 0)
+  useEffect(() => {
+    if (!cloudUser) {
+      hasHydratedLowStockPushRef.current = false;
+      prevLowStockMapRef.current = new Map();
+      return;
+    }
+
+    const currentLowMap = new Map<string, number>(
+      lowStockProducts.map((p) => [p.id, p.stock])
+    );
+
+    if (!hasHydratedLowStockPushRef.current) {
+      if (products.length > 0) {
+        hasHydratedLowStockPushRef.current = true;
+        prevLowStockMapRef.current = currentLowMap;
+
+        if (
+          lowStockProducts.length > 0 &&
+          pushPermission === "granted" &&
+          pushEnabled &&
+          !hasSentSessionInitialLowStockPush(cloudUser.uid)
+        ) {
+          markSessionInitialLowStockPushSent(cloudUser.uid);
+          void sendLowStockPushNotification(lowStockProducts, {
+            onClick: () => handleNavigateInventory("low"),
+          });
+        }
+      }
+      return;
+    }
+
+    const prevMap = prevLowStockMapRef.current;
+    const newlyTriggered = lowStockProducts.filter((p) => {
+      const prevStock = prevMap.get(p.id);
+      // Trigger if newly dropped below threshold OR newly dropped to 0 (out of stock)
+      return prevStock === undefined || (prevStock > 0 && p.stock <= 0);
+    });
+
+    prevLowStockMapRef.current = currentLowMap;
+
+    if (newlyTriggered.length > 0) {
+      triggerAlertSound("urgent_alert");
+      if (pushPermission === "granted" && pushEnabled) {
+        void sendLowStockPushNotification(lowStockProducts, {
+          newlyTriggered,
+          onClick: () => handleNavigateInventory("low"),
+        });
+      }
+      const firstItem = newlyTriggered[0];
+      showToast(
+        newlyTriggered.length === 1
+          ? `⚠️ สต็อกต่ำกว่าเกณฑ์: ${firstItem.sku} ${firstItem.name} (เหลือ ${firstItem.stock}/${firstItem.lowThreshold} ชิ้น)`
+          : `⚠️ มีสินค้า ${newlyTriggered.length} รายการลดต่ำกว่าเกณฑ์ ต้องสั่งซื้อเพิ่ม!`,
+        "notification_important"
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudUser?.uid, products, pushPermission, pushEnabled]);
+
+  const handleEnableOrTogglePush = async () => {
+    const currentPerm = getPushPermissionState();
+    setPushPermission(currentPerm);
+
+    if (currentPerm === "unsupported") {
+      showToast(
+        "เบราว์เซอร์นี้ไม่รองรับ Push Notification (แต่แถบสีแดงหน้าแรกยังแจ้งเตือนให้อัตโนมัติ)",
+        "info"
+      );
+      return;
+    }
+
+    if (currentPerm === "denied") {
+      showToast(
+        "การแจ้งเตือน Push ถูกบล็อกอยู่ กรุณาเปิดอนุญาตการแจ้งเตือนที่ไอคอนรูปกุญแจหน้าแถบ URL ของเบราว์เซอร์",
+        "notifications_paused"
+      );
+      return;
+    }
+
+    if (currentPerm === "granted") {
+      const nextEnabled = !pushEnabled;
+      setPushEnabled(nextEnabled);
+      if (nextEnabled) {
+        const sent = await sendPushEnabledConfirmation(lowStockProducts, () =>
+          handleNavigateInventory("low")
+        );
+        showToast(
+          sent
+            ? "เปิดการแจ้งเตือน Push สต็อกต่ำแล้ว"
+            : "เปิดการแจ้งเตือน Push แล้ว (ระบบพร้อมส่งแจ้งเตือนเมื่อสต็อกต่ำกว่าเกณฑ์)",
+          "notifications_active"
+        );
+      } else {
+        showToast("ปิดการแจ้งเตือน Push ชั่วคราวแล้ว", "notifications_off");
+      }
+      return;
+    }
+
+    // Request permission from the browser
+    const nextPerm = await requestBrowserPushPermission();
+    setPushPermission(nextPerm);
+    if (nextPerm === "granted") {
+      setPushEnabled(true);
+      const sent = await sendPushEnabledConfirmation(lowStockProducts, () =>
+        handleNavigateInventory("low")
+      );
+      showToast(
+        sent
+          ? "เปิดรับแจ้งเตือน Push สต็อกต่ำเรียบร้อยแล้ว!"
+          : "อนุญาตการแจ้งเตือน Push เรียบร้อยแล้ว",
+        "notifications_active"
+      );
+    } else if (nextPerm === "denied") {
+      showToast(
+        "ไม่อนุญาต Push Notification — คุณยังสามารถดูแถบแจ้งเตือนสีแดงที่หน้าแรกได้ตลอดเวลา",
+        "notifications_off"
+      );
+    } else {
+      showToast(
+        "ยังไม่ได้ยืนยันสิทธิ์ Push Notification (หากเปิดในหน้าต่างพรีวิว ลองเปิดแอปในแท็บเต็มเพื่อรับ Push)",
+        "info"
+      );
+    }
+  };
+
+  const handleSendLowStockPushNow = async () => {
+    const currentPerm = getPushPermissionState();
+    setPushPermission(currentPerm);
+    if (currentPerm !== "granted") {
+      await handleEnableOrTogglePush();
+      return;
+    }
+    const sent =
+      lowStockProducts.length > 0
+        ? await sendLowStockPushNotification(lowStockProducts, {
+            onClick: () => handleNavigateInventory("low"),
+          })
+        : await sendPushEnabledConfirmation([], () =>
+            handleNavigateInventory("low")
+          );
+    if (sent) {
+      showToast(
+        lowStockProducts.length > 0
+          ? `ส่ง Push Notification เตือนสินค้าใกล้หมด ${lowStockProducts.length} รายการแล้ว`
+          : "ส่ง Push Notification ทดสอบเรียบร้อยแล้ว",
+        "notifications_active"
+      );
+    } else {
+      showToast(
+        "ไม่สามารถแสดง Push ในหน้าต่างนี้ได้ (ลองเปิดแอปในแท็บเต็มหรือติดตั้งเป็นแอปบนมือถือ)",
+        "info"
+      );
+    }
+  };
 
   const totalStockUnits = products.reduce((sum, p) => sum + p.stock, 0);
   const totalOrdersRevenue = orders.reduce((sum, o) => sum + o.totalThb, 0);
@@ -2093,17 +2535,98 @@ export default function App() {
       ...prev.map((p) => updatedProductsMap.get(p.id) ?? p),
     ]);
 
-    // 3. Automatically record total bill cost as an Accounting Expense ("ค่าสินค้าเข้าสต็อก") in Owner mode when cost is provided
+    // 3. Always create a Stock-In History record (so both Owner & Staff can audit what came in, when, and under which bill number)
+    const nowTime = new Date();
+    const receivedAtLabel = `${nowTime.toLocaleTimeString("th-TH", {
+      hour: "2-digit",
+      minute: "2-digit",
+    })} น.`;
+    const fallbackBillNumber = `IN-${cleanDate.replace(/-/g, "")}-${String(
+      nowTime.getHours()
+    ).padStart(2, "0")}${String(nowTime.getMinutes()).padStart(2, "0")}`;
+    const finalBillNumber = cleanBillNumber || fallbackBillNumber;
     const roundedTotalCost = canRecordCost
       ? Math.min(100000000, Number(totalBatchCostThb.toFixed(2)))
       : 0;
+
+    const historyItems: StockInRecordItem[] = validItems
+      .slice(0, 100)
+      .map((item) => {
+        const cleanSku = item.sku.trim().slice(0, 64);
+        const existingProd = existingBySku.get(cleanSku.toLowerCase());
+        const resolvedName = (
+          item.name.trim() ||
+          existingProd?.name ||
+          `${item.category.trim() || "สินค้า"} ${cleanSku}`
+        ).slice(0, 160);
+        const resolvedCategory = (
+          item.category.trim() ||
+          existingProd?.category ||
+          categories[0] ||
+          "ทั่วไป"
+        ).slice(0, 80);
+        const resolvedSellPrice =
+          item.sellPriceThb > 0
+            ? Number(item.sellPriceThb.toFixed(2))
+            : existingProd?.sellPriceThb ?? 0;
+
+        return {
+          sku: cleanSku,
+          name: resolvedName,
+          category: resolvedCategory,
+          ...(item.colorName.trim()
+            ? { colorName: item.colorName.trim().slice(0, 40) }
+            : {}),
+          ...(item.colorHex ? { colorHex: item.colorHex.slice(0, 16) } : {}),
+          quantity: Math.round(item.quantity),
+          ...(canRecordCost && item.unitCostThb !== undefined
+            ? { unitCostThb: Number(item.unitCostThb.toFixed(2)) }
+            : {}),
+          sellPriceThb: resolvedSellPrice,
+        };
+      });
+
+    const stockInRecordId = makeId("sti");
+    const stockInRecordBody: Omit<StockInRecord, "id" | "createdAtMillis"> = {
+      date: cleanDate,
+      receivedAtLabel,
+      billNumber: finalBillNumber,
+      paymentMethod: payload.paymentMethod,
+      totalUnits: totalAddedUnits,
+      skuCount: Math.max(1, groupedBySku.size),
+      ...(canRecordCost && roundedTotalCost > 0
+        ? { totalCostThb: roundedTotalCost }
+        : {}),
+      recordedBy: deviceName.trim().slice(0, 80) || "อุปกรณ์ร้านค้า",
+      ...(payload.receiptImageUrl
+        ? { receiptImageUrl: payload.receiptImageUrl }
+        : {}),
+      items: historyItems,
+    };
+    const createdStockInRecord: StockInRecord = {
+      id: stockInRecordId,
+      createdAtMillis: nowTime.getTime(),
+      ...stockInRecordBody,
+    };
+    setStockInRecords((prev) => [createdStockInRecord, ...prev]);
+    emitLiveAction("stock_in:create", { record: createdStockInRecord });
+    if (cloudUser) {
+      runCloudWrite(
+        createStockInRecordDoc(
+          cloudUser.uid,
+          stockInRecordId,
+          stockInRecordBody
+        ),
+        "บันทึกประวัติการรับเข้าสต็อกขึ้นคลาวด์ไม่สำเร็จ"
+      );
+    }
+
+    // 4. Automatically record total bill cost as an Accounting Expense ("ค่าสินค้าเข้าสต็อก") in Owner mode when cost is provided
     if (canRecordCost && roundedTotalCost > 0) {
       const accId = makeId("acc");
       const skuCount = groupedBySku.size;
       const expenseTitle = (
-        cleanBillNumber
-          ? `รับสินค้าเข้าสต็อก บิล ${cleanBillNumber} (${skuCount} รุ่น · ${totalAddedUnits.toLocaleString()} ชิ้น)`
-          : `รับสินค้าเข้าสต็อก (${skuCount} รุ่น · ${totalAddedUnits.toLocaleString()} ชิ้น)`
+        `รับสินค้าเข้าสต็อก บิล ${finalBillNumber} (${skuCount} รุ่น · ${totalAddedUnits.toLocaleString()} ชิ้น)`
       ).slice(0, 200);
       const expenseNote = `รายการรับเข้า: ${summarySegments.join(", ")}`.slice(
         0,
@@ -2116,7 +2639,7 @@ export default function App() {
         title: expenseTitle,
         amountThb: roundedTotalCost,
         paymentMethod: payload.paymentMethod,
-        referenceCode: cleanBillNumber || undefined,
+        referenceCode: finalBillNumber,
         note: expenseNote,
         receiptImageUrl: payload.receiptImageUrl || undefined,
       };
@@ -2134,18 +2657,35 @@ export default function App() {
     // Shared notification stays free of purchase cost figures so staff mode never sees cost
     pushNotification(
       "รับสินค้าเข้าสต็อกเรียบร้อย",
-      `${cleanBillNumber ? `บิล ${cleanBillNumber} · ` : ""}เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น) เข้าคลังแล้ว`,
+      `บิล ${finalBillNumber} · เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น) เข้าคลังแล้ว`,
       "stock"
     );
 
+    triggerAlertSound("important_change");
     showToast(
-      `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น${
+      `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น (บิล ${finalBillNumber})${
         canRecordCost && roundedTotalCost > 0
           ? ` และลงรายจ่าย ฿${roundedTotalCost.toLocaleString()} ในหน้าบัญชีแล้ว`
-          : " เรียบร้อยแล้ว"
+          : " บันทึกประวัติเรียบร้อยแล้ว"
       }`,
       "move_to_inbox"
     );
+  };
+
+  const handleDeleteStockInRecord = (recordId: string) => {
+    if (role !== "owner") {
+      showToast("เฉพาะเจ้าของร้านเท่านั้นที่ลบประวัติการรับเข้าได้", "lock");
+      return;
+    }
+    setStockInRecords((prev) => prev.filter((r) => r.id !== recordId));
+    emitLiveAction("stock_in:delete", { recordId });
+    if (cloudUser) {
+      runCloudWrite(
+        deleteStockInRecordDoc(cloudUser.uid, recordId),
+        "ลบประวัติการรับเข้าบนคลาวด์ไม่สำเร็จ"
+      );
+    }
+    showToast("ลบรายการประวัติการรับเข้าสต็อกแล้ว", "delete");
   };
 
   const handleAddCategory = (categoryName: string) => {
@@ -2163,6 +2703,7 @@ export default function App() {
 
   const recordLowStockAlert = (items: ProductItem[]) => {
     if (items.length === 0) return;
+    triggerAlertSound("urgent_alert");
     pushNotification(
       "แจ้งเตือนสินค้าใกล้หมด",
       items
@@ -2184,6 +2725,7 @@ export default function App() {
       sellPriceThb: updated.sellPriceThb,
       landedCostThb: updated.landedCostThb,
       imageUrl: updated.imageUrl,
+      ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
       updatedAt: "เมื่อสักครู่",
     };
 
@@ -2201,6 +2743,9 @@ export default function App() {
         sellPriceThb: updatedItem.sellPriceThb,
         landedCostThb: updatedItem.landedCostThb,
         imageUrl: updatedItem.imageUrl,
+        ...(updatedItem.colors !== undefined
+          ? { colors: updatedItem.colors }
+          : {}),
         updatedAt: updatedItem.updatedAt,
       },
     });
@@ -2216,6 +2761,9 @@ export default function App() {
           landedCostThb: updatedItem.landedCostThb,
           ...(updatedItem.imageUrl !== undefined
             ? { imageUrl: updatedItem.imageUrl }
+            : {}),
+          ...(updatedItem.colors !== undefined
+            ? { colors: updatedItem.colors }
             : {}),
           updatedAtLabel: "เมื่อสักครู่",
         }),
@@ -2242,6 +2790,7 @@ export default function App() {
       | "sellPriceThb"
       | "lowThreshold"
       | "imageUrl"
+      | "colors"
     >
   ) => {
     const patch = {
@@ -2251,6 +2800,7 @@ export default function App() {
       sellPriceThb: updated.sellPriceThb,
       lowThreshold: updated.lowThreshold,
       imageUrl: updated.imageUrl,
+      ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
       updatedAt: "เมื่อสักครู่",
     };
 
@@ -2275,6 +2825,7 @@ export default function App() {
           ...(updated.imageUrl !== undefined
             ? { imageUrl: updated.imageUrl }
             : {}),
+          ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
           updatedAtLabel: "เมื่อสักครู่",
         }),
         "อัปเดตข้อมูลสินค้าบนคลาวด์ไม่สำเร็จ"
@@ -2318,6 +2869,7 @@ export default function App() {
       );
     }
     showToast("ส่งคำขออนุญาตไปที่เจ้าของร้านแล้ว", "send");
+    triggerAlertSound("urgent_alert");
     return req;
   };
 
@@ -2363,6 +2915,7 @@ export default function App() {
           })
         );
       }
+      triggerAlertSound("important_change");
       showToast(
         `อนุมัติปรับสต็อก ${target.sku} เป็น ${target.requestedStock} ชิ้นแล้ว`,
         "check_circle"
@@ -2377,6 +2930,7 @@ export default function App() {
         recordLowStockAlert([updatedProduct]);
       }
     } else {
+      triggerAlertSound("important_change");
       showToast(`ปฏิเสธคำขอปรับสต็อก ${target.sku} แล้ว`, "cancel");
     }
   };
@@ -2490,6 +3044,7 @@ export default function App() {
       });
     }
 
+    triggerAlertSound("important_change");
     showToast(`แพ็ค #${orderId} สำเร็จ — ตัดสต็อกอัตโนมัติแล้ว`, "check_circle");
 
     if (newlyLowProducts.length > 0) {
@@ -2505,10 +3060,17 @@ export default function App() {
         o.id === orderId ? { ...o, status: "ready_to_ship" } : o
       )
     );
-    emitLiveAction("order:ready_to_ship", { orderId });
+    const noti = pushNotification(
+      `ออเดอร์รอจัดส่ง #${orderId}`,
+      `${order.customerName} · ฿${order.totalThb.toLocaleString()} พร้อมส่งแล้ว`,
+      "order",
+      false
+    );
+    emitLiveAction("order:ready_to_ship", { orderId, notification: noti });
     if (cloudUser) {
       runCloudWrite(markOrderReadyToShipDoc(cloudUser.uid, orderId));
     }
+    triggerAlertSound("ready_to_ship");
     showToast(`ออเดอร์ #${orderId} พร้อมจัดส่งแล้ว (สถานะรอจัดส่ง)`, "outbox");
   };
 
@@ -2567,6 +3129,7 @@ export default function App() {
           ? `ยืนยันลูกค้ามารับหน้าร้าน #${orderId} แล้ว`
           : `จัดส่ง #${orderId} แล้ว (${shippingLabel}: ${tracking})`;
 
+    triggerAlertSound("important_change");
     showToast(toastSummary, "local_shipping");
     setConfirmingDeliveryOrder(updatedOrder);
   };
@@ -2696,6 +3259,7 @@ export default function App() {
     setPreselectedOrderProduct(null);
     setActiveOrderTab("pending");
     setActiveTab("orders");
+    triggerAlertSound("new_order");
     showToast(`สร้างออเดอร์ #${newId} (${typeLabel}) สำเร็จ`, "add_shopping_cart");
   };
 
@@ -3213,8 +3777,13 @@ export default function App() {
             }
           }
           if (noti.type === "order") setActiveTab("orders");
-          else if (noti.type === "stock") setActiveTab("inventory");
-          else if (noti.type === "approval") setActiveTab("owner-auth");
+          else if (noti.type === "stock") {
+            setActiveTab(
+              noti.title.includes("รับสินค้าเข้าสต็อก")
+                ? "stock-history"
+                : "inventory"
+            );
+          } else if (noti.type === "approval") setActiveTab("owner-auth");
         }}
         onDeleteNotification={handleDeleteNotification}
         onClearAllNotifications={handleClearAllNotifications}
@@ -3226,9 +3795,47 @@ export default function App() {
         onCloudSyncClick={() => setShowMultiDeviceModal(true)}
         onDisconnectCloud={() => void handleDisconnectCloud()}
         onSyncAllToCloud={() => void handleSyncAllToCloud()}
+        onExportStoreBackupJson={handleExportStoreBackupJson}
         isSyncingCloudAll={isSyncingCloudAll}
         isStandalone={pwa.isStandalone}
         onInstallApp={() => void handleTriggerInstallApp()}
+        pendingOrdersCount={pendingOrdersCount}
+        readyToShipOrdersCount={readyToShipOrdersCount}
+        pendingApprovalsCount={pendingApprovalsCount}
+        onJumpToOrdersTab={(orderTab) => {
+          setActiveOrderTab(orderTab);
+          setActiveTab("orders");
+        }}
+        soundEnabled={soundPrefs.enabled}
+        remindReadyToShip={soundPrefs.remindReadyToShip}
+        onToggleSound={() => {
+          unlockAudioContext();
+          setSoundPrefs((prev) => {
+            const nextEnabled = !prev.enabled;
+            if (nextEnabled) {
+              playAlertSound("important_change", { force: true });
+              showToast("เปิดเสียงแจ้งเตือนร้านค้าแล้ว", "volume_up");
+            } else {
+              showToast("ปิดเสียงแจ้งเตือนชั่วคราวแล้ว", "volume_off");
+            }
+            return { ...prev, enabled: nextEnabled };
+          });
+        }}
+        onToggleRemindReadyToShip={() => {
+          setSoundPrefs((prev) => ({
+            ...prev,
+            remindReadyToShip: !prev.remindReadyToShip,
+          }));
+        }}
+        onTestSound={() => {
+          unlockAudioContext();
+          playAlertSound("new_order", { force: true });
+          showToast("ทดสอบเสียงแจ้งเตือนออเดอร์ใหม่", "notifications_active");
+        }}
+        pushPermission={pushPermission}
+        pushEnabled={pushEnabled}
+        onEnableOrTogglePush={() => void handleEnableOrTogglePush()}
+        onSendLowStockPushNow={() => void handleSendLowStockPushNow()}
       />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 md:px-6 main-mobile-spacing">
@@ -3281,6 +3888,7 @@ export default function App() {
               setActiveTab("orders");
             }}
             onNavigateAccounting={() => setActiveTab("accounting")}
+            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onOpenAddProduct={() => setShowAddProductModal(true)}
             onSelectProductForEdit={(prod) => setEditingProduct(prod)}
             onConfirmPack={handleConfirmPack}
@@ -3288,6 +3896,10 @@ export default function App() {
             onOpenPaymentQr={(order) => setPaymentQrOrder(order)}
             onDeleteOrder={handleDeleteOrder}
             onDeleteProduct={handleDeleteProduct}
+            pushPermission={pushPermission}
+            pushEnabled={pushEnabled}
+            onEnableOrTogglePush={() => void handleEnableOrTogglePush()}
+            onSendLowStockPushNow={() => void handleSendLowStockPushNow()}
           />
         )}
 
@@ -3305,11 +3917,25 @@ export default function App() {
             onQuickCreateOrderForProduct={handleQuickCreateOrderForProduct}
             onNavigateAccounting={() => setActiveTab("accounting")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
+            onOpenStockHistory={() => setActiveTab("stock-history")}
+            stockInCount={stockInRecords.length}
             onOpenAddProduct={() => setShowAddProductModal(true)}
             onAddCategory={handleAddCategory}
             onSelectProduct={(prod) => setEditingProduct(prod)}
             onDeleteProduct={handleDeleteProduct}
             onDeleteCategory={handleDeleteCategory}
+          />
+        )}
+
+        {activeTab === "stock-history" && (
+          <StockInHistoryView
+            role={role}
+            records={stockInRecords}
+            accountingEntries={accountingEntries}
+            onBackToInventory={() => setActiveTab("inventory")}
+            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
+            onDeleteRecord={handleDeleteStockInRecord}
+            onNotify={showToast}
           />
         )}
 
@@ -3407,6 +4033,15 @@ export default function App() {
             onOpenMultiDevice={() => setShowMultiDeviceModal(true)}
             onDisconnectCloud={() => void handleDisconnectCloud()}
             onSyncAllToCloud={() => void handleSyncAllToCloud()}
+            backupCounts={{
+              products: products.length,
+              orders: orders.length,
+              customers: customers.length,
+              accounting: accountingEntries.length,
+              stockInRecords: stockInRecords.length,
+            }}
+            lastJsonBackupLabel={lastJsonBackupLabel}
+            onExportStoreBackupJson={handleExportStoreBackupJson}
             isStandalone={pwa.isStandalone}
             onInstallApp={() => void handleTriggerInstallApp()}
           />

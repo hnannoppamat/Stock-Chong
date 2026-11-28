@@ -628,6 +628,116 @@
         "updatedAt"
       ]
     },
+    "StockInRecord": {
+      "title": "StockInRecord",
+      "description": "Historical record of a stock-in receipt batch including bill number, receipt date/time, itemized products, colors, quantities, and optional receipt photo.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Receipt date in YYYY-MM-DD format."
+        },
+        "receivedAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable time label when the stock-in was recorded."
+        },
+        "billNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Stock-in bill or invoice reference number."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["เงินสด", "โอนธนาคาร", "พร้อมเพย์", "บัตรเครดิต", "แพลตฟอร์ม (Shopee/TikTok)"],
+          "description": "Payment method recorded for the stock-in bill."
+        },
+        "totalUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000,
+          "description": "Total units received across all items in this bill."
+        },
+        "skuCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "description": "Distinct SKU count received in this bill."
+        },
+        "totalCostThb": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000000,
+          "description": "Optional total purchase cost in THB (displayed only in Owner mode)."
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Device or operator name that recorded the stock-in."
+        },
+        "receiptImageUrl": {
+          "type": "string",
+          "maxLength": 150000,
+          "description": "Optional uploaded receipt/bill photo URL or compact thumbnail data URI."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "Itemized list of products, colors, and quantities received in this bill.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "colorName": { "type": "string", "maxLength": 40 },
+              "colorHex": { "type": "string", "maxLength": 16 },
+              "quantity": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+              "unitCostThb": { "type": "number", "minimum": 0, "maximum": 10000000 },
+              "sellPriceThb": { "type": "number", "minimum": 0, "maximum": 10000000 }
+            },
+            "required": ["sku", "name", "category", "quantity", "sellPriceThb"]
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when stock-in record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when stock-in record was last updated."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "date",
+        "receivedAtLabel",
+        "billNumber",
+        "paymentMethod",
+        "totalUnits",
+        "skuCount",
+        "recordedBy",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "DeviceSession": {
       "title": "DeviceSession",
       "description": "Active device presence record for multi-device simultaneous access in a store workspace.",
@@ -734,6 +844,10 @@
     "/users/{userId}/accounting/{entryId}": {
       "schema": { "$ref": "#/entities/AccountingEntry" },
       "description": "Accounting ledger entries belonging to a user's store workspace."
+    },
+    "/users/{userId}/stockInRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/StockInRecord" },
+      "description": "Historical stock-in receipt records belonging to a user's store workspace."
     },
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceSession" },
