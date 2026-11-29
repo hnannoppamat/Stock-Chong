@@ -2383,10 +2383,12 @@ export default function App() {
       }
     }
 
-    // 2. Group incoming rows by normalized SKU so multiple colors of the same SKU merge cleanly
+    // 2. Group incoming rows by normalized SKU (ignoring optional '#') so multiple colors & #/non-# variants merge cleanly
+    const normalizeSkuKey = (sku: string) =>
+      sku.trim().replace(/#/g, "").toLowerCase();
     const groupedBySku = new Map<string, typeof validItems>();
     for (const item of validItems) {
-      const key = item.sku.trim().toLowerCase();
+      const key = normalizeSkuKey(item.sku);
       const existingGroup = groupedBySku.get(key) ?? [];
       existingGroup.push(item);
       groupedBySku.set(key, existingGroup);
@@ -2394,7 +2396,7 @@ export default function App() {
 
     const existingBySku = new Map<string, ProductItem>();
     for (const prod of products) {
-      existingBySku.set(prod.sku.trim().toLowerCase(), prod);
+      existingBySku.set(normalizeSkuKey(prod.sku), prod);
     }
 
     const updatedProductsMap = new Map<string, ProductItem>();

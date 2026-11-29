@@ -41,7 +41,7 @@ function escapeRegExp(value: string): string {
 }
 
 function normalizeSkuText(value: string): string {
-  return value.toLowerCase().replace(/[\s\-_]+/g, "");
+  return value.toLowerCase().replace(/[\s\-_#]+/g, "");
 }
 
 function renderHighlightedText(text: string, query: string): ReactNode {
@@ -396,6 +396,66 @@ export function InventoryView({
 
   return (
     <div className="flex flex-col w-full gap-4 pb-24">
+      {/* Top-of-Page Real-Time Product Search Bar */}
+      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
+        <div
+          role="search"
+          aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
+          className="relative flex items-center w-full bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+        >
+          <span
+            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
+              searchQuery.trim() ? "text-primary" : "text-on-surface-variant"
+            }`}
+          >
+            search
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="searchbox"
+            aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                setSearchQuery("");
+              }
+            }}
+            placeholder="ค้นหาชื่อสินค้า หรือ รหัส SKU แบบเรียลไทม์..."
+            className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13.5px] focus:outline-none"
+          />
+          {searchQuery.trim() ? (
+            <div className="flex items-center gap-1.5 shrink-0 ml-2">
+              <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
+                พบ {filteredProducts.length}
+              </span>
+              <button
+                type="button"
+                aria-label="ล้างคำค้นหา"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[17px]">
+                  close
+                </span>
+              </button>
+            </div>
+          ) : (
+            <kbd
+              title="กดปุ่ม / เพื่อค้นหาทันที"
+              className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
+            >
+              /
+            </kbd>
+          )}
+        </div>
+      </div>
+
       {/* Inventory / Stock-In History Sub-Navigation Switcher */}
       {onOpenStockHistory && (
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -618,238 +678,10 @@ export function InventoryView({
         )}
       </div>
 
-      {/* Search + Sort + View Mode Toolbar */}
+      {/* Category Filter + On-Demand Filter & View Mode Toolbar */}
       <div className="flex flex-col gap-2.5 bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3.5">
-        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
-          {/* Real-Time Name & SKU Search Bar */}
-          <div
-            role="search"
-            aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
-            className="relative flex items-center flex-1 bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
-          >
-            <span
-              className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
-                searchQuery.trim()
-                  ? "text-primary"
-                  : "text-on-surface-variant"
-              }`}
-            >
-              search
-            </span>
-            <input
-              ref={searchInputRef}
-              type="text"
-              role="searchbox"
-              aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && searchQuery) {
-                  e.preventDefault();
-                  setSearchQuery("");
-                }
-              }}
-              placeholder="ค้นหาชื่อสินค้า หรือ รหัส SKU แบบเรียลไทม์..."
-              className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13px] focus:outline-none"
-            />
-            {searchQuery.trim() ? (
-              <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
-                  พบ {filteredProducts.length}
-                </span>
-                <button
-                  type="button"
-                  aria-label="ล้างคำค้นหา"
-                  onClick={() => {
-                    setSearchQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                  className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[17px]">
-                    close
-                  </span>
-                </button>
-              </div>
-            ) : (
-              <kbd
-                title="กดปุ่ม / เพื่อค้นหาทันที"
-                className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
-              >
-                /
-              </kbd>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {/* Compact On-Demand Filter & Sort Popover (Understated, Click When Needed) */}
-            <div className="relative" ref={filterPopoverRef}>
-              <button
-                type="button"
-                aria-expanded={showFilterMenu}
-                aria-label="เปิดเมนูตัวกรองและการจัดเรียง"
-                onClick={() => setShowFilterMenu((prev) => !prev)}
-                className={`h-9 px-2.5 rounded-lg border text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  activeFilterCount > 0 || showFilterMenu
-                    ? "bg-primary-fixed/65 border-primary/45 text-on-primary-fixed"
-                    : "bg-surface-container-low border-outline-variant/45 text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
-                }`}
-              >
-                <span className="material-symbols-outlined text-[16px]">
-                  tune
-                </span>
-                <span>ตัวกรอง</span>
-                {activeFilterCount > 0 && (
-                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {activeFilterCount}
-                  </span>
-                )}
-              </button>
-
-              {showFilterMenu && (
-                <div className="absolute right-0 top-11 w-68 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-surface-container">
-                    <span className="text-[12px] font-bold text-on-surface flex items-center gap-1">
-                      <span className="material-symbols-outlined text-[15px] text-primary">
-                        filter_list
-                      </span>
-                      <span>ตัวกรองและการจัดเรียง</span>
-                    </span>
-                    {activeFilterCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStockFilter("all");
-                          setSortMode("default");
-                        }}
-                        className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                      >
-                        ล้างค่า
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Stock Status Filter */}
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-semibold text-on-surface-variant">
-                      สถานะสต็อก
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(
-                        [
-                          {
-                            id: "all",
-                            label: `ทั้งหมด (${categoryScopedProducts.length})`,
-                          },
-                          {
-                            id: "low",
-                            label: `ต้องสั่งเติม (${scopedLowCount})`,
-                          },
-                          {
-                            id: "normal",
-                            label: `สต็อกปกติ (${scopedNormalCount})`,
-                          },
-                          {
-                            id: "out",
-                            label: `หมดสต็อก (${scopedOutCount})`,
-                          },
-                        ] as { id: StockFilterMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setStockFilter(opt.id)}
-                          className={`h-8 px-2 rounded-lg text-[11px] font-medium text-left truncate transition-colors cursor-pointer tabular-nums ${
-                            stockFilter === opt.id
-                              ? "bg-primary text-on-primary font-semibold"
-                              : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Optional Sort Order */}
-                  <div className="flex flex-col gap-1.5 pt-1 border-t border-surface-container">
-                    <span className="text-[11px] font-semibold text-on-surface-variant">
-                      จัดเรียงรายการ
-                    </span>
-                    <div className="flex flex-col gap-1">
-                      {(
-                        [
-                          { id: "default", label: "ค่าเริ่มต้น (ไม่จัดเรียง)" },
-                          { id: "stock_asc", label: "สต็อกน้อย → มาก" },
-                          { id: "stock_desc", label: "สต็อกมาก → น้อย" },
-                          { id: "name_asc", label: "ชื่อสินค้า ก–ฮ" },
-                          { id: "price_asc", label: "ราคาขายต่ำ → สูง" },
-                          { id: "price_desc", label: "ราคาขายสูง → ต่ำ" },
-                        ] as { id: SortMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            setSortMode(opt.id);
-                            setShowFilterMenu(false);
-                          }}
-                          className={`h-8 px-2.5 rounded-lg text-[11.5px] text-left flex items-center justify-between transition-colors cursor-pointer ${
-                            sortMode === opt.id
-                              ? "bg-primary-fixed/75 text-on-primary-fixed font-semibold"
-                              : "text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          {sortMode === opt.id && (
-                            <span className="material-symbols-outlined text-[15px] text-primary">
-                              check
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Grid (Square Cards) vs Table Switcher */}
-            <div className="inline-flex items-center rounded-lg bg-surface-container p-0.5 h-9">
-              <button
-                type="button"
-                onClick={() => setViewMode("grid")}
-                className={`h-8 px-2.5 rounded-md text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                  viewMode === "grid"
-                    ? "bg-surface-container-lowest text-primary shadow-xs"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-              >
-                <span className="material-symbols-outlined text-[16px]">
-                  grid_view
-                </span>
-                <span>การ์ด</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("table")}
-                className={`h-8 px-2.5 rounded-md text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                  viewMode === "table"
-                    ? "bg-surface-container-lowest text-primary shadow-xs"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-              >
-                <span className="material-symbols-outlined text-[16px]">
-                  table_rows
-                </span>
-                <span>ตารางคลัง</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Category Filter Strip + Inline Add / Edit / Move Category Controls */}
-        <div className="flex flex-col gap-2 pt-2 border-t border-surface-container">
+        {/* Category Filter Strip + Inline Add / Edit / Move Category Controls + Filter/View Switcher */}
+        <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[12px] font-semibold text-on-surface-variant">
@@ -900,15 +732,181 @@ export function InventoryView({
               </button>
             </div>
 
-            {selectedCategory !== "ทั้งหมด" && (
-              <button
-                type="button"
-                onClick={() => setSelectedCategory("ทั้งหมด")}
-                className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-              >
-                แสดงทุกหมวด ({products.length})
-              </button>
-            )}
+            <div className="flex items-center gap-2 flex-wrap ml-auto">
+              {selectedCategory !== "ทั้งหมด" && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("ทั้งหมด")}
+                  className="text-[11px] font-semibold text-primary hover:underline cursor-pointer mr-1"
+                >
+                  แสดงทุกหมวด ({products.length})
+                </button>
+              )}
+
+              {/* Compact On-Demand Filter & Sort Popover */}
+              <div className="relative" ref={filterPopoverRef}>
+                <button
+                  type="button"
+                  aria-expanded={showFilterMenu}
+                  aria-label="เปิดเมนูตัวกรองและการจัดเรียง"
+                  onClick={() => setShowFilterMenu((prev) => !prev)}
+                  className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    activeFilterCount > 0 || showFilterMenu
+                      ? "bg-primary-fixed/65 border-primary/45 text-on-primary-fixed"
+                      : "bg-surface-container-low border-outline-variant/45 text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]">
+                    tune
+                  </span>
+                  <span>ตัวกรอง</span>
+                  {activeFilterCount > 0 && (
+                    <span className="min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center tabular-nums">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+
+                {showFilterMenu && (
+                  <div className="absolute right-0 top-10 w-68 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-surface-container">
+                      <span className="text-[12px] font-bold text-on-surface flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[15px] text-primary">
+                          filter_list
+                        </span>
+                        <span>ตัวกรองและการจัดเรียง</span>
+                      </span>
+                      {activeFilterCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStockFilter("all");
+                            setSortMode("default");
+                          }}
+                          className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                        >
+                          ล้างค่า
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Stock Status Filter */}
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] font-semibold text-on-surface-variant">
+                        สถานะสต็อก
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            {
+                              id: "all",
+                              label: `ทั้งหมด (${categoryScopedProducts.length})`,
+                            },
+                            {
+                              id: "low",
+                              label: `ต้องสั่งเติม (${scopedLowCount})`,
+                            },
+                            {
+                              id: "normal",
+                              label: `สต็อกปกติ (${scopedNormalCount})`,
+                            },
+                            {
+                              id: "out",
+                              label: `หมดสต็อก (${scopedOutCount})`,
+                            },
+                          ] as { id: StockFilterMode; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setStockFilter(opt.id)}
+                            className={`h-8 px-2 rounded-lg text-[11px] font-medium text-left truncate transition-colors cursor-pointer tabular-nums ${
+                              stockFilter === opt.id
+                                ? "bg-primary text-on-primary font-semibold"
+                                : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Optional Sort Order */}
+                    <div className="flex flex-col gap-1.5 pt-1 border-t border-surface-container">
+                      <span className="text-[11px] font-semibold text-on-surface-variant">
+                        จัดเรียงรายการ
+                      </span>
+                      <div className="flex flex-col gap-1">
+                        {(
+                          [
+                            { id: "default", label: "ค่าเริ่มต้น (ไม่จัดเรียง)" },
+                            { id: "stock_asc", label: "สต็อกน้อย → มาก" },
+                            { id: "stock_desc", label: "สต็อกมาก → น้อย" },
+                            { id: "name_asc", label: "ชื่อสินค้า ก–ฮ" },
+                            { id: "price_asc", label: "ราคาขายต่ำ → สูง" },
+                            { id: "price_desc", label: "ราคาขายสูง → ต่ำ" },
+                          ] as { id: SortMode; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setSortMode(opt.id);
+                              setShowFilterMenu(false);
+                            }}
+                            className={`h-8 px-2.5 rounded-lg text-[11.5px] text-left flex items-center justify-between transition-colors cursor-pointer ${
+                              sortMode === opt.id
+                                ? "bg-primary-fixed/75 text-on-primary-fixed font-semibold"
+                                : "text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            {sortMode === opt.id && (
+                              <span className="material-symbols-outlined text-[15px] text-primary">
+                                check
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Grid (Square Cards) vs Table Switcher */}
+              <div className="inline-flex items-center rounded-lg bg-surface-container p-0.5 h-8">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("grid")}
+                  className={`h-7 px-2 rounded-md text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    viewMode === "grid"
+                      ? "bg-surface-container-lowest text-primary shadow-xs"
+                      : "text-on-surface-variant hover:text-on-surface"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]">
+                    grid_view
+                  </span>
+                  <span>การ์ด</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("table")}
+                  className={`h-7 px-2 rounded-md text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    viewMode === "table"
+                      ? "bg-surface-container-lowest text-primary shadow-xs"
+                      : "text-on-surface-variant hover:text-on-surface"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]">
+                    table_rows
+                  </span>
+                  <span>ตารางคลัง</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {showAddCategory && (
