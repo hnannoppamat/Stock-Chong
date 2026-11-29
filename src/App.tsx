@@ -623,6 +623,31 @@ export default function App() {
         }
         break;
       }
+      case "category:rename": {
+        const oldName = typeof p.oldName === "string" ? p.oldName.trim() : "";
+        const newName = typeof p.newName === "string" ? p.newName.trim().slice(0, 80) : "";
+        if (oldName && newName && oldName !== newName) {
+          const curCats = localSnapshotRef.current.categories;
+          const existsNew = curCats.includes(newName);
+          const nextCategories = existsNew
+            ? curCats.filter((c) => c !== oldName)
+            : curCats.includes(oldName)
+              ? curCats.map((c) => (c === oldName ? newName : c))
+              : [...curCats, newName].slice(0, 40);
+          runCloudWrite(updateWorkspaceSettings(uid, { categories: nextCategories }));
+          localSnapshotRef.current.products
+            .filter((prod) => prod.category.trim() === oldName)
+            .forEach((prod) => {
+              runCloudWrite(
+                updateProductDoc(uid, prod.id, {
+                  category: newName,
+                  updatedAtLabel: "เมื่อสักครู่",
+                })
+              );
+            });
+        }
+        break;
+      }
       case "category:delete": {
         const cat = p.categoryName as string | undefined;
         if (cat) {
@@ -899,6 +924,28 @@ export default function App() {
         if (!categoryName) return;
         setCategories((prev) =>
           prev.includes(categoryName) ? prev : [...prev, categoryName]
+        );
+        break;
+      }
+
+      case "category:rename": {
+        const oldName = typeof p.oldName === "string" ? p.oldName.trim() : "";
+        const newName = typeof p.newName === "string" ? p.newName.trim().slice(0, 80) : "";
+        if (!oldName || !newName || oldName === newName) return;
+        setCategories((prev) => {
+          const existsNew = prev.includes(newName);
+          if (existsNew) return prev.filter((c) => c !== oldName);
+          if (prev.includes(oldName)) {
+            return prev.map((c) => (c === oldName ? newName : c));
+          }
+          return [...prev, newName].slice(0, 40);
+        });
+        setProducts((prev) =>
+          prev.map((prod) =>
+            prod.category.trim() === oldName
+              ? { ...prod, category: newName, updatedAt: "เมื่อสักครู่" }
+              : prod
+          )
         );
         break;
       }
@@ -2256,9 +2303,18 @@ export default function App() {
   };
 
   const handleAddProduct = (newProd: Omit<ProductItem, "id" | "updatedAt">) => {
+    const cleanAddedBy = (newProd.addedBy || "").trim().slice(0, 80);
+    if (!cleanAddedBy) {
+      showToast("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนบันทึก", "error");
+      return;
+    }
+    const cleanProd: Omit<ProductItem, "id" | "updatedAt"> = {
+      ...newProd,
+      addedBy: cleanAddedBy,
+    };
     const id = makeId("prod");
     const created: ProductItem = {
-      ...newProd,
+      ...cleanProd,
       id,
       updatedAt: "เมื่อสักครู่",
     };
@@ -2266,14 +2322,22 @@ export default function App() {
     emitLiveAction("product:create", { product: created });
     if (cloudUser) {
       runCloudWrite(
-        createProductDoc(cloudUser.uid, id, newProd),
+        createProductDoc(cloudUser.uid, id, cleanProd),
         "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ"
       );
     }
-    showToast(`เพิ่มสินค้า "${newProd.name}" เข้าคลังแล้ว`, "add_box");
+    showToast(
+      `เพิ่มสินค้า "${cleanProd.name}" เข้าคลังแล้ว (โดย ${cleanAddedBy})`,
+      "add_box"
+    );
   };
 
   const handleReceiveStockBatch = (payload: StockInBatchPayload) => {
+    const cleanRecordedBy = (payload.recordedBy || "").trim().slice(0, 80);
+    if (!cleanRecordedBy) {
+      showToast("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนบันทึก", "error");
+      return;
+    }
     const canRecordCost = role === "owner";
     const validItems = payload.items
       .filter(
@@ -2509,6 +2573,7 @@ export default function App() {
           landedCostThb: avgUnitCost,
           sellPriceThb: nextSellPrice,
           imageUrl: "",
+          addedBy: cleanRecordedBy,
           ...(colorMap.size > 0
             ? { colors: Array.from(colorMap.values()) }
             : {}),
@@ -2597,7 +2662,7 @@ export default function App() {
       ...(canRecordCost && roundedTotalCost > 0
         ? { totalCostThb: roundedTotalCost }
         : {}),
-      recordedBy: deviceName.trim().slice(0, 80) || "อุปกรณ์ร้านค้า",
+      recordedBy: cleanRecordedBy,
       ...(payload.receiptImageUrl
         ? { receiptImageUrl: payload.receiptImageUrl }
         : {}),
@@ -2657,7 +2722,7 @@ export default function App() {
     // Shared notification stays free of purchase cost figures so staff mode never sees cost
     pushNotification(
       "รับสินค้าเข้าสต็อกเรียบร้อย",
-      `บิล ${finalBillNumber} · เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น) เข้าคลังแล้ว`,
+      `บิล ${finalBillNumber} · เพิ่ม ${totalAddedUnits.toLocaleString()} ชิ้น (${groupedBySku.size} รุ่น) โดย ${cleanRecordedBy}`,
       "stock"
     );
 
@@ -2689,16 +2754,141 @@ export default function App() {
   };
 
   const handleAddCategory = (categoryName: string) => {
-    if (categories.includes(categoryName)) return;
-    const nextCategories = [...categories, categoryName];
+    const cleanName = categoryName.trim().slice(0, 80);
+    if (!cleanName || categories.includes(cleanName)) return;
+    const nextCategories = [...categories, cleanName].slice(0, 40);
     setCategories(nextCategories);
-    emitLiveAction("category:add", { categoryName });
+    emitLiveAction("category:add", { categoryName: cleanName });
     if (cloudUser) {
       runCloudWrite(
         updateWorkspaceSettings(cloudUser.uid, { categories: nextCategories })
       );
     }
-    showToast(`เพิ่มหมวดหมู่ "${categoryName}" แล้ว`, "category");
+    showToast(`เพิ่มหมวดหมู่ "${cleanName}" แล้ว`, "category");
+  };
+
+  const handleRenameCategory = (oldName: string, newName: string) => {
+    const cleanOld = oldName.trim();
+    const cleanNew = newName.trim().slice(0, 80);
+    if (!cleanOld || !cleanNew || cleanOld === cleanNew) return;
+
+    const existsNew = categories.includes(cleanNew);
+    const nextCategories = existsNew
+      ? categories.filter((c) => c !== cleanOld)
+      : categories.includes(cleanOld)
+        ? categories.map((c) => (c === cleanOld ? cleanNew : c))
+        : [...categories, cleanNew].slice(0, 40);
+
+    const affected = products.filter((p) => p.category.trim() === cleanOld);
+
+    setCategories(nextCategories);
+    if (affected.length > 0) {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.category.trim() === cleanOld
+            ? { ...p, category: cleanNew, updatedAt: "เมื่อสักครู่" }
+            : p
+        )
+      );
+      setEditingProduct((prev) =>
+        prev && prev.category.trim() === cleanOld
+          ? { ...prev, category: cleanNew, updatedAt: "เมื่อสักครู่" }
+          : prev
+      );
+    }
+
+    emitLiveAction("category:rename", { oldName: cleanOld, newName: cleanNew });
+    if (cloudUser) {
+      runCloudWrite(
+        updateWorkspaceSettings(cloudUser.uid, { categories: nextCategories }),
+        "อัปเดตชื่อหมวดหมู่บนคลาวด์ไม่สำเร็จ"
+      );
+      affected.forEach((prod) => {
+        runCloudWrite(
+          updateProductDoc(cloudUser.uid, prod.id, {
+            category: cleanNew,
+            updatedAtLabel: "เมื่อสักครู่",
+          }),
+          "อัปเดตหมวดหมู่สินค้าบนคลาวด์ไม่สำเร็จ"
+        );
+      });
+    }
+
+    showToast(
+      existsNew
+        ? `รวมหมวด "${cleanOld}" เข้ากับ "${cleanNew}" (${affected.length} รายการ) แล้ว`
+        : `เปลี่ยนชื่อหมวด "${cleanOld}" เป็น "${cleanNew}" แล้ว`,
+      "edit"
+    );
+  };
+
+  const handleMoveProductsCategory = (
+    productIds: string[],
+    targetCategory: string
+  ) => {
+    const cleanTarget = targetCategory.trim().slice(0, 80);
+    if (!cleanTarget || productIds.length === 0) return;
+
+    const idSet = new Set(productIds);
+    const affected = products.filter(
+      (p) => idSet.has(p.id) && p.category.trim() !== cleanTarget
+    );
+
+    if (!categories.includes(cleanTarget)) {
+      const nextCategories = [...categories, cleanTarget].slice(0, 40);
+      setCategories(nextCategories);
+      emitLiveAction("category:add", { categoryName: cleanTarget });
+      if (cloudUser) {
+        runCloudWrite(
+          updateWorkspaceSettings(cloudUser.uid, { categories: nextCategories })
+        );
+      }
+    }
+
+    if (affected.length === 0) {
+      showToast(`สินค้าอยู่ในหมวด "${cleanTarget}" อยู่แล้ว`, "info");
+      return;
+    }
+
+    setProducts((prev) =>
+      prev.map((p) =>
+        idSet.has(p.id)
+          ? { ...p, category: cleanTarget, updatedAt: "เมื่อสักครู่" }
+          : p
+      )
+    );
+    setEditingProduct((prev) =>
+      prev && idSet.has(prev.id)
+        ? { ...prev, category: cleanTarget, updatedAt: "เมื่อสักครู่" }
+        : prev
+    );
+
+    affected.forEach((prod) => {
+      emitLiveAction("product:update", {
+        productId: prod.id,
+        updates: {
+          name: prod.name,
+          category: cleanTarget,
+          updatedAt: "เมื่อสักครู่",
+        },
+      });
+      if (cloudUser) {
+        runCloudWrite(
+          updateProductDoc(cloudUser.uid, prod.id, {
+            category: cleanTarget,
+            updatedAtLabel: "เมื่อสักครู่",
+          }),
+          "ย้ายหมวดหมู่สินค้าบนคลาวด์ไม่สำเร็จ"
+        );
+      }
+    });
+
+    showToast(
+      affected.length === 1
+        ? `ย้าย "${affected[0].name}" ไปหมวด "${cleanTarget}" แล้ว`
+        : `ย้ายสินค้า ${affected.length} รายการ ไปหมวด "${cleanTarget}" แล้ว`,
+      "drive_file_move"
+    );
   };
 
   const recordLowStockAlert = (items: ProductItem[]) => {
@@ -3921,6 +4111,8 @@ export default function App() {
             stockInCount={stockInRecords.length}
             onOpenAddProduct={() => setShowAddProductModal(true)}
             onAddCategory={handleAddCategory}
+            onRenameCategory={handleRenameCategory}
+            onMoveProductsCategory={handleMoveProductsCategory}
             onSelectProduct={(prod) => setEditingProduct(prod)}
             onDeleteProduct={handleDeleteProduct}
             onDeleteCategory={handleDeleteCategory}

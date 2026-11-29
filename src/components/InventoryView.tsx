@@ -5,6 +5,7 @@ import { ResilientImage } from "./ResilientImage";
 
 type StockFilterMode = "all" | "low" | "normal" | "out";
 type SortMode =
+  | "default"
   | "stock_asc"
   | "stock_desc"
   | "name_asc"
@@ -28,6 +29,8 @@ interface InventoryViewProps {
   stockInCount?: number;
   onOpenAddProduct: () => void;
   onAddCategory: (categoryName: string) => void;
+  onRenameCategory: (oldName: string, newName: string) => void;
+  onMoveProductsCategory: (productIds: string[], targetCategory: string) => void;
   onSelectProduct: (product: ProductItem) => void;
   onDeleteProduct: (productId: string) => void;
   onDeleteCategory: (categoryName: string) => void;
@@ -83,6 +86,8 @@ export function InventoryView({
   stockInCount = 0,
   onOpenAddProduct,
   onAddCategory,
+  onRenameCategory,
+  onMoveProductsCategory,
   onSelectProduct,
   onDeleteProduct,
   onDeleteCategory,
@@ -94,11 +99,23 @@ export function InventoryView({
   );
   const [selectedCategory, setSelectedCategory] = useState<string>("ทั้งหมด");
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
-  const [sortMode, setSortMode] = useState<SortMode>("stock_asc");
+  const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [showFilterMenu, setShowFilterMenu] = useState(false);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
   const [syncing, setSyncing] = useState(false);
 
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [renameCategoryDraft, setRenameCategoryDraft] = useState("");
+
+  // Single-product & bulk category move states
+  const [movingProduct, setMovingProduct] = useState<ProductItem | null>(null);
+  const [singleMoveNewCat, setSingleMoveNewCat] = useState("");
+  const [moveMode, setMoveMode] = useState(false);
+  const [selectedMoveIds, setSelectedMoveIds] = useState<string[]>([]);
+  const [bulkTargetCategory, setBulkTargetCategory] = useState<string>("");
+  const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
 
   const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<
     string | null
@@ -106,6 +123,27 @@ export function InventoryView({
   const [confirmDeleteCategory, setConfirmDeleteCategory] = useState<
     string | null
   >(null);
+
+  useEffect(() => {
+    if (!showFilterMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        filterPopoverRef.current &&
+        !filterPopoverRef.current.contains(e.target as Node)
+      ) {
+        setShowFilterMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowFilterMenu(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [showFilterMenu]);
 
   useEffect(() => {
     if (initialStockFilter) {
@@ -172,24 +210,69 @@ export function InventoryView({
     [products]
   );
 
+  const allCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const raw of categories) {
+      const clean = raw.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    for (const p of products) {
+      const clean = p.category.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [categories, products]);
+
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
     products.forEach((p) => {
-      map.set(p.category, (map.get(p.category) ?? 0) + 1);
+      const key = p.category.trim();
+      map.set(key, (map.get(key) ?? 0) + 1);
     });
     return map;
   }, [products]);
+
+  // Scope products strictly to the selected category first so every count & view shows ONLY that category
+  const categoryScopedProducts = useMemo(() => {
+    if (selectedCategory === "ทั้งหมด") return products;
+    const target = selectedCategory.trim();
+    return products.filter((p) => p.category.trim() === target);
+  }, [products, selectedCategory]);
+
+  const scopedLowCount = useMemo(
+    () => categoryScopedProducts.filter((p) => p.stock < p.lowThreshold).length,
+    [categoryScopedProducts]
+  );
+  const scopedNormalCount = useMemo(
+    () => categoryScopedProducts.filter((p) => p.stock >= p.lowThreshold).length,
+    [categoryScopedProducts]
+  );
+  const scopedOutCount = useMemo(
+    () => categoryScopedProducts.filter((p) => p.stock <= 0).length,
+    [categoryScopedProducts]
+  );
+
+  const activeFilterCount =
+    (stockFilter !== "all" ? 1 : 0) + (sortMode !== "default" ? 1 : 0);
 
   const filteredProducts = useMemo(() => {
     const trimmed = searchQuery.trim().toLowerCase();
     const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
     const normalizedQuery = normalizeSkuText(trimmed);
 
-    const list = products.filter((p) => {
+    const list = categoryScopedProducts.filter((p) => {
       const nameLower = p.name.toLowerCase();
       const skuLower = p.sku.toLowerCase();
       const normalizedSku = normalizeSkuText(p.sku);
       const categoryLower = p.category.toLowerCase();
+      const addedByLower = (p.addedBy || "").toLowerCase();
       const colorNamesLower = (p.colors ?? []).map((c) => c.name.toLowerCase());
 
       const matchesSearch =
@@ -203,6 +286,7 @@ export function InventoryView({
             (normalizedToken.length > 0 &&
               normalizedSku.includes(normalizedToken)) ||
             categoryLower.includes(token) ||
+            addedByLower.includes(token) ||
             colorNamesLower.some((c) => c.includes(token))
           );
         });
@@ -216,11 +300,10 @@ export function InventoryView({
               ? p.stock <= 0
               : p.stock >= p.lowThreshold;
 
-      const matchesCategory =
-        selectedCategory === "ทั้งหมด" || p.category === selectedCategory;
-
-      return matchesSearch && matchesStock && matchesCategory;
+      return matchesSearch && matchesStock;
     });
+
+    if (sortMode === "default") return list;
 
     return [...list].sort((a, b) => {
       switch (sortMode) {
@@ -238,7 +321,7 @@ export function InventoryView({
           return 0;
       }
     });
-  }, [products, searchQuery, stockFilter, selectedCategory, sortMode]);
+  }, [categoryScopedProducts, searchQuery, stockFilter, sortMode]);
 
   const handleSyncClick = () => {
     setSyncing(true);
@@ -261,6 +344,54 @@ export function InventoryView({
     onAddCategory(clean);
     setNewCategoryName("");
     setShowAddCategory(false);
+  };
+
+  const handleRenameCategorySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCategory) return;
+    const cleanNew = renameCategoryDraft.trim();
+    if (!cleanNew || cleanNew === editingCategory) {
+      setEditingCategory(null);
+      setRenameCategoryDraft("");
+      return;
+    }
+    if (selectedCategory === editingCategory) {
+      setSelectedCategory(cleanNew);
+    }
+    onRenameCategory(editingCategory, cleanNew);
+    setEditingCategory(null);
+    setRenameCategoryDraft("");
+  };
+
+  const toggleSelectMoveId = (productId: string) => {
+    setSelectedMoveIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [...prev, productId]
+    );
+  };
+
+  const handleBulkMoveSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedMoveIds.length === 0) return;
+    const target =
+      bulkTargetCategory === "__new__"
+        ? bulkNewCategoryName.trim()
+        : bulkTargetCategory.trim();
+    if (!target) return;
+    onMoveProductsCategory(selectedMoveIds, target);
+    setSelectedMoveIds([]);
+    setBulkNewCategoryName("");
+    setMoveMode(false);
+  };
+
+  const handleSingleMoveTo = (targetCat: string) => {
+    if (!movingProduct) return;
+    const clean = targetCat.trim();
+    if (!clean) return;
+    onMoveProductsCategory([movingProduct.id], clean);
+    setMovingProduct(null);
+    setSingleMoveNewCat("");
   };
 
   return (
@@ -429,7 +560,6 @@ export function InventoryView({
           type="button"
           onClick={() => {
             setStockFilter((prev) => (prev === "low" ? "all" : "low"));
-            setSelectedCategory("ทั้งหมด");
           }}
           className={`text-left rounded-xl p-3.5 border transition-colors cursor-pointer ${
             stockFilter === "low"
@@ -552,26 +682,144 @@ export function InventoryView({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {/* Sort Select */}
-            <select
-              aria-label="เรียงลำดับสินค้า"
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className="h-11 px-3 rounded-xl bg-surface-container-low border border-outline-variant/40 text-[12px] font-semibold text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-            >
-              <option value="stock_asc">เรียง: สต็อกน้อย → มาก</option>
-              <option value="stock_desc">เรียง: สต็อกมาก → น้อย</option>
-              <option value="name_asc">เรียง: ชื่อสินค้า ก–ฮ</option>
-              <option value="price_asc">เรียง: ราคาขายต่ำ → สูง</option>
-              <option value="price_desc">เรียง: ราคาขายสูง → ต่ำ</option>
-            </select>
+            {/* Compact On-Demand Filter & Sort Popover (Understated, Click When Needed) */}
+            <div className="relative" ref={filterPopoverRef}>
+              <button
+                type="button"
+                aria-expanded={showFilterMenu}
+                aria-label="เปิดเมนูตัวกรองและการจัดเรียง"
+                onClick={() => setShowFilterMenu((prev) => !prev)}
+                className={`h-9 px-2.5 rounded-lg border text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  activeFilterCount > 0 || showFilterMenu
+                    ? "bg-primary-fixed/65 border-primary/45 text-on-primary-fixed"
+                    : "bg-surface-container-low border-outline-variant/45 text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  tune
+                </span>
+                <span>ตัวกรอง</span>
+                {activeFilterCount > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
 
-            {/* Grid vs Table Switcher */}
-            <div className="inline-flex items-center rounded-xl bg-surface-container p-1 h-11">
+              {showFilterMenu && (
+                <div className="absolute right-0 top-11 w-68 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-surface-container">
+                    <span className="text-[12px] font-bold text-on-surface flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-primary">
+                        filter_list
+                      </span>
+                      <span>ตัวกรองและการจัดเรียง</span>
+                    </span>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStockFilter("all");
+                          setSortMode("default");
+                        }}
+                        className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        ล้างค่า
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Stock Status Filter */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11px] font-semibold text-on-surface-variant">
+                      สถานะสต็อก
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          {
+                            id: "all",
+                            label: `ทั้งหมด (${categoryScopedProducts.length})`,
+                          },
+                          {
+                            id: "low",
+                            label: `ต้องสั่งเติม (${scopedLowCount})`,
+                          },
+                          {
+                            id: "normal",
+                            label: `สต็อกปกติ (${scopedNormalCount})`,
+                          },
+                          {
+                            id: "out",
+                            label: `หมดสต็อก (${scopedOutCount})`,
+                          },
+                        ] as { id: StockFilterMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setStockFilter(opt.id)}
+                          className={`h-8 px-2 rounded-lg text-[11px] font-medium text-left truncate transition-colors cursor-pointer tabular-nums ${
+                            stockFilter === opt.id
+                              ? "bg-primary text-on-primary font-semibold"
+                              : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Optional Sort Order */}
+                  <div className="flex flex-col gap-1.5 pt-1 border-t border-surface-container">
+                    <span className="text-[11px] font-semibold text-on-surface-variant">
+                      จัดเรียงรายการ
+                    </span>
+                    <div className="flex flex-col gap-1">
+                      {(
+                        [
+                          { id: "default", label: "ค่าเริ่มต้น (ไม่จัดเรียง)" },
+                          { id: "stock_asc", label: "สต็อกน้อย → มาก" },
+                          { id: "stock_desc", label: "สต็อกมาก → น้อย" },
+                          { id: "name_asc", label: "ชื่อสินค้า ก–ฮ" },
+                          { id: "price_asc", label: "ราคาขายต่ำ → สูง" },
+                          { id: "price_desc", label: "ราคาขายสูง → ต่ำ" },
+                        ] as { id: SortMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setSortMode(opt.id);
+                            setShowFilterMenu(false);
+                          }}
+                          className={`h-8 px-2.5 rounded-lg text-[11.5px] text-left flex items-center justify-between transition-colors cursor-pointer ${
+                            sortMode === opt.id
+                              ? "bg-primary-fixed/75 text-on-primary-fixed font-semibold"
+                              : "text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {sortMode === opt.id && (
+                            <span className="material-symbols-outlined text-[15px] text-primary">
+                              check
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Grid (Square Cards) vs Table Switcher */}
+            <div className="inline-flex items-center rounded-lg bg-surface-container p-0.5 h-9">
               <button
                 type="button"
                 onClick={() => setViewMode("grid")}
-                className={`h-9 px-3 rounded-lg text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`h-8 px-2.5 rounded-md text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   viewMode === "grid"
                     ? "bg-surface-container-lowest text-primary shadow-xs"
                     : "text-on-surface-variant hover:text-on-surface"
@@ -585,7 +833,7 @@ export function InventoryView({
               <button
                 type="button"
                 onClick={() => setViewMode("table")}
-                className={`h-9 px-3 rounded-lg text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`h-8 px-2.5 rounded-md text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   viewMode === "table"
                     ? "bg-surface-container-lowest text-primary shadow-xs"
                     : "text-on-surface-variant hover:text-on-surface"
@@ -600,144 +848,81 @@ export function InventoryView({
           </div>
         </div>
 
-        {/* Stock Status Filter Buttons */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-          <button
-            type="button"
-            onClick={() => setStockFilter("all")}
-            className={`shrink-0 h-9 px-3.5 rounded-lg text-[12px] font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer tabular-nums ${
-              stockFilter === "all"
-                ? "bg-primary text-on-primary shadow-xs"
-                : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            <span>ทั้งหมด ({products.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStockFilter("low")}
-            className={`shrink-0 h-9 px-3.5 rounded-lg text-[12px] font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer tabular-nums ${
-              stockFilter === "low"
-                ? "bg-primary text-on-primary shadow-sm ring-2 ring-secondary-container"
-                : lowStockItems.length > 0
-                  ? "bg-secondary-container text-on-secondary-container border border-secondary/45 hover:bg-secondary hover:text-on-secondary"
-                  : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[16px]">
-              notification_important
-            </span>
-            <span>สินค้าที่ต้องสั่งเติม ({lowStockItems.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStockFilter("normal")}
-            className={`shrink-0 h-9 px-3.5 rounded-lg text-[12px] font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer tabular-nums ${
-              stockFilter === "normal"
-                ? "bg-primary text-on-primary shadow-xs"
-                : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            <span>สต็อกปกติ ({normalStockItems.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStockFilter("out")}
-            className={`shrink-0 h-9 px-3.5 rounded-lg text-[12px] font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer tabular-nums ${
-              stockFilter === "out"
-                ? "bg-error text-on-error shadow-xs"
-                : outOfStockItems.length > 0
-                  ? "bg-error-container/50 text-error hover:bg-error-container"
-                  : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            <span>หมดสต็อก ({outOfStockItems.length})</span>
-          </button>
-        </div>
-
-        {/* Category Filter Strip + Owner Inline Category Management */}
+        {/* Category Filter Strip + Inline Add / Edit / Move Category Controls */}
         <div className="flex flex-col gap-2 pt-2 border-t border-surface-container">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            <span className="text-[11px] font-medium text-on-surface-variant shrink-0 mr-1">
-              หมวดหมู่กระเป๋า:
-            </span>
-            {["ทั้งหมด", ...categories].map((cat) => {
-              const active = selectedCategory === cat;
-              const count =
-                cat === "ทั้งหมด"
-                  ? products.length
-                  : (categoryCounts.get(cat) ?? 0);
-              const canDeleteCat =
-                role === "owner" && cat !== "ทั้งหมด" && categories.length > 1;
-              return (
-                <div
-                  key={cat}
-                  className={`shrink-0 inline-flex items-center rounded-lg transition-all ${
-                    active
-                      ? "bg-primary text-on-primary shadow-xs"
-                      : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`py-1.5 text-[11px] font-medium whitespace-nowrap cursor-pointer tabular-nums ${
-                      canDeleteCat ? "pl-2.5 pr-1" : "px-2.5"
-                    }`}
-                  >
-                    {cat} ({count})
-                  </button>
-                  {canDeleteCat && (
-                    <button
-                      type="button"
-                      aria-label={`ลบหมวดหมู่ ${cat}`}
-                      title={`ลบหมวดหมู่ ${cat}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeleteCategory(cat);
-                      }}
-                      className={`mr-1 w-4 h-4 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                        active
-                          ? "hover:bg-white/25 text-on-primary"
-                          : "hover:bg-error-container hover:text-error text-on-surface-variant"
-                      }`}
-                    >
-                      <span className="material-symbols-outlined text-[12px]">
-                        close
-                      </span>
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            {role === "owner" && (
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[12px] font-semibold text-on-surface-variant">
+                หมวดหมู่กระเป๋า:
+              </span>
               <button
                 type="button"
-                onClick={() => setShowAddCategory((prev) => !prev)}
-                className="shrink-0 h-7 px-2.5 rounded-lg border border-dashed border-primary/50 text-primary hover:bg-primary-fixed/40 text-[11px] font-semibold flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setShowAddCategory((prev) => !prev);
+                  setEditingCategory(null);
+                }}
+                className="h-7 px-2.5 rounded-lg border border-dashed border-primary/55 bg-primary-fixed/25 text-primary hover:bg-primary-fixed/55 text-[11px] font-semibold inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <span className="material-symbols-outlined text-[14px]">
-                  add
+                  {showAddCategory ? "close" : "add"}
                 </span>
                 <span>เพิ่มหมวดหมู่</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoveMode((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      const defaultCat =
+                        allCategories.find((c) => c !== selectedCategory) ||
+                        allCategories[0] ||
+                        "";
+                      setBulkTargetCategory(defaultCat);
+                      setBulkNewCategoryName("");
+                    } else {
+                      setSelectedMoveIds([]);
+                    }
+                    return next;
+                  });
+                }}
+                className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                  moveMode
+                    ? "bg-primary text-on-primary border-primary shadow-xs"
+                    : "bg-surface-container-low border-outline-variant/50 text-on-surface-variant hover:text-primary hover:border-primary/45 hover:bg-primary-fixed/25"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[14px]">
+                  {moveMode ? "close" : "drive_file_move"}
+                </span>
+                <span>{moveMode ? "ปิดโหมดย้ายหมวด" : "ย้ายหมวดสินค้า"}</span>
+              </button>
+            </div>
+
+            {selectedCategory !== "ทั้งหมด" && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategory("ทั้งหมด")}
+                className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+              >
+                แสดงทุกหมวด ({products.length})
               </button>
             )}
           </div>
 
-          {role === "owner" && showAddCategory && (
+          {showAddCategory && (
             <form
               onSubmit={handleAddCategorySubmit}
               className="flex items-center gap-2 flex-wrap bg-surface-container-low rounded-lg p-2"
             >
               <input
                 type="text"
+                maxLength={80}
                 value={newCategoryName}
                 onChange={(e) => setNewCategoryName(e.target.value)}
                 placeholder="ชื่อหมวดหมู่กระเป๋าใหม่ เช่น กระเป๋าคาดเอว..."
+                autoFocus
                 className="flex-1 min-w-[200px] h-8 px-2.5 rounded-md bg-surface-container-lowest border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
               />
               <button
@@ -759,6 +944,145 @@ export function InventoryView({
               </button>
             </form>
           )}
+
+          {editingCategory && (
+            <form
+              onSubmit={handleRenameCategorySubmit}
+              className="flex flex-col sm:flex-row sm:items-center gap-2 bg-primary-fixed/25 border border-primary/35 rounded-lg p-2.5"
+            >
+              <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-on-surface shrink-0">
+                <span className="material-symbols-outlined text-[15px] text-primary">
+                  edit
+                </span>
+                <span>
+                  แก้ไขชื่อหมวด "{editingCategory}" (
+                  {categoryCounts.get(editingCategory) ?? 0} รายการ):
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-1 min-w-0 flex-wrap">
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={renameCategoryDraft}
+                  onChange={(e) => setRenameCategoryDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setEditingCategory(null);
+                      setRenameCategoryDraft("");
+                    }
+                  }}
+                  placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
+                  autoFocus
+                  className="flex-1 min-w-[160px] h-8 px-2.5 rounded-md bg-surface-container-lowest border border-primary/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    !renameCategoryDraft.trim() ||
+                    renameCategoryDraft.trim() === editingCategory
+                  }
+                  className="h-8 px-3 rounded-md bg-primary text-on-primary text-[11px] font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  บันทึกชื่อใหม่
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCategory(null);
+                    setRenameCategoryDraft("");
+                  }}
+                  className="h-8 px-2.5 rounded-md bg-surface-container-lowest border border-outline-variant/40 text-on-surface-variant text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                >
+                  ยกเลิก
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {["ทั้งหมด", ...allCategories].map((cat) => {
+              const active = selectedCategory === cat;
+              const isEditingThis = editingCategory === cat;
+              const count =
+                cat === "ทั้งหมด"
+                  ? products.length
+                  : (categoryCounts.get(cat) ?? 0);
+              const canRenameCat = cat !== "ทั้งหมด";
+              const canDeleteCat =
+                role === "owner" &&
+                cat !== "ทั้งหมด" &&
+                categories.includes(cat) &&
+                categories.length > 1;
+              return (
+                <div
+                  key={cat}
+                  className={`inline-flex items-center rounded-lg transition-all ${
+                    isEditingThis
+                      ? "bg-primary-fixed text-on-primary-fixed ring-2 ring-primary/50"
+                      : active
+                        ? "bg-primary text-on-primary shadow-xs"
+                        : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`py-1.5 text-[11.5px] font-medium whitespace-nowrap cursor-pointer tabular-nums ${
+                      canRenameCat ? "pl-2.5 pr-1" : "px-2.5"
+                    }`}
+                  >
+                    {cat} ({count})
+                  </button>
+                  {canRenameCat && (
+                    <button
+                      type="button"
+                      aria-label={`แก้ไขชื่อหมวดหมู่ ${cat}`}
+                      title={`แก้ไขชื่อหมวดหมู่ "${cat}"`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowAddCategory(false);
+                        setConfirmDeleteCategory(null);
+                        setEditingCategory(cat);
+                        setRenameCategoryDraft(cat);
+                      }}
+                      className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                        canDeleteCat ? "mr-0.5" : "mr-1"
+                      } ${
+                        active && !isEditingThis
+                          ? "hover:bg-white/25 text-on-primary/90 hover:text-on-primary"
+                          : "hover:bg-primary/15 text-on-surface-variant hover:text-primary"
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[12px]">
+                        edit
+                      </span>
+                    </button>
+                  )}
+                  {canDeleteCat && (
+                    <button
+                      type="button"
+                      aria-label={`ลบหมวดหมู่ ${cat}`}
+                      title={`ลบหมวดหมู่ "${cat}"`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingCategory(null);
+                        setConfirmDeleteCategory(cat);
+                      }}
+                      className={`mr-1 w-4 h-4 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                        active && !isEditingThis
+                          ? "hover:bg-white/25 text-on-primary"
+                          : "hover:bg-error-container hover:text-error text-on-surface-variant"
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[12px]">
+                        close
+                      </span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
           {role === "owner" && confirmDeleteCategory && (
             <div className="rounded-lg bg-error-container/40 border border-error/30 px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-[12px]">
@@ -793,6 +1117,89 @@ export function InventoryView({
                 </button>
               </div>
             </div>
+          )}
+
+          {/* Bulk Move Category Action Bar */}
+          {moveMode && (
+            <form
+              onSubmit={handleBulkMoveSubmit}
+              className="rounded-xl bg-primary-fixed/35 border border-primary/40 p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5"
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1 text-[12px] font-bold text-primary">
+                  <span className="material-symbols-outlined text-[16px]">
+                    drive_file_move
+                  </span>
+                  <span>เลือกสินค้าที่ต้องการย้ายหมวด</span>
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-primary text-on-primary text-[11px] font-bold tabular-nums">
+                  เลือกแล้ว {selectedMoveIds.length} รายการ
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const visibleIds = filteredProducts.map((p) => p.id);
+                    const allSelected =
+                      visibleIds.length > 0 &&
+                      visibleIds.every((id) => selectedMoveIds.includes(id));
+                    if (allSelected) {
+                      setSelectedMoveIds([]);
+                    } else {
+                      setSelectedMoveIds(visibleIds);
+                    }
+                  }}
+                  className="h-7 px-2 rounded-md bg-surface-container-lowest border border-outline-variant/50 text-[11px] font-semibold text-on-surface hover:border-primary/50 cursor-pointer"
+                >
+                  {filteredProducts.length > 0 &&
+                  filteredProducts.every((p) => selectedMoveIds.includes(p.id))
+                    ? "ยกเลิกเลือกทั้งหมด"
+                    : `เลือกทั้งหมดในหน้านี้ (${filteredProducts.length})`}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  aria-label="เลือกหมวดหมู่ปลายทาง"
+                  value={bulkTargetCategory}
+                  onChange={(e) => setBulkTargetCategory(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/55 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                >
+                  {allCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      ย้ายไป: {cat}
+                    </option>
+                  ))}
+                  <option value="__new__">+ สร้างหมวดหมู่ใหม่...</option>
+                </select>
+
+                {bulkTargetCategory === "__new__" && (
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={bulkNewCategoryName}
+                    onChange={(e) => setBulkNewCategoryName(e.target.value)}
+                    placeholder="ชื่อหมวดใหม่..."
+                    className="h-8 w-40 px-2.5 rounded-lg bg-surface-container-lowest border border-primary/55 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                )}
+
+                <button
+                  type="submit"
+                  disabled={
+                    selectedMoveIds.length === 0 ||
+                    (bulkTargetCategory === "__new__"
+                      ? !bulkNewCategoryName.trim()
+                      : !bulkTargetCategory.trim())
+                  }
+                  className="h-8 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                >
+                  <span className="material-symbols-outlined text-[15px]">
+                    check
+                  </span>
+                  <span>ยืนยันย้าย ({selectedMoveIds.length})</span>
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </div>
@@ -837,21 +1244,26 @@ export function InventoryView({
       {/* Results Count Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[12px] text-on-surface-variant tabular-nums">
         <div className="flex items-center gap-2 flex-wrap">
-          <span>
-            แสดง {filteredProducts.length} จาก {products.length} รายการ
-            {selectedCategory !== "ทั้งหมด"
-              ? ` · หมวด: ${selectedCategory}`
-              : ""}
-            {searchQuery.trim() ? ` · ค้นหา: "${searchQuery.trim()}"` : ""}
-          </span>
+          {selectedCategory !== "ทั้งหมด" ? (
+            <span className="font-semibold text-on-surface">
+              หมวด {selectedCategory} ({filteredProducts.length} รายการ)
+            </span>
+          ) : (
+            <span>
+              แสดง {filteredProducts.length} จาก {products.length} รายการ
+            </span>
+          )}
           {searchQuery.trim() && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-            >
-              ล้างคำค้นหา
-            </button>
+            <>
+              <span>· ค้นหา: "{searchQuery.trim()}"</span>
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+              >
+                ล้างคำค้นหา
+              </button>
+            </>
           )}
         </div>
         <span>
@@ -924,18 +1336,39 @@ export function InventoryView({
                   const isConfirmingDel =
                     confirmDeleteProductId === product.id;
 
+                  const isSelectedMove = selectedMoveIds.includes(product.id);
+
                   return (
                     <tr
                       key={product.id}
-                      onClick={() => onSelectProduct(product)}
+                      onClick={() =>
+                        moveMode
+                          ? toggleSelectMoveId(product.id)
+                          : onSelectProduct(product)
+                      }
                       className={`transition-colors cursor-pointer ${
-                        isLow
-                          ? "bg-tertiary-fixed/25 hover:bg-tertiary-fixed/45"
-                          : "hover:bg-surface-container-low/60"
+                        moveMode && isSelectedMove
+                          ? "bg-primary-fixed/45"
+                          : isLow
+                            ? "bg-tertiary-fixed/25 hover:bg-tertiary-fixed/45"
+                            : "hover:bg-surface-container-low/60"
                       }`}
                     >
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-2.5 min-w-0">
+                          {moveMode && (
+                            <span
+                              className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                                isSelectedMove
+                                  ? "bg-primary border-primary text-on-primary"
+                                  : "bg-surface-container-lowest border-outline-variant text-transparent"
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                check
+                              </span>
+                            </span>
+                          )}
                           <ResilientImage
                             src={product.imageUrl}
                             alt={product.name}
@@ -950,12 +1383,37 @@ export function InventoryView({
                               {product.colors && product.colors.length > 0
                                 ? ` · ${product.colors.length} สี`
                                 : ""}
+                              {product.addedBy ? ` · เพิ่มโดย ${product.addedBy}` : ""}
                             </p>
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-[12px] text-on-surface-variant whitespace-nowrap">
-                        {product.category}
+                      <td
+                        className="py-2.5 px-3 text-[12px] text-on-surface-variant whitespace-nowrap"
+                        onClick={(e) => {
+                          if (!moveMode) e.stopPropagation();
+                        }}
+                      >
+                        <button
+                          type="button"
+                          title={`ย้ายหมวดหมู่ของ ${product.name}`}
+                          onClick={() => {
+                            if (moveMode) {
+                              toggleSelectMoveId(product.id);
+                            } else {
+                              setMovingProduct(product);
+                              setSingleMoveNewCat("");
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-container-low hover:bg-primary-fixed/55 border border-outline-variant/40 text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
+                        >
+                          <span className="truncate max-w-[130px]">
+                            {product.category}
+                          </span>
+                          <span className="material-symbols-outlined text-[14px] text-primary shrink-0">
+                            drive_file_move
+                          </span>
+                        </button>
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                         <span
@@ -1056,199 +1514,238 @@ export function InventoryView({
           </div>
         </div>
       ) : (
-        /* Product Cards Grid View */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full">
+        /* Square Product Tile Cards Grid View */
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 w-full">
           {filteredProducts.map((product) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
             const shortfall = Math.max(0, product.lowThreshold - product.stock);
-            const stockPct =
-              product.lowThreshold > 0
-                ? Math.min(
-                    100,
-                    Math.round((product.stock / product.lowThreshold) * 100)
-                  )
-                : 100;
+            const isConfirmingDel = confirmDeleteProductId === product.id;
+
+            const isSelectedMove = selectedMoveIds.includes(product.id);
 
             return (
               <article
                 key={product.id}
-                onClick={() => onSelectProduct(product)}
-                className={`bg-surface-container-lowest rounded-xl overflow-hidden flex flex-col transition-all cursor-pointer ${
-                  isLow
-                    ? "border-2 border-primary/70 shadow-sm hover:shadow-md"
-                    : "border border-outline-variant/40 hover:shadow-sm"
+                onClick={() =>
+                  moveMode
+                    ? toggleSelectMoveId(product.id)
+                    : onSelectProduct(product)
+                }
+                className={`bg-surface-container-lowest rounded-xl overflow-hidden flex flex-col transition-all cursor-pointer group ${
+                  moveMode && isSelectedMove
+                    ? "border-2 border-primary ring-2 ring-primary/25 shadow-sm"
+                    : isOut
+                      ? "border-2 border-error/70 shadow-sm hover:shadow-md"
+                      : isLow
+                        ? "border-2 border-primary/65 shadow-sm hover:shadow-md"
+                        : "border border-outline-variant/40 hover:border-primary/40 hover:shadow-sm"
                 }`}
               >
-                {/* Prominent Reorder Banner for Items Below lowThreshold */}
-                {isLow && (
-                  <div className="px-4 py-2 bg-tertiary-fixed/90 border-b border-secondary/30 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`material-symbols-outlined text-[16px] shrink-0 ${
-                          isOut ? "text-error" : "text-primary"
-                        }`}
-                      >
-                        {isOut ? "error" : "notification_important"}
+                {/* Square Image Box */}
+                <div className="relative aspect-square w-full bg-surface-container overflow-hidden">
+                  <ResilientImage
+                    src={product.imageUrl}
+                    alt={product.name}
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                  />
+
+                  {/* Top-Left Stock Status Badge or Bulk Move Checkbox */}
+                  {moveMode ? (
+                    <span
+                      className={`absolute top-2 left-2 w-6 h-6 rounded-lg border-2 flex items-center justify-center shadow-xs transition-colors ${
+                        isSelectedMove
+                          ? "bg-primary border-primary text-on-primary"
+                          : "bg-surface-container-lowest/90 border-outline-variant text-transparent"
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[15px]">
+                        check
                       </span>
-                      <span
-                        className={`text-[12px] font-bold truncate ${
-                          isOut ? "text-error" : "text-on-tertiary-fixed"
-                        }`}
-                      >
-                        {isOut
-                          ? "หมดสต็อก — ต้องสั่งเติมด่วน"
-                          : "สินค้าที่ต้องสั่งเติม (ต่ำกว่าเกณฑ์)"}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-bold text-primary tabular-nums whitespace-nowrap shrink-0">
-                      ขาดอีก +{shortfall} ชิ้น
                     </span>
-                  </div>
-                )}
+                  ) : (
+                    <span
+                      className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs backdrop-blur-md tabular-nums ${
+                        isOut
+                          ? "bg-error text-on-error"
+                          : isLow
+                            ? "bg-primary text-on-primary"
+                            : "bg-surface-container-lowest/90 text-on-surface border border-outline-variant/40"
+                      }`}
+                    >
+                      {isOut
+                        ? "หมดสต็อก"
+                        : isLow
+                          ? `เหลือ ${product.stock} (ขาด +${shortfall})`
+                          : `คงเหลือ ${product.stock}`}
+                    </span>
+                  )}
 
-                <div className="p-4 flex flex-col gap-3 flex-1">
-                  <div className="flex items-start gap-3">
-                    <ResilientImage
-                      src={product.imageUrl}
-                      alt={product.name}
-                      className="w-16 h-16 rounded-lg object-cover bg-surface-container shrink-0"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <h3 className="text-[15px] font-semibold text-on-surface line-clamp-2">
-                        {renderHighlightedText(product.name, searchQuery)}
-                      </h3>
+                  {/* Top-Right Owner Delete Icon */}
+                  {role === "owner" && !moveMode && (
+                    <button
+                      type="button"
+                      aria-label={`ลบสินค้า ${product.name}`}
+                      title="ลบสินค้านี้"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteProductId(
+                          isConfirmingDel ? null : product.id
+                        );
+                      }}
+                      className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-surface-container-lowest/85 hover:bg-error text-on-surface-variant hover:text-on-error backdrop-blur-md flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">
+                        delete
+                      </span>
+                    </button>
+                  )}
 
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-on-surface-variant tabular-nums">
-                        <span>
-                          {renderHighlightedText(product.sku, searchQuery)}
+                  {/* Bottom-Left Category Tag (only when viewing all categories) */}
+                  {selectedCategory === "ทั้งหมด" && (
+                    <span className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate px-2 py-0.5 rounded-md bg-black/55 text-white text-[10px] font-medium backdrop-blur-xs">
+                      {product.category}
+                    </span>
+                  )}
+                </div>
+
+                {/* Compact Info & Actions */}
+                <div className="p-2.5 flex flex-col gap-1.5 flex-1">
+                  <div className="min-w-0">
+                    <h3 className="text-[13px] font-semibold text-on-surface line-clamp-1 leading-snug">
+                      {renderHighlightedText(product.name, searchQuery)}
+                    </h3>
+                    <p className="text-[10.5px] text-on-surface-variant tabular-nums truncate mt-0.5">
+                      {renderHighlightedText(product.sku, searchQuery)} · ขั้นต่ำ{" "}
+                      {product.lowThreshold}
+                    </p>
+                    {product.addedBy && (
+                      <p className="text-[10px] text-on-surface-variant/85 truncate mt-0.5 flex items-center gap-0.5">
+                        <span className="material-symbols-outlined text-[12px] text-primary shrink-0">
+                          person
                         </span>
-                        <span>·</span>
-                        <span>{product.category}</span>
-                        <span>·</span>
-                        <span
-                          className={`text-[12px] font-bold ${
-                            isOut
-                              ? "text-error"
-                              : isLow
-                                ? "text-primary"
-                                : "text-secondary"
-                          }`}
-                        >
-                          คงเหลือ {product.stock} ชิ้น
+                        <span className="truncate">
+                          เพิ่มโดย: {renderHighlightedText(product.addedBy, searchQuery)}
                         </span>
-                        <span>·</span>
-                        <span>ขั้นต่ำ {product.lowThreshold}</span>
-                      </div>
-
-                      {isLow && (
-                        <div className="w-full h-1.5 rounded-full bg-surface-container mt-2 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              isOut ? "bg-error" : "bg-primary"
-                            }`}
-                            style={{
-                              width: `${isOut ? 4 : Math.max(8, stockPct)}%`,
-                            }}
-                          />
-                        </div>
-                      )}
-
-                      {product.colors && product.colors.length > 0 && (
-                        <div className="flex items-center gap-2 flex-wrap mt-2 text-[11px] text-on-surface-variant">
-                          {product.colors.map((color) => {
-                            const colorOut =
-                              typeof color.stock === "number" &&
-                              color.stock <= 0;
-                            return (
-                              <span
-                                key={color.name}
-                                className={`inline-flex items-center gap-1 tabular-nums ${
-                                  colorOut ? "text-error line-through" : ""
-                                }`}
-                              >
-                                {color.imageUrl ? (
-                                  <img
-                                    src={color.imageUrl}
-                                    alt={color.name}
-                                    className="w-3.5 h-3.5 rounded-full object-cover border border-black/10 shrink-0"
-                                  />
-                                ) : (
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
-                                    style={{ backgroundColor: color.hex }}
-                                  />
-                                )}
-                                <span>
-                                  {color.name}
-                                  {typeof color.stock === "number"
-                                    ? ` (${color.stock})`
-                                    : ""}
-                                </span>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="bg-surface-container-low rounded-lg p-2.5 flex items-center justify-between gap-3">
-                    {role === "owner" ? (
-                      <div className="min-w-0">
-                        <p className="text-[11px] text-on-surface-variant">
-                          ต้นทุนต่อชิ้น
-                        </p>
-                        <p className="text-[13px] text-on-surface font-semibold tabular-nums">
-                          ฿{product.landedCostThb.toFixed(2)}/ชิ้น
-                          {product.cnyUnitPrice !== undefined && (
-                            <span className="font-normal text-on-surface-variant ml-1">
-                              (¥{product.cnyUnitPrice} + ค่าส่ง ฿
-                              {product.freightPerUnitThb ?? 0})
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="min-w-0">
-                        <p className="text-[11px] text-on-surface-variant">
-                          อัปเดตล่าสุด
-                        </p>
-                        <p className="text-[13px] text-on-surface font-medium truncate">
-                          {product.updatedAt}
-                        </p>
-                      </div>
+                      </p>
                     )}
-                    <div className="text-right shrink-0">
-                      <p className="text-[11px] text-on-surface-variant">
-                        ราคาขาย
-                      </p>
-                      <p className="text-[16px] font-semibold text-primary tabular-nums">
-                        ฿{product.sellPriceThb.toLocaleString()}
-                      </p>
-                    </div>
+                    {!moveMode && (
+                      <button
+                        type="button"
+                        title={`ย้ายหมวดหมู่ของ ${product.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMovingProduct(product);
+                          setSingleMoveNewCat("");
+                        }}
+                        className="mt-1 inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-surface-container-low hover:bg-primary-fixed/55 border border-outline-variant/40 text-[10px] font-medium text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[12px] text-primary shrink-0">
+                          drive_file_move
+                        </span>
+                        <span className="truncate">{product.category}</span>
+                        <span className="text-primary font-semibold shrink-0">
+                          · ย้ายหมวด
+                        </span>
+                      </button>
+                    )}
                   </div>
 
-                  {/* Quick Shortcut Buttons: Adjust Stock / Create Order / Owner Delete */}
-                  <div className="flex flex-col gap-2 pt-1 border-t border-surface-container">
-                    <div className="flex items-center gap-2">
+                  {/* Compact Color Swatches */}
+                  {product.colors && product.colors.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-on-surface-variant">
+                      {product.colors.slice(0, 4).map((color) => {
+                        const colorOut =
+                          typeof color.stock === "number" && color.stock <= 0;
+                        return (
+                          <span
+                            key={color.name}
+                            className={`inline-flex items-center gap-0.5 tabular-nums ${
+                              colorOut ? "text-error line-through" : ""
+                            }`}
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                              style={{ backgroundColor: color.hex }}
+                            />
+                            <span className="truncate max-w-[54px]">
+                              {color.name}
+                              {typeof color.stock === "number"
+                                ? `(${color.stock})`
+                                : ""}
+                            </span>
+                          </span>
+                        );
+                      })}
+                      {product.colors.length > 4 && (
+                        <span className="text-[10px] font-semibold text-primary">
+                          +{product.colors.length - 4}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Price & Owner Cost */}
+                  <div className="flex items-baseline justify-between gap-1 mt-auto pt-1">
+                    <span className="text-[15px] font-bold text-primary tabular-nums">
+                      ฿{product.sellPriceThb.toLocaleString()}
+                    </span>
+                    {role === "owner" && (
+                      <span className="text-[10px] text-on-surface-variant tabular-nums truncate">
+                        ทุน ฿{product.landedCostThb.toFixed(0)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Delete Confirmation Inline */}
+                  {role === "owner" && isConfirmingDel ? (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="rounded-lg bg-error-container/60 border border-error/30 p-1.5 flex items-center justify-between gap-1 text-[10.5px]"
+                    >
+                      <span className="font-semibold text-error truncate">
+                        ลบสินค้านี้?
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteProduct(product.id);
+                            setConfirmDeleteProductId(null);
+                          }}
+                          className="h-6 px-2 rounded bg-error text-on-error font-semibold cursor-pointer"
+                        >
+                          ลบ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProductId(null)}
+                          className="h-6 px-1.5 rounded bg-surface-container-lowest text-on-surface-variant font-medium cursor-pointer"
+                        >
+                          ไม่
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Compact Quick Actions */
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-surface-container">
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectProduct(product);
                         }}
-                        className={`flex-1 h-10 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+                        className={`h-8 px-1.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
                           isLow
-                            ? "bg-primary text-on-primary hover:bg-primary-dim shadow-xs"
+                            ? "bg-primary text-on-primary hover:bg-primary-dim"
                             : "bg-surface-container-low text-on-surface hover:bg-surface-container border border-outline-variant/40"
                         }`}
                       >
-                        <span className="material-symbols-outlined text-[16px]">
+                        <span className="material-symbols-outlined text-[14px]">
                           {role === "owner" ? "tune" : "send"}
                         </span>
-                        <span>
-                          {role === "owner" ? "ปรับจำนวนสินค้า" : "ขอปรับจำนวน"}
+                        <span className="truncate">
+                          {role === "owner" ? "ปรับสต็อก" : "ขอปรับ"}
                         </span>
                       </button>
 
@@ -1258,71 +1755,141 @@ export function InventoryView({
                           e.stopPropagation();
                           onQuickCreateOrderForProduct(product);
                         }}
-                        className="flex-1 h-10 px-3 rounded-lg bg-secondary-container text-on-secondary-container border border-secondary/35 hover:bg-secondary hover:text-on-secondary text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                        className="h-8 px-1.5 rounded-lg bg-secondary-container text-on-secondary-container border border-secondary/35 hover:bg-secondary hover:text-on-secondary text-[11px] font-semibold flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
                       >
-                        <span className="material-symbols-outlined text-[16px]">
+                        <span className="material-symbols-outlined text-[14px]">
                           add_shopping_cart
                         </span>
-                        <span>สร้างคำสั่งซื้อ</span>
+                        <span className="truncate">สั่งซื้อ</span>
                       </button>
-
-                      {role === "owner" && (
-                        <button
-                          type="button"
-                          aria-label={`ลบสินค้า ${product.name}`}
-                          title="ลบสินค้านี้"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDeleteProductId(
-                              confirmDeleteProductId === product.id
-                                ? null
-                                : product.id
-                            );
-                          }}
-                          className="w-10 h-10 rounded-lg bg-error-container/55 hover:bg-error text-error hover:text-on-error flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">
-                            delete
-                          </span>
-                        </button>
-                      )}
                     </div>
-
-                    {role === "owner" &&
-                      confirmDeleteProductId === product.id && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="rounded-lg bg-error-container/45 border border-error/30 px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
-                        >
-                          <span className="font-semibold text-error">
-                            ยืนยันลบ "{product.name}"?
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDeleteProduct(product.id);
-                                setConfirmDeleteProductId(null);
-                              }}
-                              className="h-7 px-2.5 rounded-md bg-error text-on-error text-[11px] font-semibold cursor-pointer"
-                            >
-                              ยืนยันลบ
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteProductId(null)}
-                              className="h-7 px-2 rounded-md bg-surface-container-lowest text-on-surface-variant text-[11px] font-medium cursor-pointer"
-                            >
-                              ยกเลิก
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                  </div>
+                  )}
                 </div>
               </article>
             );
           })}
+        </div>
+      )}
+      {/* Single-Product Quick Move Category Modal */}
+      {movingProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            setMovingProduct(null);
+            setSingleMoveNewCat("");
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-surface-container-lowest border border-outline-variant/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-4 py-3 border-b border-surface-container flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[18px]">
+                    drive_file_move
+                  </span>
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-[14px] font-bold text-on-surface truncate">
+                    ย้ายหมวดหมู่สินค้า
+                  </h3>
+                  <p className="text-[11px] text-on-surface-variant truncate">
+                    {movingProduct.name} ({movingProduct.sku})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="ปิดหน้าต่างย้ายหมวดหมู่"
+                onClick={() => {
+                  setMovingProduct(null);
+                  setSingleMoveNewCat("");
+                }}
+                className="w-8 h-8 rounded-lg text-on-surface-variant hover:bg-surface-container flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  close
+                </span>
+              </button>
+            </div>
+
+            <div className="p-4 flex flex-col gap-3 max-h-[70vh] overflow-y-auto">
+              <p className="text-[11.5px] text-on-surface-variant">
+                หมวดหมู่ปัจจุบัน:{" "}
+                <strong className="text-on-surface">
+                  {movingProduct.category}
+                </strong>
+              </p>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[11px] font-semibold text-on-surface-variant">
+                  เลือกหมวดหมู่ปลายทาง:
+                </span>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {allCategories.map((cat) => {
+                    const isCurrent = movingProduct.category.trim() === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => handleSingleMoveTo(cat)}
+                        className={`w-full px-3 py-2 rounded-xl border text-left text-[12.5px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          isCurrent
+                            ? "bg-primary-fixed/65 border-primary/50 text-on-primary-fixed font-bold"
+                            : "bg-surface-container-low/75 border-outline-variant/40 text-on-surface hover:bg-primary-fixed/30 hover:border-primary/40 font-medium"
+                        }`}
+                      >
+                        <span className="truncate">{cat}</span>
+                        {isCurrent ? (
+                          <span className="inline-flex items-center gap-0.5 text-[11px] text-primary shrink-0">
+                            <span className="material-symbols-outlined text-[15px]">
+                              check_circle
+                            </span>
+                            <span>หมวดปัจจุบัน</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-primary font-semibold shrink-0">
+                            ย้ายมาหมวดนี้
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!singleMoveNewCat.trim()) return;
+                  handleSingleMoveTo(singleMoveNewCat);
+                }}
+                className="pt-2.5 border-t border-surface-container flex flex-col gap-1.5"
+              >
+                <span className="text-[11px] font-semibold text-on-surface-variant">
+                  หรือสร้างหมวดหมู่ใหม่แล้วย้ายทันที:
+                </span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={singleMoveNewCat}
+                    onChange={(e) => setSingleMoveNewCat(e.target.value)}
+                    placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
+                    className="flex-1 h-9 px-3 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!singleMoveNewCat.trim()}
+                    className="h-9 px-3 rounded-lg bg-primary text-on-primary text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                  >
+                    สร้างและย้าย
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
         </div>
       )}
     </div>

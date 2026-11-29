@@ -1,5 +1,10 @@
 import { useState, useRef, useEffect } from "react";
-import { AppNotification, ProductItem, RoleMode, TabId } from "../types";
+import {
+  AppNotification,
+  ProductItem,
+  RoleMode,
+  TabId,
+} from "../types";
 import { PushPermissionState } from "../utils/pushNotifications";
 
 interface HeaderProps {
@@ -217,7 +222,7 @@ export function Header({
                   }`
                 : "จัดการการใช้งานพร้อมกันหลายเครื่อง & ซิงก์คลาวด์"
             }
-            className={`h-9 px-2 sm:px-2.5 rounded-full text-[11.5px] font-semibold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-95 border ${
+            className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 border ${
               liveStatus === "connected" || cloudStatus === "connected"
                 ? "bg-secondary-container/75 text-on-secondary-container border-secondary/35 hover:bg-secondary-container"
                 : liveStatus === "connecting" || liveStatus === "reconnecting"
@@ -225,71 +230,60 @@ export function Header({
                   : "bg-surface-container-lowest text-primary border-primary/35 hover:bg-primary-fixed/40"
             }`}
           >
-            <span className="relative flex h-2 w-2 shrink-0">
-              {liveStatus === "connected" && (
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-60" />
-              )}
-              <span
-                className={`relative inline-flex rounded-full h-2 w-2 ${
-                  liveStatus === "connected"
-                    ? "bg-secondary"
-                    : liveStatus === "connecting" || liveStatus === "reconnecting"
-                      ? "bg-amber-500"
-                      : "bg-outline"
-                }`}
-              />
-            </span>
-            <span className="material-symbols-outlined text-[16px]">
+            <span className="material-symbols-outlined text-[19px]">
               {cloudStatus === "connected" ? "cloud_done" : "devices"}
             </span>
-            <span className="tabular-nums">
-              {liveStatus === "connected" ? (
-                <>
-                  {onlineDevicesCount}
-                  <span className="hidden sm:inline"> เครื่อง</span>
-                </>
-              ) : liveStatus === "connecting" || liveStatus === "reconnecting" ? (
-                <span className="hidden sm:inline">กำลังเชื่อม...</span>
-              ) : (
-                <span className="hidden sm:inline">หลายเครื่อง</span>
-              )}
-            </span>
+            {liveStatus === "connected" ? (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-secondary text-on-secondary text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-xs">
+                {onlineDevicesCount}
+              </span>
+            ) : (
+              <span
+                className={`absolute top-1 right-1 h-2 w-2 rounded-full ${
+                  liveStatus === "connecting" || liveStatus === "reconnecting"
+                    ? "bg-amber-500"
+                    : "bg-outline"
+                }`}
+              />
+            )}
           </button>
 
           {role === "owner" ? (
             <button
               type="button"
               onClick={onEnterStaffMode}
-              className="hidden sm:flex h-9 px-3 rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary text-[12px] font-semibold items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-95"
+              aria-label="พนักงานเข้าใช้งาน"
+              title="สลับเป็นโหมดพนักงาน"
+              className="w-9 h-9 rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95"
             >
-              <span className="material-symbols-outlined text-[16px]">badge</span>
-              <span>พนักงานเข้าใช้งาน</span>
+              <span className="material-symbols-outlined text-[19px]">badge</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => onTabChange("owner-auth")}
-              className="hidden sm:flex h-9 px-3 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary text-[12px] font-semibold items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-95"
+              aria-label="เข้าเจ้าของร้าน"
+              title="เข้าโหมดเจ้าของร้าน"
+              className="w-9 h-9 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95"
             >
-              <span className="material-symbols-outlined text-[16px]">lock_open</span>
-              <span>เข้าเจ้าของร้าน</span>
+              <span className="material-symbols-outlined text-[19px]">lock_open</span>
             </button>
           )}
 
           <button
             type="button"
             aria-label="เปิดผู้ช่วย AI"
+            title="ผู้ช่วย AI"
             onClick={onOpenAiChat}
-            className={`h-9 w-9 sm:w-auto sm:px-2.5 rounded-full flex items-center justify-center gap-1 text-[12px] font-semibold transition-all cursor-pointer active:scale-95 border shrink-0 ${
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer active:scale-95 border shrink-0 ${
               isAiChatOpen
                 ? "bg-primary text-on-primary border-primary shadow-sm"
                 : "bg-secondary-container/80 text-on-secondary-container border-secondary/40 hover:bg-secondary-container"
             }`}
           >
-            <span className="material-symbols-outlined text-[17px] material-symbols-filled">
+            <span className="material-symbols-outlined text-[19px] material-symbols-filled">
               auto_awesome
             </span>
-            <span className="hidden sm:inline">ผู้ช่วย AI</span>
           </button>
 
           <button

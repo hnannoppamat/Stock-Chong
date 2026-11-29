@@ -186,6 +186,9 @@ function buildProductPayload(uid: string, prod: Omit<ProductItem, "id" | "update
   if (cleanColors && cleanColors.length > 0) {
     payload.colors = cleanColors;
   }
+  if (typeof prod.addedBy === "string" && prod.addedBy.trim()) {
+    payload.addedBy = prod.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
+  }
   return payload;
 }
 
@@ -637,6 +640,10 @@ export function subscribeProducts(
           colors: Array.isArray(data.colors)
             ? (data.colors as ProductColorVariant[])
             : undefined,
+          addedBy:
+            typeof data.addedBy === "string" && data.addedBy.trim()
+              ? data.addedBy.trim()
+              : undefined,
           updatedAt: String(data.updatedAtLabel || "เมื่อสักครู่"),
         };
       });
@@ -1095,6 +1102,7 @@ export async function updateProductDoc(
     sellPriceThb: number;
     imageUrl: string;
     colors: ProductColorVariant[];
+    addedBy: string;
     updatedAtLabel: string;
   }>
 ) {
@@ -1116,6 +1124,9 @@ export async function updateProductDoc(
   if (updates.colors !== undefined) {
     const cleanColors = sanitizeColors(updates.colors);
     if (cleanColors) clean.colors = cleanColors;
+  }
+  if (updates.addedBy !== undefined && updates.addedBy.trim()) {
+    clean.addedBy = updates.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
   }
   if (updates.updatedAtLabel !== undefined) {
     clean.updatedAtLabel = clampString(updates.updatedAtLabel, LIMITS.LABEL_MAX);

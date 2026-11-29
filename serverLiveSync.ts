@@ -376,6 +376,11 @@ function describeActionActivity(
       return mk("stock", "ลบรายการสินค้าออกจากคลัง");
     case "category:add":
       return mk("stock", `เพิ่มหมวดหมู่ "${String(payload.categoryName || "")}"`);
+    case "category:rename":
+      return mk(
+        "stock",
+        `เปลี่ยนชื่อหมวดหมู่ "${String(payload.oldName || "")}" เป็น "${String(payload.newName || "")}"`
+      );
     case "category:delete":
       return mk("stock", `ลบหมวดหมู่ "${String(payload.categoryName || "")}"`);
     case "order:create": {
@@ -594,6 +599,27 @@ export async function attachLiveSyncServer(httpServer: HttpServer) {
         s.categories = [...s.categories, categoryName].slice(0, 40);
         s.version += 1;
         return { applied: true, broadcastPayload: { categoryName } };
+      }
+
+      case "category:rename": {
+        const oldName = sanitizeShortString(payload.oldName, 80, "");
+        const newName = sanitizeShortString(payload.newName, 80, "");
+        if (!oldName || !newName || oldName === newName) return { applied: false };
+        const existsNew = s.categories.includes(newName);
+        if (existsNew) {
+          s.categories = s.categories.filter((c) => c !== oldName);
+        } else if (s.categories.includes(oldName)) {
+          s.categories = s.categories.map((c) => (c === oldName ? newName : c));
+        } else {
+          s.categories = [...s.categories, newName].slice(0, 40);
+        }
+        s.products = s.products.map((p) =>
+          typeof p.category === "string" && p.category.trim() === oldName
+            ? { ...p, category: newName, updatedAt: "เมื่อสักครู่" }
+            : p
+        );
+        s.version += 1;
+        return { applied: true, broadcastPayload: { oldName, newName } };
       }
 
       case "category:delete": {

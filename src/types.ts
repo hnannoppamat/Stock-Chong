@@ -97,6 +97,7 @@ export interface ProductItem {
   sellPriceThb: number;
   imageUrl?: string;
   colors?: ProductColorVariant[];
+  addedBy?: string;
   updatedAt: string;
 }
 

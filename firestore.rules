@@ -50,6 +50,25 @@ service cloud.firestore {
       return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
     }
 
+    function isValidShiftConfig(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll([
+          'requireStoreArrival', 'storeName', 'allowedRadiusMeters',
+          'storeCheckInCode', 'allowStoreCodeFallback'
+        ]) &&
+        cfg.keys().hasOnly([
+          'requireStoreArrival', 'storeName', 'storeLat', 'storeLng',
+          'allowedRadiusMeters', 'storeCheckInCode', 'allowStoreCodeFallback'
+        ]) &&
+        cfg.requireStoreArrival is bool &&
+        cfg.storeName is string && cfg.storeName.size() >= 1 && cfg.storeName.size() <= 80 &&
+        isOptionalNumber(cfg, 'storeLat', -90, 90) &&
+        isOptionalNumber(cfg, 'storeLng', -180, 180) &&
+        cfg.allowedRadiusMeters is number && cfg.allowedRadiusMeters >= 30 && cfg.allowedRadiusMeters <= 2000 &&
+        cfg.storeCheckInCode is string && cfg.storeCheckInCode.size() >= 4 && cfg.storeCheckInCode.size() <= 6 && cfg.storeCheckInCode.matches('^[0-9]{4,6}$') &&
+        cfg.allowStoreCodeFallback is bool;
+    }
+
     // --- Validation Blueprints (Pillar 2) ---
     function isValidUserWorkspace(data, userId) {
       return data.keys().hasAll([
@@ -60,7 +79,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'ownerName', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
           'roleMode', 'categories', 'exchangeRate', 'freightCost', 'splitByQty',
-          'autoSave', 'seeded', 'createdAt', 'updatedAt'
+          'autoSave', 'seeded', 'staffMembers', 'shiftConfig', 'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == userId && isValidId(data.uid) &&
         data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
@@ -76,6 +95,8 @@ service cloud.firestore {
         data.splitByQty is bool &&
         data.autoSave is bool &&
         data.seeded is bool &&
+        (!('staffMembers' in data) || (data.staffMembers is list && data.staffMembers.size() <= 10 && (data.staffMembers.size() == 0 || data.staffMembers[0] is map))) &&
+        (!('shiftConfig' in data) || isValidShiftConfig(data.shiftConfig)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -90,7 +111,7 @@ service cloud.firestore {
           'ownerUid', 'name', 'sku', 'origin', 'category',
           'stock', 'lowThreshold', 'landedCostThb', 'cnyUnitPrice',
           'freightPerUnitThb', 'sellPriceThb', 'imageUrl', 'colors',
-          'updatedAtLabel', 'createdAt', 'updatedAt'
+          'addedBy', 'updatedAtLabel', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
@@ -105,6 +126,7 @@ service cloud.firestore {
         data.sellPriceThb is number && data.sellPriceThb >= 0 && data.sellPriceThb <= 10000000 &&
         isOptionalString(data, 'imageUrl', 150000) &&
         (!('colors' in data) || (data.colors is list && data.colors.size() <= 20 && (data.colors.size() == 0 || data.colors[0] is map))) &&
+        isOptionalString(data, 'addedBy', 80) &&
         data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -269,6 +291,37 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidShiftRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'staffId', 'staffName', 'date', 'status',
+          'checkInAtLabel', 'checkInMillis', 'verifyMethod',
+          'deviceName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'staffId', 'staffName', 'date', 'status',
+          'checkInAtLabel', 'checkInMillis', 'checkOutAtLabel',
+          'checkOutMillis', 'durationMinutes', 'verifyMethod',
+          'distanceMeters', 'deviceName', 'note',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
+        data.staffId is string && isValidId(data.staffId) &&
+        data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.status is string && data.status in ['active', 'completed'] &&
+        data.checkInAtLabel is string && data.checkInAtLabel.size() >= 1 && data.checkInAtLabel.size() <= 60 &&
+        data.checkInMillis is number && data.checkInMillis >= 0 && data.checkInMillis <= 9999999999999 &&
+        isOptionalString(data, 'checkOutAtLabel', 60) &&
+        isOptionalNumber(data, 'checkOutMillis', 0, 9999999999999) &&
+        isOptionalNumber(data, 'durationMinutes', 0, 100000) &&
+        data.verifyMethod is string && data.verifyMethod in ['gps', 'store_code', 'owner_override'] &&
+        isOptionalNumber(data, 'distanceMeters', 0, 500000) &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+        isOptionalString(data, 'note', 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidDeviceSession(data, userId) {
       return data.keys().hasAll([
           'ownerUid', 'deviceName', 'deviceType', 'roleMode',
@@ -316,7 +369,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'ownerName', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
               'roleMode', 'categories', 'exchangeRate', 'freightCost', 'splitByQty',
-              'autoSave', 'seeded', 'updatedAt'
+              'autoSave', 'seeded', 'staffMembers', 'shiftConfig', 'updatedAt'
             ])
           )
         );
@@ -348,7 +401,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'sku', 'category', 'stock', 'lowThreshold',
                 'landedCostThb', 'cnyUnitPrice', 'freightPerUnitThb',
-                'sellPriceThb', 'imageUrl', 'colors', 'updatedAtLabel', 'updatedAt'
+                'sellPriceThb', 'imageUrl', 'colors', 'addedBy', 'updatedAtLabel', 'updatedAt'
               ]) &&
               workspaceExists(userId)
             )
@@ -612,6 +665,45 @@ service cloud.firestore {
           );
         allow delete: if isSignedIn() &&
           isValidId(userId) && isValidId(recordId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+      }
+
+      // --- Staff Shift Attendance Subcollection (Store Arrival Verified) ---
+      match /shiftRecords/{shiftId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) && isValidId(shiftId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) && isValidId(shiftId) &&
+          request.auth.uid == userId &&
+          isValidShiftRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(userId);
+        allow update: if isSignedIn() &&
+          isValidId(userId) && isValidId(shiftId) &&
+          isValidShiftRecord(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().staffId == existing().staffId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == userId &&
+              // Action: Complete active shift (terminal state locked once completed)
+              existing().status == 'active' &&
+              incoming().status == 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'checkOutAtLabel', 'checkOutMillis',
+                'durationMinutes', 'note', 'updatedAt'
+              ]) &&
+              workspaceExists(userId)
+            )
+          );
+        allow delete: if isSignedIn() &&
+          isValidId(userId) && isValidId(shiftId) &&
           (request.auth.uid == userId || isAdmin()) &&
           workspaceExists(userId);
       }

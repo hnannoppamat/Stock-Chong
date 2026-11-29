@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { FIREBASE_AUTH_PROVIDERS_URL } from "../firebase";
-import { RoleMode, StockApprovalRequest } from "../types";
+import {
+  RoleMode,
+  StockApprovalRequest,
+} from "../types";
 import {
   normalizePromptPayDigits,
   parsePromptPayTarget,

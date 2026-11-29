@@ -70,6 +70,14 @@
           "type": "boolean",
           "description": "Whether initial sample store data has been seeded."
         },
+        "staffMembers": {
+          "type": "array",
+          "description": "Bounded list of up to 10 store staff profiles (default 4 staff) with id, name, 4-digit PIN, and active status."
+        },
+        "shiftConfig": {
+          "type": "object",
+          "description": "Store arrival geofence and shift check-in policy configuration (store GPS coordinates, allowed radius, and store check-in code)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -162,6 +170,12 @@
         "colors": {
           "type": "array",
           "description": "Optional bounded list of product color variants (max 20), each with name, hex, and optional imageUrl."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Name of the person who added the product."
         },
         "updatedAtLabel": {
           "type": "string",
@@ -738,6 +752,111 @@
         "updatedAt"
       ]
     },
+    "ShiftRecord": {
+      "title": "ShiftRecord",
+      "description": "Staff shift check-in and check-out record verified by store arrival GPS geofence or store counter code.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Staff profile identifier."
+        },
+        "staffName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the staff member on shift."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Shift date in YYYY-MM-DD format."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"],
+          "description": "Shift lifecycle state."
+        },
+        "checkInAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable check-in time label."
+        },
+        "checkInMillis": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when checked in."
+        },
+        "checkOutAtLabel": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional human-readable check-out time label."
+        },
+        "checkOutMillis": {
+          "type": "number",
+          "description": "Optional epoch timestamp in milliseconds when checked out."
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Optional total shift duration in minutes."
+        },
+        "verifyMethod": {
+          "type": "string",
+          "enum": ["gps", "store_code", "owner_override"],
+          "description": "Method used to verify staff arrival at the store."
+        },
+        "distanceMeters": {
+          "type": "number",
+          "description": "Optional GPS distance in meters from the pinned store coordinates at check-in."
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Device name used for this shift."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional check-in or check-out note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when shift record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when shift record was last updated."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "staffId",
+        "staffName",
+        "date",
+        "status",
+        "checkInAtLabel",
+        "checkInMillis",
+        "verifyMethod",
+        "deviceName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "DeviceSession": {
       "title": "DeviceSession",
       "description": "Active device presence record for multi-device simultaneous access in a store workspace.",
@@ -848,6 +967,10 @@
     "/users/{userId}/stockInRecords/{recordId}": {
       "schema": { "$ref": "#/entities/StockInRecord" },
       "description": "Historical stock-in receipt records belonging to a user's store workspace."
+    },
+    "/users/{userId}/shiftRecords/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftRecord" },
+      "description": "Staff shift check-in and check-out attendance logs belonging to a user's store workspace."
     },
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceSession" },

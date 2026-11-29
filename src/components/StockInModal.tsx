@@ -17,6 +17,7 @@ export interface StockInItemInput {
 export interface StockInBatchPayload {
   date: string;
   billNumber: string;
+  recordedBy: string;
   paymentMethod: AccountingPaymentMethod;
   receiptImageUrl?: string;
   items: StockInItemInput[];
@@ -308,6 +309,8 @@ export function StockInModal({
   const [mode, setMode] = useState<"single" | "quick_paste">(initialMode);
 
   // Shared bill header fields
+  const [addedByInput, setAddedByInput] = useState<string>("");
+  const [addedByError, setAddedByError] = useState<string | null>(null);
   const [receiptDate, setReceiptDate] = useState<string>(getTodayIso());
   const [billNumber, setBillNumber] = useState<string>(makeDefaultBillNumber());
   const [paymentMethod, setPaymentMethod] =
@@ -316,6 +319,7 @@ export function StockInModal({
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [showPasteBillOptions, setShowPasteBillOptions] = useState(false);
 
+  const addedByInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1032,6 +1036,15 @@ export function StockInModal({
   const handleSubmitSingle = (e: FormEvent) => {
     e.preventDefault();
     setSingleError(null);
+    setAddedByError(null);
+
+    const cleanAddedBy = addedByInput.trim().slice(0, 80);
+    if (!cleanAddedBy) {
+      setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
+      setSingleError("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนบันทึก");
+      addedByInputRef.current?.focus();
+      return;
+    }
 
     const cleanSku = skuInput.trim();
     const resolvedCategory =
@@ -1082,6 +1095,7 @@ export function StockInModal({
     onSubmitBatch({
       date: receiptDate || getTodayIso(),
       billNumber: billNumber.trim() || makeDefaultBillNumber(),
+      recordedBy: cleanAddedBy,
       paymentMethod,
       receiptImageUrl: receiptImageUrl || undefined,
       items: [
@@ -1106,6 +1120,16 @@ export function StockInModal({
 
   const handleSubmitQuickPaste = () => {
     setPasteError(null);
+    setAddedByError(null);
+
+    const cleanAddedBy = addedByInput.trim().slice(0, 80);
+    if (!cleanAddedBy) {
+      setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
+      setPasteError("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนนำเข้ารายการ");
+      addedByInputRef.current?.focus();
+      return;
+    }
+
     if (validPasteRows.length === 0) {
       setPasteError(
         "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)"
@@ -1137,6 +1161,7 @@ export function StockInModal({
     onSubmitBatch({
       date: receiptDate || getTodayIso(),
       billNumber: billNumber.trim() || makeDefaultBillNumber(),
+      recordedBy: cleanAddedBy,
       paymentMethod,
       receiptImageUrl: receiptImageUrl || undefined,
       items,
@@ -1248,6 +1273,61 @@ export function StockInModal({
               </span>
               <span>วางรายการสินค้าด่วน</span>
             </button>
+          </div>
+
+          {/* Mandatory Adder Name Field (Applies to both Single & Quick Paste) */}
+          <div
+            className={`rounded-xl border p-3 flex flex-col gap-1.5 transition-colors ${
+              addedByError
+                ? "bg-error-container/30 border-error/60"
+                : "bg-primary-fixed/25 border-primary/30"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="stockin-added-by"
+                className="text-[12.5px] font-bold text-on-surface flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined text-[17px] text-primary">
+                  person
+                </span>
+                <span>
+                  ชื่อผู้เพิ่มสินค้า / ผู้รับของเข้า{" "}
+                  <span className="text-error">*</span>
+                </span>
+              </label>
+              <span className="text-[10.5px] font-semibold text-error">
+                บังคับระบุ
+              </span>
+            </div>
+            <input
+              ref={addedByInputRef}
+              id="stockin-added-by"
+              type="text"
+              required
+              maxLength={80}
+              value={addedByInput}
+              onChange={(e) => {
+                setAddedByInput(e.target.value);
+                if (addedByError) setAddedByError(null);
+                if (singleError) setSingleError(null);
+                if (pasteError) setPasteError(null);
+              }}
+              placeholder="กรอกชื่อผู้เพิ่มสินค้า เช่น น้องแพร, พี่แอน, คุณธนวัฒน์"
+              className={`h-10 px-3 rounded-lg bg-surface-container-lowest border text-[13.5px] text-on-surface focus:outline-none ${
+                addedByError
+                  ? "border-error focus:border-error"
+                  : "border-outline-variant/60 focus:border-primary"
+              }`}
+            />
+            {addedByError && (
+              <p className="text-[11.5px] font-semibold text-error flex items-center gap-1">
+                <span className="material-symbols-outlined text-[14px]">
+                  error
+                </span>
+                <span>{addedByError}</span>
+              </p>
+            )}
           </div>
 
           {mode === "single" ? (
