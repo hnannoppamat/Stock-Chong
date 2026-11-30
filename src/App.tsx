@@ -17,6 +17,11 @@ import {
 } from "./components/Modals";
 import { MultiDeviceModal } from "./components/MultiDeviceModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
+import {
+  HelpModalTab,
+  ONBOARDING_STORAGE_KEY,
+  OnboardingHelpModal,
+} from "./components/OnboardingHelpModal";
 import { OrderPaymentQrModal } from "./components/OrderPaymentQrModal";
 import { OrdersView } from "./components/OrdersView";
 import { OwnerAuthView } from "./components/OwnerAuthView";
@@ -396,6 +401,10 @@ function DenewStockApp() {
   const [confirmingDeliveryOrder, setConfirmingDeliveryOrder] =
     useState<Order | null>(null);
   const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [helpModalTab, setHelpModalTab] = useState<HelpModalTab>("guide");
+  const [helpIsFirstVisit, setHelpIsFirstVisit] = useState(false);
+  const hasCheckedOnboardingRef = useRef(false);
   const [showOwnerPinModal, setShowOwnerPinModal] = useState(false);
   const pwa = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -430,6 +439,23 @@ function DenewStockApp() {
   useEffect(() => {
     saveSoundPreferences(soundPrefs);
   }, [soundPrefs]);
+
+  useEffect(() => {
+    if (!authReady || !cloudUser || hasCheckedOnboardingRef.current) return;
+    hasCheckedOnboardingRef.current = true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("shop") || params.get("order")) return;
+      const seen = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+      if (seen !== "1") {
+        setHelpModalTab("guide");
+        setHelpIsFirstVisit(true);
+        setHelpModalOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [authReady, cloudUser]);
 
   useEffect(() => {
     savePushEnabledPreference(pushEnabled);
@@ -4457,6 +4483,12 @@ function DenewStockApp() {
         onOpenOwnerLogin={() => setShowOwnerPinModal(true)}
         onOpenAiChat={() => setAiChatOpen((prev) => !prev)}
         isAiChatOpen={aiChatOpen}
+        onOpenHelpGuide={() => {
+          setHelpIsFirstVisit(false);
+          setHelpModalTab("guide");
+          setHelpModalOpen((prev) => !prev);
+        }}
+        isHelpGuideOpen={helpModalOpen}
         lowStockProducts={lowStockProducts}
         onSelectLowStockProduct={(prod) => {
           setActiveTab("inventory");
@@ -5007,6 +5039,37 @@ function DenewStockApp() {
         ownerName={ownerName}
         lowStockCount={lowStockProducts.length}
         storeContext={aiStoreContext}
+        onOpenHelpGuide={() => {
+          setHelpIsFirstVisit(false);
+          setHelpModalTab("guide");
+          setHelpModalOpen(true);
+        }}
+      />
+
+      <OnboardingHelpModal
+        open={helpModalOpen}
+        initialTab={helpModalTab}
+        isFirstVisit={helpIsFirstVisit}
+        role={role}
+        ownerName={ownerName}
+        storeContext={aiStoreContext}
+        onClose={() => {
+          setHelpModalOpen(false);
+          setHelpIsFirstVisit(false);
+        }}
+        onCompleteOnboarding={() => {
+          try {
+            window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
+          } catch {
+            // ignore storage errors
+          }
+          setHelpModalOpen(false);
+          setHelpIsFirstVisit(false);
+        }}
+        onNavigateTab={(tab) => handleTabChange(tab)}
+        onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
+        onOpenShareShopLink={handleOpenShareShopLink}
+        onOpenOwnerPin={() => setShowOwnerPinModal(true)}
       />
     </div>
   );

@@ -50,13 +50,14 @@ export function getShopTokenFromLocation(): string | null {
   }
 }
 
+export const SHOP_SHARE_TITLE = "สั่งซื้อสินค้าร้านจง";
+
 export function buildShopShareMessage(
-  storeName: string,
+  _storeName: string,
   shopUrl: string
 ): string {
-  const cleanStore = (storeName || "DénewStock").trim() || "DénewStock";
   return [
-    `สั่งซื้อสินค้าออนไลน์ร้าน ${cleanStore}`,
+    SHOP_SHARE_TITLE,
     `กดลิงก์ด้านล่างเพื่อเลือกสินค้า เช็กสีพร้อมส่ง และกดสั่งออเดอร์ได้ทันทีครับ/ค่ะ`,
     shopUrl,
   ].join("\n");

@@ -18,6 +18,7 @@ import {
 } from "../utils/promptpay";
 import {
   fetchPublicShopFromServer,
+  SHOP_SHARE_TITLE,
   submitCustomerOrderToServer,
 } from "../utils/shopOrderLink";
 import { ResilientImage } from "./ResilientImage";
@@ -194,7 +195,7 @@ export function PublicShopOrderView({
   useEffect(() => {
     if (!catalog || isPreview) return;
     const prevTitle = document.title;
-    document.title = `สั่งซื้อสินค้าออนไลน์ — ${catalog.storeName} · DénewStock`;
+    document.title = SHOP_SHARE_TITLE;
     return () => {
       document.title = prevTitle;
     };
@@ -701,7 +702,7 @@ export function PublicShopOrderView({
             </div>
             <div className="min-w-0">
               <h1 className="text-[16px] sm:text-[18px] font-bold text-on-surface truncate leading-tight">
-                {catalog.storeName}
+                {SHOP_SHARE_TITLE}
               </h1>
               <p className="text-[11.5px] text-on-surface-variant truncate tabular-nums">
                 สินค้าพร้อมส่งในคลัง {inStockProductsCount} รุ่น · กดเลือกใส่ตะกร้าแล้วสั่งได้ทันที

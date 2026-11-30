@@ -4,6 +4,7 @@ import { PublicShopCatalog, RoleMode } from "../types";
 import {
   buildShopOrderUrl,
   buildShopShareMessage,
+  SHOP_SHARE_TITLE,
 } from "../utils/shopOrderLink";
 import { PublicShopOrderView } from "./PublicShopOrderView";
 
@@ -118,7 +119,7 @@ export function ShareShopLinkModal({
     if (!canNativeShare) return;
     try {
       await navigator.share({
-        title: `สั่งซื้อสินค้าออนไลน์ — ${storeName || "DénewStock"}`,
+        title: SHOP_SHARE_TITLE,
         text: shareMessage,
         url: shopUrl,
       });
@@ -229,7 +230,7 @@ export function ShareShopLinkModal({
                 <span className="material-symbols-outlined text-[16px] text-[#1755a3]">
                   link
                 </span>
-                <span>ลิงก์หน้าร้านสำหรับส่งให้ลูกค้า</span>
+                <span>ชื่อตอนแชร์ลิงก์: {SHOP_SHARE_TITLE}</span>
               </span>
               <button
                 type="button"

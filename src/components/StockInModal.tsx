@@ -64,11 +64,11 @@ const PAYMENT_METHODS: AccountingPaymentMethod[] = [
   "บัตรเครดิต",
 ];
 
-const QUICK_PASTE_SAMPLE_STAFF = `เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10, 200
-3086, เป้สีหวาน, ครีม8, น้ำตาล12, 250`;
+const QUICK_PASTE_SAMPLE_STAFF = `3085, เป้สีหวาน, 10
+เป้สีหวาน/เป้ตุ๊กตา, 3086#, ดำ 10, ฟ้า 10, ชมพู10, 200`;
 
-const QUICK_PASTE_SAMPLE_OWNER = `เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10, 200, 85
-3086, เป้สีหวาน, ครีม8, น้ำตาล12, 250, 110`;
+const QUICK_PASTE_SAMPLE_OWNER = `3085, เป้สีหวาน, 10
+เป้สีหวาน/เป้ตุ๊กตา, 3086#, ดำ 10, ฟ้า 10, ชมพู10, 200, 85`;
 
 function getTodayIso(): string {
   const now = new Date();
@@ -376,7 +376,7 @@ export function StockInModal({
     categoryOptions[0] || "กระเป๋าแฟชั่น"
   );
   const [customCategoryInput, setCustomCategoryInput] = useState("");
-  const [colorInput, setColorInput] = useState("ดำ");
+  const [colorInput, setColorInput] = useState("");
   const [quantityInput, setQuantityInput] = useState("10");
   const [unitCostInput, setUnitCostInput] = useState("");
   const [sellPriceInput, setSellPriceInput] = useState("");
@@ -401,9 +401,6 @@ export function StockInModal({
       }
       if (matched.sellPriceThb > 0) {
         setSellPriceInput(String(matched.sellPriceThb));
-      }
-      if (matched.colors && matched.colors.length > 0) {
-        setColorInput(matched.colors[0].name);
       }
     }
   };
@@ -546,31 +543,49 @@ export function StockInModal({
           return;
         }
 
+        const parsePlainQtyCol = (rawCol: string): number | null => {
+          const cleaned = rawCol
+            .trim()
+            .replace(/^(?:จำนวน|ยอด)\s*[:：=]?\s*/i, "");
+          if (!cleaned) return null;
+          if (/^[+-]?\d+(?:,\d{3})*\s*(?:ใบ|ชิ้น|อัน|ตัว|คู่)?$/i.test(cleaned)) {
+            const count = parseQuantityCount(cleaned);
+            return Number.isFinite(count) && count > 0 ? count : null;
+          }
+          return null;
+        };
+
         if (cols.length >= 2) {
           let rawCategory = "";
           let rawSku = "";
           let restCols: string[] = [];
 
           // Detect order of first 2 columns:
+          // (A0) "3085, 10" or "3085#, 10ใบ" (SKU + plain quantity without color — uses currentCategory)
           // (A) "3085#, ดำ 10, ฟ้า 10" or "3085, ดำ 10, ฟ้า 10" (SKU first, then colors directly — uses currentCategory)
           // (A2) "3085# ดำ 10, ฟ้า 10" or "3085 ดำ 10, ฟ้า 10" (SKU + first color before first comma)
           // (A3) "เป้สีหวาน 3085#, ดำ 10, ฟ้า 10" or "เป้สีหวาน 3085, ดำ 10, ฟ้า 10" (Category + SKU before first comma)
-          // (B) "3085, เป้สีหวาน, ดำ10, ฟ้า10" (SKU first, Category second)
-          // (C) "เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10" (Category first, SKU second)
+          // (B) "3085, เป้สีหวาน, 10" or "3085, เป้สีหวาน, ดำ10, ฟ้า10" (SKU first, Category second)
+          // (C) "เป้สีหวาน, 3085, 10" or "เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10" (Category first, SKU second)
           const col0IsSku = isSkuLike(cols[0]);
           const col1IsSku = isSkuLike(cols[1]);
           const col1IsColorQty = parseColorQtyField(cols[1]) !== null;
+          const col1IsPlainQty = parsePlainQtyCol(cols[1]) !== null;
 
           if (col0IsSku && col1IsColorQty) {
             rawSku = cols[0];
             rawCategory = "";
             restCols = cols.slice(1);
-          } else if (!col0IsSku && col1IsColorQty) {
+          } else if (col0IsSku && col1IsPlainQty) {
+            rawSku = cols[0];
+            rawCategory = "";
+            restCols = cols.slice(1);
+          } else if (!col0IsSku && (col1IsColorQty || col1IsPlainQty)) {
             // Check "3085# ดำ 10, ฟ้า 10" or "3085 ดำ 10, ฟ้า 10"
             const skuThenColor = cols[0].match(
               /^(#?[A-Za-z0-9][A-Za-z0-9._\/-]*#?)\s+(.+)$/
             );
-            // Check "เป้สีหวาน 3085#, ดำ 10, ฟ้า 10" or "เป้สีหวาน 3085, ดำ 10, ฟ้า 10"
+            // Check "เป้สีหวาน 3085#, ดำ 10, ฟ้า 10" or "เป้สีหวาน 3085, 10"
             const catThenSku = cols[0].match(
               /^(.+?)\s+(#?(?=[A-Za-z0-9._\/-]*\d)[A-Za-z0-9][A-Za-z0-9._\/-]*#?)$/
             );
@@ -620,6 +635,12 @@ export function StockInModal({
             const resolvedName =
               matchedProduct?.name || `${resolvedCategory} ${cleanSku}`;
 
+            const prefixHasQtyOrColors = (sliceCols: string[]): boolean => {
+              if (sliceCols.length === 0) return false;
+              if (parseColorQtyField(sliceCols.join(", ")) !== null) return true;
+              return sliceCols.length === 1 && parsePlainQtyCol(sliceCols[0]) !== null;
+            };
+
             // Peel off optional trailing sell price & optional owner cost from restCols
             let end = restCols.length;
             let explicitCost: number | undefined;
@@ -662,8 +683,7 @@ export function StockInModal({
                     if (
                       Number.isFinite(prevPrice) &&
                       prevPrice >= 0 &&
-                      parseColorQtyField(restCols.slice(0, end - 1).join(", ")) !==
-                        null
+                      prefixHasQtyOrColors(restCols.slice(0, end - 1))
                     ) {
                       sellPrice = prevPrice;
                       end -= 1;
@@ -679,17 +699,13 @@ export function StockInModal({
                     end >= 3 &&
                     Number.isFinite(prevPrice) &&
                     prevPrice >= 0 &&
-                    parseColorQtyField(restCols.slice(0, end - 2).join(", ")) !==
-                      null
+                    prefixHasQtyOrColors(restCols.slice(0, end - 2))
                   ) {
                     // Two trailing price columns: sellPrice, ownerCost
                     sellPrice = prevPrice;
                     if (isOwner) explicitCost = lastPrice;
                     end -= 2;
-                  } else if (
-                    parseColorQtyField(restCols.slice(0, end - 1).join(", ")) !==
-                    null
-                  ) {
+                  } else if (prefixHasQtyOrColors(restCols.slice(0, end - 1))) {
                     // One trailing price column: sellPrice
                     sellPrice = lastPrice;
                     end -= 1;
@@ -699,7 +715,14 @@ export function StockInModal({
             }
 
             const colorQtyText = restCols.slice(0, end).join(", ");
-            const colorPairs = parseColorQtyField(colorQtyText);
+            let colorPairs = parseColorQtyField(colorQtyText);
+
+            if ((!colorPairs || colorPairs.length === 0) && end === 1) {
+              const plainQty = parsePlainQtyCol(restCols[0]);
+              if (plainQty !== null) {
+                colorPairs = [{ colorName: "", quantity: plainQty }];
+              }
+            }
 
             if (!cleanSku) {
               rows.push({
@@ -729,7 +752,7 @@ export function StockInModal({
                 quantity: 0,
                 sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
                 error:
-                  "ไม่พบสีและจำนวน ลองพิมพ์ เช่น ดำ 10, ฟ้า 10, ชมพู10 หรือ ดำ10ใบ",
+                  "ไม่พบจำนวน ลองพิมพ์ เช่น 3085, เป้สีหวาน, 10 หรือ เป้สีหวาน, 3085#, ดำ 10, ฟ้า 10",
               });
               return;
             }
@@ -954,7 +977,26 @@ export function StockInModal({
           currentCategory ||
           matchedProduct?.category ||
           "กระเป๋าแฟชั่น";
-        const { pairs, prefixName } = extractNaturalColorCounts(rest);
+        const { pairs: extractedPairs, prefixName } =
+          extractNaturalColorCounts(rest);
+        let pairs = extractedPairs;
+
+        // Also support color-less natural lines: e.g. "เป้สีหวาน 3085 10", "3085 10ใบ", "รหัส 3085 15"
+        if (pairs.length === 0 && rest) {
+          const cleanedQtyRest = rest
+            .trim()
+            .replace(/^(?:จำนวน|ยอด)\s*[:：=]?\s*/i, "");
+          if (
+            /^[+-]?\d+(?:,\d{3})*\s*(?:ใบ|ชิ้น|อัน|ตัว|คู่)?$/i.test(
+              cleanedQtyRest
+            )
+          ) {
+            const plainQty = parseQuantityCount(cleanedQtyRest);
+            if (Number.isFinite(plainQty) && plainQty > 0) {
+              pairs = [{ colorName: "", quantity: plainQty }];
+            }
+          }
+        }
 
         if (!sku) {
           rows.push({
@@ -968,7 +1010,7 @@ export function StockInModal({
             quantity: 0,
             sellPriceThb: 0,
             error:
-              "รูปแบบไม่ถูกต้อง ลองพิมพ์: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)",
+              "รูปแบบไม่ถูกต้อง ลองพิมพ์: รหัส, ประเภท, จำนวน (เช่น 3085, เป้สีหวาน, 10)",
           });
           return;
         }
@@ -984,7 +1026,7 @@ export function StockInModal({
             colorName: "",
             quantity: 0,
             sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
-            error: "ไม่พบสีและจำนวนใบ ลองพิมพ์ เช่น ดำ10ใบ ฟ้า5ใบ ชมพู10ใบ",
+            error: "ไม่พบจำนวน ลองพิมพ์ เช่น 3085, เป้สีหวาน, 10 หรือ ดำ10ใบ ฟ้า5ใบ",
           });
           return;
         }
@@ -1052,14 +1094,16 @@ export function StockInModal({
 
   const getRowColor = (row: ParsedPasteRow): string => {
     const raw = pasteColorOverrides[row.rowKey];
-    if (raw !== undefined) return raw.trim() || row.colorName;
+    if (raw !== undefined) return raw.trim();
     return row.colorName;
   };
 
   const getRowColorHex = (row: ParsedPasteRow): string => {
+    const colorName = getRowColor(row);
+    if (!colorName) return "";
     const customHex = pasteColorHexOverrides[row.rowKey];
     if (customHex) return customHex;
-    return resolveColorHex(getRowColor(row));
+    return resolveColorHex(colorName);
   };
 
   const getRowQty = (row: ParsedPasteRow): number => {
@@ -1378,16 +1422,12 @@ export function StockInModal({
       nameInput.trim() ||
       matchedSingleProduct?.name ||
       (cleanSku ? `${resolvedCategory || "สินค้า"} ${cleanSku}` : "");
-    const cleanColor = colorInput.trim() || "คละสี";
+    const cleanColor = colorInput.trim();
     const sellPrice =
       Number(sellPriceInput) || matchedSingleProduct?.sellPriceThb || 0;
 
     if (!cleanSku) {
       setSingleError("กรุณากรอกรหัสสินค้า (SKU)");
-      return;
-    }
-    if (!cleanName) {
-      setSingleError("กรุณากรอกชื่อสินค้า");
       return;
     }
     if (!resolvedCategory) {
@@ -1400,13 +1440,6 @@ export function StockInModal({
     }
     if (isOwner && (!Number.isFinite(singleUnitCost) || singleUnitCost < 0)) {
       setSingleError("กรุณาระบุราคาต้นทุนต่อหน่วยที่ถูกต้อง");
-      return;
-    }
-    if (
-      !matchedSingleProduct &&
-      (!Number.isFinite(sellPrice) || sellPrice <= 0)
-    ) {
-      setSingleError("สำหรับสินค้าใหม่ กรุณาระบุราคาขายส่ง / ราคาขายหน้าร้าน");
       return;
     }
 
@@ -1427,14 +1460,13 @@ export function StockInModal({
           name: cleanName,
           category: resolvedCategory,
           colorName: cleanColor,
-          colorHex: resolveColorHex(cleanColor),
+          colorHex: cleanColor ? resolveColorHex(cleanColor) : "",
           quantity: singleQty,
           unitCostThb: parsedCostForSubmit,
           sellPriceThb:
             sellPrice > 0
               ? Number(sellPrice.toFixed(2))
-              : matchedSingleProduct?.sellPriceThb ||
-                (isOwner ? Math.ceil(singleUnitCost * 2) : 0),
+              : matchedSingleProduct?.sellPriceThb || 0,
         },
       ],
     });
@@ -1982,21 +2014,23 @@ export function StockInModal({
                     htmlFor="stockin-name"
                     className="text-[12px] font-semibold text-on-surface"
                   >
-                    ชื่อสินค้า <span className="text-error">*</span>
+                    ชื่อสินค้า{" "}
+                    <span className="text-[11px] font-normal text-on-surface-variant">
+                      (ไม่บังคับ · เว้นว่างได้)
+                    </span>
                   </label>
                   <input
                     id="stockin-name"
                     type="text"
-                    required
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
-                    placeholder="เช่น กระเป๋าแฟชั่นสะพายไหล่ 70959-EC"
+                    placeholder="เว้นว่างได้ ระบบตั้งชื่อจากประเภท + รหัสให้อัตโนมัติ"
                     className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/60 text-[13.5px] text-on-surface focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
                   />
                 </div>
               </div>
 
-              {/* Category + Color */}
+              {/* Category + Color (Optional) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label
@@ -2030,21 +2064,46 @@ export function StockInModal({
                 </div>
 
                 <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="stockin-color"
-                    className="text-[12px] font-semibold text-on-surface"
-                  >
-                    สีสินค้า
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="stockin-color"
+                      className="text-[12px] font-semibold text-on-surface"
+                    >
+                      สีสินค้า{" "}
+                      <span className="text-[11px] font-normal text-on-surface-variant">
+                        (ไม่บังคับ · ใส่ทีหลังได้)
+                      </span>
+                    </label>
+                    {colorInput.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setColorInput("")}
+                        className="text-[11px] font-semibold text-on-surface-variant hover:text-error cursor-pointer"
+                      >
+                        ไม่ระบุสี
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="stockin-color"
                     type="text"
                     value={colorInput}
                     onChange={(e) => setColorInput(e.target.value)}
-                    placeholder="เช่น ดำ, ครีม, น้ำตาล, ชมพู, คละสี"
+                    placeholder="เว้นว่างได้ (เพิ่มสีทีหลังในคลังสินค้า)"
                     className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/60 text-[13.5px] text-on-surface focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
                   />
                   <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setColorInput("")}
+                      className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                        colorInput.trim() === ""
+                          ? "bg-primary text-on-primary border-primary"
+                          : "bg-surface-container-low text-on-surface-variant border-outline-variant/45 hover:bg-surface-container"
+                      }`}
+                    >
+                      <span>ไม่ระบุสี</span>
+                    </button>
                     {(matchedSingleProduct?.colors &&
                     matchedSingleProduct.colors.length > 0
                       ? [
@@ -2067,7 +2126,9 @@ export function StockInModal({
                         <button
                           key={c.name}
                           type="button"
-                          onClick={() => setColorInput(c.name)}
+                          onClick={() =>
+                            setColorInput(active ? "" : c.name)
+                          }
                           className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
                             active
                               ? "bg-primary text-on-primary border-primary"
@@ -2091,7 +2152,7 @@ export function StockInModal({
                 </div>
               </div>
 
-              {/* Quantity + (Owner-only Unit Cost) + Sell Price */}
+              {/* Quantity + (Owner-only Unit Cost) + Sell Price (Optional) */}
               <div
                 className={`grid grid-cols-1 gap-3 ${
                   isOwner ? "sm:grid-cols-3" : "sm:grid-cols-2"
@@ -2124,7 +2185,10 @@ export function StockInModal({
                       htmlFor="stockin-cost"
                       className="text-[12px] font-semibold text-on-surface"
                     >
-                      ราคาต้นทุนต่อหน่วย (บาท)
+                      ราคาต้นทุนต่อหน่วย{" "}
+                      <span className="text-[11px] font-normal text-on-surface-variant">
+                        (ไม่บังคับ)
+                      </span>
                     </label>
                     <input
                       id="stockin-cost"
@@ -2144,23 +2208,22 @@ export function StockInModal({
                     htmlFor="stockin-sell"
                     className="text-[12px] font-semibold text-on-surface"
                   >
-                    ราคาขายส่ง / หน้าร้าน (บาท)
-                    {!matchedSingleProduct && (
-                      <span className="text-error"> *</span>
-                    )}
+                    ราคาขายส่ง / หน้าร้าน{" "}
+                    <span className="text-[11px] font-normal text-on-surface-variant">
+                      (ไม่บังคับ)
+                    </span>
                   </label>
                   <input
                     id="stockin-sell"
                     type="number"
                     min="0"
                     step="1"
-                    required={!matchedSingleProduct}
                     value={sellPriceInput}
                     onChange={(e) => setSellPriceInput(e.target.value)}
                     placeholder={
                       isOwner && singleUnitCost > 0
                         ? `แนะนำ ${Math.ceil(singleUnitCost * 2)}`
-                        : "เช่น 159"
+                        : "เว้นว่างได้ ใส่ทีหลังได้"
                     }
                     className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/60 text-[14px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
                   />
@@ -2241,27 +2304,25 @@ export function StockInModal({
               <div className="rounded-xl bg-secondary-container/45 border border-secondary/30 p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-[12.5px] font-bold text-on-secondary-container">
-                    รูปแบบ: ประเภท, รหัส, สี+จำนวน, ราคาขาย (รหัสกระเป๋าใส่ # หรือไม่ใส่ # ก็ได้ เช่น 3085# หรือ 3085)
+                    พิมพ์แค่ รหัส, ประเภท, จำนวน ก็ได้ (ไม่ต้องใส่สี ค่อยเพิ่มสีทีหลังได้)
                   </p>
                   <div className="mt-1.5 rounded-lg bg-surface-container-lowest/80 border border-outline-variant/35 px-2.5 py-2 text-[12px] font-mono text-on-surface leading-relaxed">
+                    <div>3085, เป้สีหวาน, 10</div>
                     <div>
-                      เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10
+                      เป้สีหวาน/เป้ตุ๊กตา, 3086#, ดำ 10, ฟ้า 10, ชมพู10
                       {isOwner ? ", 200, 85" : ", 200"}
                     </div>
-                    <div>3086, เป้สีหวาน, ครีม8, น้ำตาล12</div>
                   </div>
                   <p className="text-[11px] text-on-surface-variant mt-1">
-                    รหัสจะใส่ # หรือไม่ใส่ # ก็ได้ · คั่นด้วยลูกน้ำหรือเว้นวรรคก็ได้ เช่น{" "}
+                    ใส่แค่{" "}
                     <span className="font-mono font-semibold text-on-surface">
-                      3085# ดำ 10 ฟ้า 10
+                      3085, เป้สีหวาน, 10
                     </span>{" "}
                     หรือ{" "}
                     <span className="font-mono font-semibold text-on-surface">
-                      3085, ดำ 10, ฟ้า 10
-                    </span>
-                    {isOwner
-                      ? " · ใส่ราคาขายและราคาทุนต่อท้ายหรือกรอกในตารางด้านล่างก็ได้"
-                      : " · ใส่ราคาขายต่อท้ายหรือกรอกในตารางด้านล่างก็ได้"}
+                      เป้สีหวาน 3085 10
+                    </span>{" "}
+                    ได้เลย · หรือจะระบุสีและราคาต่อท้ายด้วยก็ได้
                   </p>
                 </div>
                 <button
@@ -2449,28 +2510,35 @@ export function StockInModal({
                                 </td>
                                 <td className="py-2 px-2.5 whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1.5">
-                                    <label
-                                      title="เปลี่ยนเฉดสี"
-                                      className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden shadow-xs"
-                                      style={{ backgroundColor: colorHexVal }}
-                                    >
-                                      <input
-                                        type="color"
-                                        aria-label={`เฉดสี ${row.sku}`}
-                                        value={colorHexVal}
-                                        onChange={(e) =>
-                                          setPasteColorHexOverrides((prev) => ({
-                                            ...prev,
-                                            [row.rowKey]: e.target.value,
-                                          }))
-                                        }
-                                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                    {colorVal.trim() ? (
+                                      <label
+                                        title="เปลี่ยนเฉดสี"
+                                        className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden shadow-xs"
+                                        style={{ backgroundColor: colorHexVal }}
+                                      >
+                                        <input
+                                          type="color"
+                                          aria-label={`เฉดสี ${row.sku}`}
+                                          value={colorHexVal}
+                                          onChange={(e) =>
+                                            setPasteColorHexOverrides((prev) => ({
+                                              ...prev,
+                                              [row.rowKey]: e.target.value,
+                                            }))
+                                          }
+                                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                        />
+                                      </label>
+                                    ) : (
+                                      <span
+                                        title="ยังไม่ระบุสี"
+                                        className="w-5 h-5 rounded-full border border-dashed border-outline-variant bg-surface-container-low shrink-0"
                                       />
-                                    </label>
+                                    )}
                                     <input
                                       type="text"
                                       list="quick-paste-color-presets"
-                                      placeholder="พิมพ์ชื่อสี"
+                                      placeholder="ไม่ระบุสี (ใส่ทีหลัง)"
                                       aria-label={`ชื่อสี ${row.sku}`}
                                       value={colorVal}
                                       onChange={(e) => {
@@ -2480,7 +2548,7 @@ export function StockInModal({
                                           [row.rowKey]: nextName,
                                         }));
                                       }}
-                                      className="w-28 sm:w-32 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/65 text-[12px] font-semibold text-on-surface focus:outline-none focus:border-primary"
+                                      className="w-28 sm:w-36 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/65 text-[12px] font-semibold text-on-surface placeholder:font-normal placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary"
                                     />
                                   </div>
                                 </td>
@@ -2651,15 +2719,15 @@ export function StockInModal({
                 <div className="rounded-xl bg-primary-fixed/40 border border-primary/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <p className="text-[12.5px] font-bold text-on-primary-fixed">
-                      พร้อมนำเข้า {pasteTotals.skuCount} รุ่น ({validPasteRows.length} สี · รวม +
+                      พร้อมนำเข้า {pasteTotals.skuCount} รุ่น ({validPasteRows.length} รายการ · รวม +
                       {pasteTotals.totalUnits.toLocaleString()} ใบ)
                     </p>
                     <p className="text-[11px] text-on-surface-variant mt-0.5">
                       {isOwner
                         ? pasteTotals.totalCost > 0
-                          ? "ระบบจะรวมสต็อกแยกตามสีให้แต่ละรุ่น และบันทึกรายจ่ายค่าสินค้าลงหน้าบัญชีอัตโนมัติ"
-                          : "ระบบจะรวมสต็อกแยกตามสีเข้าคลังทันที (หากใส่ราคาทุนต่อหน่วยจะลงบัญชีให้อัตโนมัติ)"
-                        : "กดยืนยันเพื่อเพิ่มสินค้าและสต็อกแยกตามสีเข้าคลังทันที"}
+                          ? "ระบบจะเพิ่มสต็อกเข้าคลัง (และแยกตามสีหากระบุ) พร้อมบันทึกรายจ่ายลงบัญชีอัตโนมัติ"
+                          : "ระบบจะเพิ่มสต็อกเข้าคลังทันที (สามารถกดเพิ่มสีและรูปสินค้าทีหลังได้ทุกเมื่อ)"
+                        : "กดยืนยันเพื่อเพิ่มสต็อกเข้าคลังทันที (สามารถกดเพิ่มสีและรูปสินค้าทีหลังได้ทุกเมื่อ)"}
                     </p>
                   </div>
                   {isOwner && (

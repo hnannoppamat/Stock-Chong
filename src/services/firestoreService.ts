@@ -1156,7 +1156,7 @@ export async function updateProductDoc(
   }
   if (updates.colors !== undefined) {
     const cleanColors = sanitizeColors(updates.colors);
-    if (cleanColors) clean.colors = cleanColors;
+    clean.colors = cleanColors ?? [];
   }
   if (updates.addedBy !== undefined && updates.addedBy.trim()) {
     clean.addedBy = updates.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);

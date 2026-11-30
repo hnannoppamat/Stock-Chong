@@ -57,8 +57,8 @@ export function AddProductModal({
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryError, setNewCategoryError] = useState("");
   const [stock, setStock] = useState("20");
-  const [cost, setCost] = useState("65");
-  const [sellPrice, setSellPrice] = useState("159");
+  const [cost, setCost] = useState("");
+  const [sellPrice, setSellPrice] = useState("");
   const [lowThreshold, setLowThreshold] = useState("15");
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [isUploadingMainPhoto, setIsUploadingMainPhoto] = useState(false);
@@ -187,7 +187,13 @@ export function AddProductModal({
       addedByInputRef.current?.focus();
       return;
     }
-    if (!name.trim()) return;
+    const cleanSku = sku.trim();
+    const cleanName = name.trim();
+    if (!cleanSku && !cleanName) return;
+    const resolvedSku =
+      cleanSku ||
+      `SKU-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+    const resolvedName = cleanName || `${category} ${resolvedSku}`;
     const resolvedSelectedColors = selectedColors.map((c, idx) =>
       idx === editingAddColorIdx && editingAddColorDraft.trim()
         ? { ...c, name: editingAddColorDraft.trim().slice(0, 40) }
@@ -198,10 +204,8 @@ export function AddProductModal({
       ? totalColorStock
       : Math.max(0, parseInt(stock, 10) || 0);
     onSave({
-      name: name.trim(),
-      sku:
-        sku.trim() ||
-        `SKU-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+      name: resolvedName,
+      sku: resolvedSku,
       origin: "cn",
       category,
       stock: finalStock,
@@ -375,37 +379,39 @@ export function AddProductModal({
             )}
           </div>
 
-          <div>
-            <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
-              ชื่อสินค้า *
-            </label>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="เช่น กระเป๋าสะพายข้างหนัง PU มินิมอล"
-              className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
-            />
-          </div>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
-                รหัส SKU
+                รหัสสินค้า (SKU) *
               </label>
               <input
                 type="text"
+                required={!name.trim()}
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
-                placeholder="SKU-BAG-01"
-                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
+                placeholder="เช่น 3085 หรือ SKU-BAG-01"
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] font-mono text-on-surface focus:outline-none focus:border-primary"
               />
             </div>
             <div>
+              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                ชื่อสินค้า (ไม่บังคับ · เว้นว่างได้)
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="ตั้งชื่อจากประเภท + รหัสอัตโนมัติ"
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div>
               <div className="flex items-center justify-between gap-1 mb-1">
                 <label className="text-[12px] font-medium text-on-surface-variant">
-                  หมวดหมู่สินค้า
+                  ประเภท / หมวดหมู่สินค้า *
                 </label>
                 <button
                   type="button"
@@ -1079,6 +1085,8 @@ export function EditProductModal({
   const [editableColors, setEditableColors] = useState<ProductColorVariant[]>(
     () => (product.colors ?? []).map((c) => ({ ...c }))
   );
+  const [newEditColorName, setNewEditColorName] = useState("");
+  const [newEditColorHex, setNewEditColorHex] = useState("#d884af");
   const [editingColorIdx, setEditingColorIdx] = useState<number | null>(null);
   const [editingColorNameDraft, setEditingColorNameDraft] = useState("");
   const [uploadingColorIdx, setUploadingColorIdx] = useState<number | null>(null);
@@ -1161,6 +1169,39 @@ export function EditProductModal({
     setEditingColorNameDraft("");
   };
 
+  const handleToggleEditPresetColor = (preset: { name: string; hex: string }) => {
+    setEditableColors((prev) => {
+      const exists = prev.some(
+        (c) => c.name.toLowerCase() === preset.name.toLowerCase()
+      );
+      if (exists) {
+        return prev.filter(
+          (c) => c.name.toLowerCase() !== preset.name.toLowerCase()
+        );
+      }
+      if (prev.length >= 20) return prev;
+      return [...prev, { name: preset.name, hex: preset.hex }];
+    });
+  };
+
+  const handleAddCustomEditColor = () => {
+    const trimmed = newEditColorName.trim().slice(0, 40);
+    if (!trimmed || editableColors.length >= 20) return;
+    if (
+      editableColors.some(
+        (c) => c.name.toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      setNewEditColorName("");
+      return;
+    }
+    setEditableColors((prev) => [
+      ...prev,
+      { name: trimmed, hex: newEditColorHex },
+    ]);
+    setNewEditColorName("");
+  };
+
   const handleSaveDetailsOrOwner = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedName = name.trim() || product.name;
@@ -1181,7 +1222,7 @@ export function EditProductModal({
               };
             })
             .filter((c) => c.name.length > 0)
-        : product.colors;
+        : [];
 
     if (role === "owner") {
       onUpdateOwner({
@@ -1426,23 +1467,101 @@ export function EditProductModal({
               )}
             </div>
 
-            {editableColors.length > 0 && (
-              <div className="flex flex-col gap-2 pt-2 border-t border-outline-variant/30">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-on-surface">
-                    สีสินค้า ({editableColors.length} สี)
+            {/* Always-available Color Variants Section (can add colors later anytime) */}
+            <div className="flex flex-col gap-2.5 pt-2.5 border-t border-outline-variant/30">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-primary">
+                    palette
                   </span>
-                  <span className="text-[10.5px] text-on-surface-variant">
-                    กดแก้ชื่อสีหรือเพิ่มรูปแต่ละสีได้
+                  <span>
+                    สีสินค้า & รูปภาพแยกตามสี{" "}
+                    {editableColors.length > 0
+                      ? `(${editableColors.length} สี)`
+                      : "(เพิ่มทีหลังได้)"}
                   </span>
-                </div>
+                </span>
+              </div>
+
+              {editableColors.length === 0 && (
+                <p className="text-[11.5px] text-on-surface-variant">
+                  ยังไม่ได้ระบุสี — กดเลือกสีด่วนด้านล่างหรือพิมพ์ชื่อสีใหม่เพื่อเพิ่มได้เลย
+                </p>
+              )}
+
+              {/* Quick Preset Color Chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {PRESET_COLORS.map((preset) => {
+                  const active = editableColors.some(
+                    (c) => c.name.toLowerCase() === preset.name.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => handleToggleEditPresetColor(preset)}
+                      className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-primary text-on-primary border-primary"
+                          : "bg-surface-container-lowest text-on-surface border-outline-variant/45 hover:bg-surface-container"
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-black/20 shrink-0"
+                        style={{ backgroundColor: preset.hex }}
+                      />
+                      <span>{preset.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Add Custom Color Row */}
+              <div className="flex items-center gap-1.5">
+                <label
+                  title="เลือกเฉดสี"
+                  className="relative w-9 h-9 rounded-lg border border-outline-variant/50 shrink-0 cursor-pointer overflow-hidden"
+                  style={{ backgroundColor: newEditColorHex }}
+                >
+                  <input
+                    type="color"
+                    aria-label="เลือกเฉดสีใหม่"
+                    value={newEditColorHex}
+                    onChange={(e) => setNewEditColorHex(e.target.value)}
+                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                  />
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={newEditColorName}
+                  onChange={(e) => setNewEditColorName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomEditColor();
+                    }
+                  }}
+                  placeholder="พิมพ์ชื่อสีใหม่ เช่น ครีม, น้ำตาล, ฟ้าพาสเทล"
+                  className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomEditColor}
+                  className="h-9 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  + เพิ่มสี
+                </button>
+              </div>
+
+              {editableColors.length > 0 && (
                 <div className="flex flex-col gap-2">
                   {editableColors.map((col, idx) => {
                     const isEditingThisColor = editingColorIdx === idx;
                     const isUploadingThisColor = uploadingColorIdx === idx;
                     return (
                       <div
-                        key={idx}
+                        key={`${col.name}-${idx}`}
                         className="flex flex-col gap-2 p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/35"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1537,10 +1656,45 @@ export function EditProductModal({
                                   <span className="text-[13px] font-semibold text-on-surface truncate">
                                     {col.name}
                                   </span>
-                                  {col.stock !== undefined && (
-                                    <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums shrink-0 px-1.5 py-0.5 rounded-md bg-surface-container-low">
-                                      {col.stock} ใบ
-                                    </span>
+                                  {role === "owner" ? (
+                                    <div className="flex items-center gap-1 ml-auto shrink-0">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        aria-label={`จำนวนสี${col.name}`}
+                                        placeholder="จำนวน"
+                                        value={col.stock ?? ""}
+                                        onChange={(e) => {
+                                          const val = e.target.value.trim();
+                                          setEditableColors((prev) =>
+                                            prev.map((c, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...c,
+                                                    stock:
+                                                      val === ""
+                                                        ? undefined
+                                                        : Math.max(
+                                                            0,
+                                                            parseInt(val, 10) || 0
+                                                          ),
+                                                  }
+                                                : c
+                                            )
+                                          );
+                                        }}
+                                        className="w-16 h-7 px-1.5 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                                      />
+                                      <span className="text-[10.5px] text-on-surface-variant">
+                                        ใบ
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    col.stock !== undefined && (
+                                      <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums shrink-0 px-1.5 py-0.5 rounded-md bg-surface-container-low">
+                                        {col.stock} ใบ
+                                      </span>
+                                    )
                                   )}
                                 </div>
                               )}
@@ -1555,7 +1709,7 @@ export function EditProductModal({
                           </div>
                         </div>
 
-                        {/* Action Buttons Row: แก้ชื่อสี + ถ่ายรูปสี + เพิ่มรูปสี */}
+                        {/* Action Buttons Row: แก้ชื่อสี + ถ่ายรูปสี + เพิ่มรูปสี + ลบสี */}
                         <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-outline-variant/20">
                           {!isEditingThisColor && (
                             <button
@@ -1619,28 +1773,43 @@ export function EditProductModal({
                               <span>ลบรูป</span>
                             </button>
                           )}
+                          <button
+                            type="button"
+                            aria-label={`ลบสี${col.name}`}
+                            onClick={() =>
+                              setEditableColors((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="h-7 px-2 rounded-md bg-surface-container-low hover:bg-error-container text-on-surface-variant hover:text-error text-[11px] font-semibold inline-flex items-center gap-0.5 ml-auto transition-colors cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">
+                              delete
+                            </span>
+                            <span>ลบสี</span>
+                          </button>
                         </div>
                       </div>
                     );
                   })}
                 </div>
-                <input
-                  ref={editColorCameraInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={handleEditColorPhotoUpload}
-                />
-                <input
-                  ref={editColorGalleryInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleEditColorPhotoUpload}
-                />
-              </div>
-            )}
+              )}
+              <input
+                ref={editColorCameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={handleEditColorPhotoUpload}
+              />
+              <input
+                ref={editColorGalleryInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleEditColorPhotoUpload}
+              />
+            </div>
 
             {role === "staff" && (
               <button

@@ -24,6 +24,7 @@ interface AiChatWidgetProps {
   ownerName: string;
   lowStockCount: number;
   storeContext: string;
+  onOpenHelpGuide?: () => void;
 }
 
 function getHostname(uri: string): string {
@@ -113,6 +114,7 @@ export function AiChatWidget({
   ownerName,
   lowStockCount,
   storeContext,
+  onOpenHelpGuide,
 }: AiChatWidgetProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -165,6 +167,13 @@ export function AiChatWidget({
             needsSearch: true,
           },
           {
+            label: "วิธีใช้งานแอพนี้เบื้องต้นต้องทำยังไง?",
+            prompt:
+              "ช่วยสรุปวิธีใช้งานแอพ DénewStock แบบสั้นๆ เข้าใจง่ายทีละขั้น ตั้งแต่เพิ่มสต็อก ส่งลิงก์ลูกค้า จนถึงแพ็คและส่งของ",
+            icon: "help",
+            needsSearch: false,
+          },
+          {
             label: "ไอเดียโปรโมชันเพิ่มยอดขายสัปดาห์นี้",
             prompt:
               "จากสินค้าในคลังและออเดอร์ของร้านตอนนี้ ช่วยแนะนำโปรโมชันจัดเซ็ตหรือวิธีเพิ่มยอดขายที่ทำได้ทันทีในสัปดาห์นี้",
@@ -194,6 +203,13 @@ export function AiChatWidget({
               "ช่วยค้นหาอัตราค่าส่งพัสดุเริ่มต้นล่าสุดของ Flash Express และ J&T Express ในประเทศไทย",
             icon: "local_shipping",
             needsSearch: true,
+          },
+          {
+            label: "วิธีใช้งานแอพนี้ (เพิ่มสต็อก / แพ็คของ)",
+            prompt:
+              "ช่วยอธิบายขั้นตอนใช้งานแอพสำหรับพนักงาน ตั้งแต่เพิ่มสต็อก ใส่สีสินค้าทีหลัง จนถึงแพ็คของและจัดส่งออเดอร์",
+            icon: "help",
+            needsSearch: false,
           },
           {
             label: "ทริคแพ็คกระเป๋าไม่เสียทรง",
@@ -357,6 +373,22 @@ export function AiChatWidget({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {onOpenHelpGuide && (
+                <button
+                  type="button"
+                  title="เปิดคู่มือเริ่มต้นใช้งานแอพ"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenHelpGuide();
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-white/50 hover:bg-white/75 text-on-primary text-[11.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    menu_book
+                  </span>
+                  <span>คู่มือ</span>
+                </button>
+              )}
               {messages.length > 0 && (
                 <button
                   type="button"

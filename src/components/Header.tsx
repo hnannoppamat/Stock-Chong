@@ -16,6 +16,8 @@ interface HeaderProps {
   onOpenOwnerLogin: () => void;
   onOpenAiChat: () => void;
   isAiChatOpen: boolean;
+  onOpenHelpGuide: () => void;
+  isHelpGuideOpen?: boolean;
   lowStockProducts: ProductItem[];
   onSelectLowStockProduct: (product: ProductItem) => void;
   notifications: AppNotification[];
@@ -59,6 +61,8 @@ export function Header({
   onOpenOwnerLogin,
   onOpenAiChat,
   isAiChatOpen,
+  onOpenHelpGuide,
+  isHelpGuideOpen = false,
   lowStockProducts,
   onSelectLowStockProduct,
   notifications,
@@ -292,6 +296,22 @@ export function Header({
               <span className="material-symbols-outlined text-[19px]">lock_open</span>
             </button>
           )}
+
+          <button
+            type="button"
+            aria-label="คู่มือและสอบถามวิธีใช้งาน"
+            title="คู่มือเริ่มต้น & ถามวิธีใช้งานแอพ"
+            onClick={onOpenHelpGuide}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer active:scale-95 border shrink-0 ${
+              isHelpGuideOpen
+                ? "bg-primary text-on-primary border-primary shadow-sm"
+                : "bg-surface-container-lowest text-on-surface-variant border-outline-variant/60 hover:bg-primary-fixed/40 hover:text-primary hover:border-primary/40"
+            }`}
+          >
+            <span className="material-symbols-outlined text-[20px]">
+              help
+            </span>
+          </button>
 
           <button
             type="button"
