@@ -43,6 +43,7 @@ import {
   PublicShopProduct,
   RoleMode,
   ShippingOption,
+  StockApprovalColorChange,
   StockApprovalRequest,
   StockInRecord,
   StockInRecordItem,
@@ -550,6 +551,7 @@ export async function ensureUserWorkspace(
         requestedBy: clampString(req.requestedBy, LIMITS.OWNER_NAME_MAX),
         currentStock: clampNumber(req.currentStock, 0, 1000000),
         requestedStock: clampNumber(req.requestedStock, 0, 1000000),
+        requestedColors: sanitizeApprovalColors(req.requestedColors),
         reason: clampString(req.reason, LIMITS.REASON_MAX),
         createdAtLabel: clampString(req.createdAt, LIMITS.LABEL_MAX),
         status: req.status === "pending" ? "pending" : "pending",
@@ -759,6 +761,17 @@ export function subscribeApprovals(
     (snapshot) => {
       const list: StockApprovalRequest[] = snapshot.docs.map((d) => {
         const data = d.data();
+        const rawReqColors = Array.isArray(data.requestedColors)
+          ? (data.requestedColors as Array<Record<string, unknown>>)
+              .slice(0, 20)
+              .filter((c) => c && typeof c.name === "string" && c.name.trim().length > 0)
+              .map((c) => ({
+                name: String(c.name).trim().slice(0, 40),
+                hex: typeof c.hex === "string" && c.hex.trim() ? c.hex.trim().slice(0, 16) : "#94A3B8",
+                currentStock: clampNumber(Number(c.currentStock ?? 0), 0, 1000000),
+                requestedStock: clampNumber(Number(c.requestedStock ?? 0), 0, 1000000),
+              }))
+          : undefined;
         return {
           id: d.id,
           productId: String(data.productId || ""),
@@ -767,6 +780,8 @@ export function subscribeApprovals(
           requestedBy: String(data.requestedBy || "พนักงานหน้าร้าน"),
           currentStock: Number(data.currentStock || 0),
           requestedStock: Number(data.requestedStock || 0),
+          requestedColors:
+            rawReqColors && rawReqColors.length > 0 ? rawReqColors : undefined,
           reason: String(data.reason || ""),
           createdAt: String(data.createdAtLabel || ""),
           status: data.status || "pending",
@@ -1358,6 +1373,22 @@ export async function deleteOrderDoc(uid: string, orderId: string) {
   }
 }
 
+function sanitizeApprovalColors(
+  colors?: StockApprovalColorChange[]
+): StockApprovalColorChange[] | undefined {
+  if (!Array.isArray(colors) || colors.length === 0) return undefined;
+  const cleaned = colors
+    .slice(0, 20)
+    .filter((c) => c && typeof c.name === "string" && c.name.trim().length > 0)
+    .map((c) => ({
+      name: clampString(c.name, 40),
+      hex: clampString(c.hex || "#94A3B8", 16),
+      currentStock: Math.round(clampNumber(c.currentStock, 0, 1000000)),
+      requestedStock: Math.round(clampNumber(c.requestedStock, 0, 1000000)),
+    }));
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export async function createApprovalDoc(uid: string, req: StockApprovalRequest) {
   const id = sanitizeDocId(req.id);
   const path = `users/${uid}/approvals/${id}`;
@@ -1372,6 +1403,7 @@ export async function createApprovalDoc(uid: string, req: StockApprovalRequest) 
         requestedBy: clampString(req.requestedBy, LIMITS.OWNER_NAME_MAX),
         currentStock: clampNumber(req.currentStock, 0, 1000000),
         requestedStock: clampNumber(req.requestedStock, 0, 1000000),
+        requestedColors: sanitizeApprovalColors(req.requestedColors),
         reason: clampString(req.reason, LIMITS.REASON_MAX),
         createdAtLabel: clampString(req.createdAt, LIMITS.LABEL_MAX),
         status: "pending",
@@ -2077,6 +2109,7 @@ export async function syncFullWorkspaceToCloud(
             requestedBy: clampString(req.requestedBy, LIMITS.OWNER_NAME_MAX),
             currentStock: clampNumber(req.currentStock, 0, 1000000),
             requestedStock: clampNumber(req.requestedStock, 0, 1000000),
+            requestedColors: sanitizeApprovalColors(req.requestedColors),
             reason: clampString(req.reason, LIMITS.REASON_MAX),
             createdAtLabel: clampString(req.createdAt || "เมื่อสักครู่", LIMITS.LABEL_MAX),
             status: "pending",

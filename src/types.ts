@@ -243,6 +243,13 @@ export interface LineOaStatusInfo {
   recentDestinations: LineOaDestination[];
 }
 
+export interface StockApprovalColorChange {
+  name: string;
+  hex: string;
+  currentStock: number;
+  requestedStock: number;
+}
+
 export interface StockApprovalRequest {
   id: string;
   productId: string;
@@ -251,6 +258,7 @@ export interface StockApprovalRequest {
   requestedBy: string;
   currentStock: number;
   requestedStock: number;
+  requestedColors?: StockApprovalColorChange[];
   reason: string;
   createdAt: string;
   status: "pending" | "approved" | "rejected";

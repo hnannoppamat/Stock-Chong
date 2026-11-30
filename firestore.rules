@@ -280,6 +280,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'productId', 'productName', 'sku',
           'requestedBy', 'currentStock', 'requestedStock',
+          'requestedColors',
           'reason', 'createdAtLabel', 'status', 'notifiedLineId',
           'createdAt', 'updatedAt'
         ]) &&
@@ -290,6 +291,7 @@ service cloud.firestore {
         data.requestedBy is string && data.requestedBy.size() >= 1 && data.requestedBy.size() <= 80 &&
         data.currentStock is number && data.currentStock >= 0 && data.currentStock <= 1000000 &&
         data.requestedStock is number && data.requestedStock >= 0 && data.requestedStock <= 1000000 &&
+        (!('requestedColors' in data) || (data.requestedColors is list && data.requestedColors.size() <= 20 && (data.requestedColors.size() == 0 || data.requestedColors[0] is map))) &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300 &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
         data.status is string && data.status in ['pending', 'approved', 'rejected'] &&

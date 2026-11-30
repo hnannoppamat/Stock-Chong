@@ -896,12 +896,18 @@ export function PublicShopOrderView({
                         <span className="font-mono truncate">{product.sku}</span>
                         <span
                           className={`font-semibold shrink-0 tabular-nums ${
-                            isOutOfStock ? "text-error" : "text-[#146e48]"
+                            isOutOfStock
+                              ? "text-error"
+                              : effectiveStock <= 5
+                                ? "text-primary"
+                                : "text-[#146e48]"
                           }`}
                         >
                           {isOutOfStock
                             ? "หมด"
-                            : `พร้อมส่ง ${effectiveStock.toLocaleString()}`}
+                            : effectiveStock <= 5
+                              ? `เหลือ ${effectiveStock.toLocaleString()} ใบ`
+                              : "พร้อมส่ง"}
                         </span>
                       </div>
 
@@ -932,8 +938,10 @@ export function PublicShopOrderView({
                                   key={c.name}
                                   type="button"
                                   title={`${c.name}${
-                                    typeof c.stock === "number"
-                                      ? ` (เหลือ ${c.stock})`
+                                    typeof c.stock === "number" && c.stock <= 5
+                                      ? c.stock <= 0
+                                        ? " (หมด)"
+                                        : ` (เหลือ ${c.stock} ใบ)`
                                       : ""
                                   }`}
                                   onClick={() =>

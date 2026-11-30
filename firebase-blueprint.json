@@ -402,6 +402,10 @@
           "type": "number",
           "description": "Requested new stock quantity."
         },
+        "requestedColors": {
+          "type": "array",
+          "description": "Optional bounded list of per-color stock adjustment entries (max 20), each with name, hex, currentStock, and requestedStock."
+        },
         "reason": {
           "type": "string",
           "minLength": 1,

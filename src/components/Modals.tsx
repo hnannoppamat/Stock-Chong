@@ -8,6 +8,7 @@ import {
   ProductColorVariant,
   ProductItem,
   RoleMode,
+  StockApprovalColorChange,
   StockApprovalRequest,
 } from "../types";
 import { uploadPhoto } from "../utils/image";
@@ -1048,9 +1049,15 @@ interface EditProductModalProps {
   onRequestStockChange: (
     product: ProductItem,
     requestedStock: number,
-    reason: string
+    reason: string,
+    requestedColors?: StockApprovalColorChange[]
   ) => StockApprovalRequest;
   onSwitchToOwnerAuth: () => void;
+}
+
+interface EditableColorRow extends ProductColorVariant {
+  stock: number;
+  requestedStock: number;
 }
 
 export function EditProductModal({
@@ -1082,9 +1089,24 @@ export function EditProductModal({
   const [landedCost, setLandedCost] = useState(String(product.landedCostThb));
   const [stock, setStock] = useState(String(product.stock));
   const [imageUrl, setImageUrl] = useState<string | undefined>(product.imageUrl);
-  const [editableColors, setEditableColors] = useState<ProductColorVariant[]>(
-    () => (product.colors ?? []).map((c) => ({ ...c }))
-  );
+  const [editableColors, setEditableColors] = useState<EditableColorRow[]>(() => {
+    const raw = product.colors ?? [];
+    const allUndefined =
+      raw.length > 0 && raw.every((c) => typeof c.stock !== "number");
+    return raw.map((c, idx) => {
+      const initialColorStock =
+        typeof c.stock === "number"
+          ? Math.max(0, Math.round(c.stock))
+          : allUndefined && idx === 0
+            ? Math.max(0, Math.round(product.stock))
+            : 0;
+      return {
+        ...c,
+        stock: initialColorStock,
+        requestedStock: initialColorStock,
+      };
+    });
+  });
   const [newEditColorName, setNewEditColorName] = useState("");
   const [newEditColorHex, setNewEditColorHex] = useState("#d884af");
   const [editingColorIdx, setEditingColorIdx] = useState<number | null>(null);
@@ -1147,9 +1169,32 @@ export function EditProductModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [fullscreenImageIndex, lightboxImages.length]);
 
-  const parsedStock = Math.max(0, parseInt(stock, 10) || 0);
-  const stockDelta = parsedStock - product.stock;
-  const hasStockChange = parsedStock !== product.stock;
+  const hasColors = editableColors.length > 0;
+  const ownerTotalColorStock = editableColors.reduce(
+    (sum, c) => sum + Math.max(0, Math.round(c.stock)),
+    0
+  );
+  const staffRequestedColorTotal = editableColors.reduce(
+    (sum, c) => sum + Math.max(0, Math.round(c.requestedStock)),
+    0
+  );
+  const parsedManualStock = Math.max(0, parseInt(stock, 10) || 0);
+  const effectiveStock = hasColors
+    ? role === "owner"
+      ? ownerTotalColorStock
+      : staffRequestedColorTotal
+    : parsedManualStock;
+  const stockDelta = effectiveStock - product.stock;
+  const hasColorStockChange =
+    hasColors && editableColors.some((c) => c.requestedStock !== c.stock);
+  const hasStockChange = hasColors
+    ? role === "owner"
+      ? ownerTotalColorStock !== product.stock ||
+        editableColors.some(
+          (c, idx) => c.stock !== (product.colors?.[idx]?.stock ?? 0)
+        )
+      : hasColorStockChange || staffRequestedColorTotal !== product.stock
+    : parsedManualStock !== product.stock;
 
   const categoryOptions = categories.includes(category)
     ? categories
@@ -1221,16 +1266,22 @@ export function EditProductModal({
 
   const handleToggleEditPresetColor = (preset: { name: string; hex: string }) => {
     setEditableColors((prev) => {
-      const exists = prev.some(
+      const existing = prev.find(
         (c) => c.name.toLowerCase() === preset.name.toLowerCase()
       );
-      if (exists) {
+      if (existing) {
+        if (role !== "owner" && existing.stock > 0) {
+          return prev;
+        }
         return prev.filter(
           (c) => c.name.toLowerCase() !== preset.name.toLowerCase()
         );
       }
       if (prev.length >= 20) return prev;
-      return [...prev, { name: preset.name, hex: preset.hex }];
+      return [
+        ...prev,
+        { name: preset.name, hex: preset.hex, stock: 0, requestedStock: 0 },
+      ];
     });
   };
 
@@ -1247,9 +1298,23 @@ export function EditProductModal({
     }
     setEditableColors((prev) => [
       ...prev,
-      { name: trimmed, hex: newEditColorHex },
+      { name: trimmed, hex: newEditColorHex, stock: 0, requestedStock: 0 },
     ]);
     setNewEditColorName("");
+  };
+
+  const handleUpdateColorStockRow = (idx: number, nextQty: number) => {
+    const clamped = Math.max(0, Math.min(1000000, Math.round(nextQty) || 0));
+    setEditableColors((prev) =>
+      prev.map((c, i) =>
+        i === idx
+          ? role === "owner"
+            ? { ...c, stock: clamped, requestedStock: clamped }
+            : { ...c, requestedStock: clamped }
+          : c
+      )
+    );
+    if (submittedRequest) setSubmittedRequest(null);
   };
 
   const handleSaveDetailsOrOwner = (e: React.FormEvent) => {
@@ -1258,7 +1323,7 @@ export function EditProductModal({
     const cleanedSku = sku.trim() || product.sku;
     const parsedPrice = Math.max(0, parseFloat(sellPrice) || 0);
     const parsedThreshold = Math.max(0, parseInt(lowThreshold, 10) || 0);
-    const cleanedColors =
+    const cleanedColors: ProductColorVariant[] =
       editableColors.length > 0
         ? editableColors
             .map((c, i) => {
@@ -1266,15 +1331,24 @@ export function EditProductModal({
                 i === editingColorIdx && editingColorNameDraft.trim()
                   ? editingColorNameDraft.trim().slice(0, 40)
                   : c.name.trim();
-              return {
-                ...c,
+              const baseVariant: ProductColorVariant = {
                 name: effectiveName || product.colors?.[i]?.name || `สี ${i + 1}`,
+                hex: c.hex || "#94A3B8",
+                stock: Math.max(0, Math.round(c.stock)),
               };
+              if (c.imageUrl) {
+                baseVariant.imageUrl = c.imageUrl;
+              }
+              return baseVariant;
             })
             .filter((c) => c.name.length > 0)
         : [];
 
     if (role === "owner") {
+      const finalOwnerStock =
+        cleanedColors.length > 0
+          ? cleanedColors.reduce((sum, c) => sum + Math.max(0, c.stock ?? 0), 0)
+          : parsedManualStock;
       onUpdateOwner({
         ...product,
         name: cleanedName,
@@ -1283,7 +1357,7 @@ export function EditProductModal({
         sellPriceThb: parsedPrice,
         lowThreshold: parsedThreshold,
         landedCostThb: Math.max(0, parseFloat(landedCost) || 0),
-        stock: parsedStock,
+        stock: finalOwnerStock,
         imageUrl,
         colors: cleanedColors,
         updatedAt: "เมื่อสักครู่",
@@ -1305,14 +1379,34 @@ export function EditProductModal({
 
   const handleSendStockPermissionRequest = () => {
     if (!hasStockChange) return;
+    const requestedColorChanges: StockApprovalColorChange[] | undefined =
+      hasColors
+        ? editableColors.map((c, i) => {
+            const effectiveName =
+              i === editingColorIdx && editingColorNameDraft.trim()
+                ? editingColorNameDraft.trim().slice(0, 40)
+                : c.name.trim();
+            return {
+              name: effectiveName || product.colors?.[i]?.name || `สี ${i + 1}`,
+              hex: c.hex || "#94A3B8",
+              currentStock: Math.max(0, Math.round(c.stock)),
+              requestedStock: Math.max(0, Math.round(c.requestedStock)),
+            };
+          })
+        : undefined;
+    const computedRequestedTotal = requestedColorChanges
+      ? requestedColorChanges.reduce((sum, c) => sum + c.requestedStock, 0)
+      : parsedManualStock;
+
     const created = onRequestStockChange(
       {
         ...product,
         name: name.trim() || product.name,
         sku: sku.trim() || product.sku,
       },
-      parsedStock,
-      reason.trim() || "ขออนุญาตปรับยอดสต็อก"
+      computedRequestedTotal,
+      reason.trim() || "ขออนุญาตปรับยอดสต็อก",
+      requestedColorChanges
     );
     setSubmittedRequest(created);
   };
@@ -1743,24 +1837,17 @@ export function EditProductModal({
                                         min="0"
                                         aria-label={`จำนวนสี${col.name}`}
                                         placeholder="จำนวน"
-                                        value={col.stock ?? ""}
+                                        value={col.stock}
                                         onChange={(e) => {
                                           const val = e.target.value.trim();
-                                          setEditableColors((prev) =>
-                                            prev.map((c, i) =>
-                                              i === idx
-                                                ? {
-                                                    ...c,
-                                                    stock:
-                                                      val === ""
-                                                        ? undefined
-                                                        : Math.max(
-                                                            0,
-                                                            parseInt(val, 10) || 0
-                                                          ),
-                                                  }
-                                                : c
-                                            )
+                                          handleUpdateColorStockRow(
+                                            idx,
+                                            val === ""
+                                              ? 0
+                                              : Math.max(
+                                                  0,
+                                                  parseInt(val, 10) || 0
+                                                )
                                           );
                                         }}
                                         className="w-16 h-7 px-1.5 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
@@ -1770,11 +1857,9 @@ export function EditProductModal({
                                       </span>
                                     </div>
                                   ) : (
-                                    col.stock !== undefined && (
-                                      <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums shrink-0 px-1.5 py-0.5 rounded-md bg-surface-container-low">
-                                        {col.stock} ใบ
-                                      </span>
-                                    )
+                                    <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums shrink-0 px-1.5 py-0.5 rounded-md bg-surface-container-low ml-auto">
+                                      {col.stock} ใบ
+                                    </span>
                                   )}
                                 </div>
                               )}
@@ -1855,13 +1940,20 @@ export function EditProductModal({
                           )}
                           <button
                             type="button"
+                            disabled={role !== "owner" && col.stock > 0}
+                            title={
+                              role !== "owner" && col.stock > 0
+                                ? "สีนี้ยังมีสต็อก ต้องส่งคำขอปรับเป็น 0 ให้เจ้าของร้านอนุมัติก่อนลบ"
+                                : `ลบสี${col.name}`
+                            }
                             aria-label={`ลบสี${col.name}`}
-                            onClick={() =>
+                            onClick={() => {
+                              if (role !== "owner" && col.stock > 0) return;
                               setEditableColors((prev) =>
                                 prev.filter((_, i) => i !== idx)
-                              )
-                            }
-                            className="h-7 px-2 rounded-md bg-surface-container-low hover:bg-error-container text-on-surface-variant hover:text-error text-[11px] font-semibold inline-flex items-center gap-0.5 ml-auto transition-colors cursor-pointer"
+                              );
+                            }}
+                            className="h-7 px-2 rounded-md bg-surface-container-low hover:bg-error-container text-on-surface-variant hover:text-error text-[11px] font-semibold inline-flex items-center gap-0.5 ml-auto transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-surface-container-low disabled:hover:text-on-surface-variant"
                           >
                             <span className="material-symbols-outlined text-[14px]">
                               delete
@@ -1927,81 +2019,243 @@ export function EditProductModal({
 
             {role === "staff" && (
               <p className="text-[12px] text-on-surface-variant leading-relaxed">
-                พนักงานไม่สามารถเปลี่ยนยอดสต็อกได้โดยตรง ต้องกดส่งคำขออนุญาตในระบบเพื่อให้เจ้าของร้านอนุมัติก่อน สต็อกจึงจะอัปเดต
+                พนักงานไม่สามารถเปลี่ยนยอดสต็อกได้โดยตรง{" "}
+                {hasColors
+                  ? "ให้ปรับจำนวนของแต่ละสีด้านล่าง ระบบจะรวมเป็นยอดสต็อกทั้งหมดอัตโนมัติ แล้วกดส่งคำขอให้เจ้าของร้านอนุมัติ"
+                  : "ต้องกดส่งคำขออนุญาตในระบบเพื่อให้เจ้าของร้านอนุมัติก่อน สต็อกจึงจะอัปเดต"}
               </p>
             )}
 
             {role === "staff" && pendingRequest && !submittedRequest && (
-              <div className="rounded-lg bg-primary-fixed/50 border border-primary/25 px-3 py-2 text-[12px] text-on-primary-fixed flex items-center justify-between gap-2">
-                <span className="font-medium">
-                  มีคำขอรออนุมัติ: {pendingRequest.currentStock} →{" "}
-                  {pendingRequest.requestedStock} ชิ้น
-                </span>
-                <span className="text-[11px] opacity-80">
-                  #{pendingRequest.id}
-                </span>
+              <div className="rounded-lg bg-primary-fixed/50 border border-primary/25 px-3 py-2 text-[12px] text-on-primary-fixed flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">
+                    มีคำขอรออนุมัติ: {pendingRequest.currentStock} →{" "}
+                    {pendingRequest.requestedStock} ใบ
+                  </span>
+                  <span className="text-[11px] opacity-80">
+                    #{pendingRequest.id}
+                  </span>
+                </div>
+                {pendingRequest.requestedColors &&
+                  pendingRequest.requestedColors.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {pendingRequest.requestedColors
+                        .filter((c) => c.requestedStock !== c.currentStock)
+                        .map((c) => (
+                          <span
+                            key={c.name}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/80 text-[10.5px] font-semibold tabular-nums"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full border border-black/20"
+                              style={{ backgroundColor: c.hex }}
+                            />
+                            <span>
+                              {c.name}: {c.currentStock}→{c.requestedStock}
+                            </span>
+                          </span>
+                        ))}
+                    </div>
+                  )}
               </div>
             )}
 
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label className="block text-[12px] font-medium text-on-surface-variant">
-                  {role === "owner"
-                    ? "จำนวนสต็อกใหม่ (ชิ้น)"
-                    : "จำนวนสต็อกที่ขอเปลี่ยนเป็น (ชิ้น)"}
-                </label>
-                {hasStockChange && (
-                  <span
-                    className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-full ${
-                      stockDelta > 0
-                        ? "bg-secondary-container text-on-secondary-container"
-                        : "bg-error-container text-on-error-container"
-                    }`}
-                  >
-                    {product.stock} → {parsedStock} (
-                    {stockDelta > 0 ? `+${stockDelta}` : stockDelta})
+            {hasColors ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-on-surface-variant">
+                    {role === "owner"
+                      ? "แก้ไขจำนวนแยกตามสี (ยอดสต็อกรวมคำนวณอัตโนมัติ)"
+                      : "ระบุจำนวนสต็อกแต่ละสีที่ขอปรับ"}
                   </span>
-                )}
+                  <span className="text-[11px] font-semibold text-primary tabular-nums">
+                    {editableColors.length} สี
+                  </span>
+                </div>
+
+                {/* Per-Color Stock Editor Rows */}
+                <div className="flex flex-col gap-1.5">
+                  {editableColors.map((col, idx) => {
+                    const activeVal =
+                      role === "owner" ? col.stock : col.requestedStock;
+                    const baseVal =
+                      role === "owner"
+                        ? (product.colors?.[idx]?.stock ?? col.stock)
+                        : col.stock;
+                    const colorDelta = activeVal - baseVal;
+
+                    return (
+                      <div
+                        key={`stock-${col.name}-${idx}`}
+                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface-container-lowest border border-outline-variant/40"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            className="w-4 h-4 rounded-full border border-black/20 shrink-0"
+                            style={{ backgroundColor: col.hex || "#94A3B8" }}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-[12.5px] font-semibold text-on-surface truncate">
+                              {col.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 text-[10.5px] text-on-surface-variant tabular-nums">
+                              <span>เดิม {baseVal} ใบ</span>
+                              {colorDelta !== 0 && (
+                                <span
+                                  className={`font-bold ${
+                                    colorDelta > 0
+                                      ? "text-secondary"
+                                      : "text-error"
+                                  }`}
+                                >
+                                  ({colorDelta > 0 ? `+${colorDelta}` : colorDelta})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`ลดจำนวนสี${col.name}`}
+                            onClick={() =>
+                              handleUpdateColorStockRow(idx, activeVal - 1)
+                            }
+                            className="w-8 h-8 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface font-bold text-[15px] flex items-center justify-center cursor-pointer active:scale-95"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={`จำนวนที่ขอปรับสำหรับสี${col.name}`}
+                            value={activeVal}
+                            onChange={(e) => {
+                              const rawVal = e.target.value.trim();
+                              handleUpdateColorStockRow(
+                                idx,
+                                rawVal === ""
+                                  ? 0
+                                  : Math.max(0, parseInt(rawVal, 10) || 0)
+                              );
+                            }}
+                            className="w-16 h-8 px-2 text-center rounded-lg bg-surface-container-low border border-outline-variant/45 text-[13.5px] font-bold text-on-surface tabular-nums focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`เพิ่มจำนวนสี${col.name}`}
+                            onClick={() =>
+                              handleUpdateColorStockRow(idx, activeVal + 1)
+                            }
+                            className="w-8 h-8 rounded-lg bg-primary text-on-primary hover:bg-primary-dim font-bold text-[15px] flex items-center justify-center cursor-pointer active:scale-95"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Auto-Calculated Total Stock Bar (strictly equals sum of bag colors) */}
+                <div className="rounded-lg bg-surface-container-lowest border border-primary/35 px-3 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11.5px] font-semibold text-on-surface">
+                      {role === "owner"
+                        ? "จำนวนสต็อกรวมทุกสี (คำนวณอัตโนมัติ)"
+                        : "จำนวนสต็อกรวมที่ขอเปลี่ยน (รวมจากทุกสี)"}
+                    </p>
+                    <p className="text-[10.5px] text-on-surface-variant">
+                      ยอดรวมคำนวณจากจำนวนของสีกระเป๋าทุกสีรวมกัน
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end shrink-0">
+                    <span className="text-[17px] font-extrabold text-primary tabular-nums leading-tight">
+                      {effectiveStock.toLocaleString()} ใบ
+                    </span>
+                    {hasStockChange && (
+                      <span
+                        className={`text-[10.5px] font-bold tabular-nums px-1.5 py-0.5 rounded-md mt-0.5 ${
+                          stockDelta > 0
+                            ? "bg-secondary-container text-on-secondary-container"
+                            : stockDelta < 0
+                              ? "bg-error-container text-on-error-container"
+                              : "bg-primary-fixed text-on-primary-fixed"
+                        }`}
+                      >
+                        {stockDelta === 0
+                          ? "ปรับยอดแยกสี"
+                          : `${product.stock} → ${effectiveStock} (${
+                              stockDelta > 0 ? `+${stockDelta}` : stockDelta
+                            })`}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
-              <input
-                type="number"
-                min="0"
-                value={stock}
-                onChange={(e) => {
-                  setStock(e.target.value);
-                  if (submittedRequest) setSubmittedRequest(null);
-                }}
-                className="w-full h-11 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/40 text-[16px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
-              />
-              <div className="flex items-center flex-wrap gap-1.5 mt-2">
-                {[-5, -1, 1, 5, 10].map((delta) => (
-                  <button
-                    key={delta}
-                    type="button"
-                    onClick={() => {
-                      const current = Math.max(0, parseInt(stock, 10) || 0);
-                      setStock(String(Math.max(0, current + delta)));
-                      if (submittedRequest) setSubmittedRequest(null);
-                    }}
-                    className="h-8 px-2.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container border border-outline-variant/40 text-[12px] font-semibold text-on-surface tabular-nums cursor-pointer active:scale-95 transition-transform"
-                  >
-                    {delta > 0 ? `+${delta}` : delta}
-                  </button>
-                ))}
-                {product.stock < product.lowThreshold && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStock(String(product.lowThreshold));
-                      if (submittedRequest) setSubmittedRequest(null);
-                    }}
-                    className="h-8 px-2.5 rounded-lg bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary text-[11px] font-semibold tabular-nums cursor-pointer active:scale-95 transition-colors ml-auto"
-                  >
-                    เติมครบเกณฑ์ ({product.lowThreshold})
-                  </button>
-                )}
+            ) : (
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[12px] font-medium text-on-surface-variant">
+                    {role === "owner"
+                      ? "จำนวนสต็อกใหม่ (ใบ)"
+                      : "จำนวนสต็อกที่ขอเปลี่ยนเป็น (ใบ)"}
+                  </label>
+                  {hasStockChange && (
+                    <span
+                      className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-full ${
+                        stockDelta > 0
+                          ? "bg-secondary-container text-on-secondary-container"
+                          : "bg-error-container text-on-error-container"
+                      }`}
+                    >
+                      {product.stock} → {effectiveStock} (
+                      {stockDelta > 0 ? `+${stockDelta}` : stockDelta})
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  value={stock}
+                  onChange={(e) => {
+                    setStock(e.target.value);
+                    if (submittedRequest) setSubmittedRequest(null);
+                  }}
+                  className="w-full h-11 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/40 text-[16px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                />
+                <div className="flex items-center flex-wrap gap-1.5 mt-2">
+                  {[-5, -1, 1, 5, 10].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      onClick={() => {
+                        const current = Math.max(0, parseInt(stock, 10) || 0);
+                        setStock(String(Math.max(0, current + delta)));
+                        if (submittedRequest) setSubmittedRequest(null);
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container border border-outline-variant/40 text-[12px] font-semibold text-on-surface tabular-nums cursor-pointer active:scale-95 transition-transform"
+                    >
+                      {delta > 0 ? `+${delta}` : delta}
+                    </button>
+                  ))}
+                  {product.stock < product.lowThreshold && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStock(String(product.lowThreshold));
+                        if (submittedRequest) setSubmittedRequest(null);
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary text-[11px] font-semibold tabular-nums cursor-pointer active:scale-95 transition-colors ml-auto"
+                    >
+                      เติมครบเกณฑ์ ({product.lowThreshold})
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {role === "staff" && (
               <>
@@ -2037,8 +2291,9 @@ export function EditProductModal({
                     </button>
                     {!hasStockChange && (
                       <p className="text-[11px] text-on-surface-variant text-center">
-                        ปรับตัวเลขสต็อกด้านบนให้ต่างจากยอดปัจจุบัน ({product.stock}{" "}
-                        ชิ้น) เพื่อกดส่งคำขออนุญาต
+                        {hasColors
+                          ? "ปรับตัวเลขจำนวนของสีด้านบนเพื่อให้ต่างจากยอดเดิม แล้วกดส่งคำขออนุญาต"
+                          : `ปรับตัวเลขสต็อกด้านบนให้ต่างจากยอดปัจจุบัน (${product.stock} ใบ) เพื่อกดส่งคำขออนุญาต`}
                       </p>
                     )}
                   </div>

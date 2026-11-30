@@ -10,6 +10,7 @@ import { LiveConnectionStatus } from "../utils/liveSync";
 import { PushPermissionState } from "../utils/pushNotifications";
 import { DailySalesRevenueChart } from "./DailySalesRevenueChart";
 import { DashboardOverviewWidgets } from "./DashboardOverviewWidgets";
+import { OverdueOrdersWidget } from "./OverdueOrdersWidget";
 import { ResilientImage } from "./ResilientImage";
 
 interface DashboardViewProps {
@@ -462,6 +463,17 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* Overdue Orders (> 1 Day) Summary & Quick Action Section */}
+      <OverdueOrdersWidget
+        orders={orders}
+        nowMs={nowMs}
+        onNavigateOrdersWithTab={onNavigateOrdersWithTab}
+        onConfirmPack={onConfirmPack}
+        onMarkReadyToShip={onMarkReadyToShip}
+        onOpenPaymentQr={onOpenPaymentQr}
+        onOpenShareOrder={onOpenShareOrder}
+      />
 
       {/* Interactive Order Status Summary & Stock Alert Widgets */}
       <DashboardOverviewWidgets

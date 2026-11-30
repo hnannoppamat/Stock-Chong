@@ -1763,7 +1763,7 @@ export function InventoryView({
           {filteredProducts.map((product) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
-            const shortfall = Math.max(0, product.lowThreshold - product.stock);
+            const showLowStockNumber = product.stock > 0 && product.stock <= 5;
             const isConfirmingDel = confirmDeleteProductId === product.id;
 
             const isSelectedMove = selectedMoveIds.includes(product.id);
@@ -1794,7 +1794,7 @@ export function InventoryView({
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
 
-                  {/* Top-Left Stock Status Badge or Bulk Move Checkbox */}
+                  {/* Top-Left Stock Status Badge (only when out of stock or <= 5) or Bulk Move Checkbox */}
                   {moveMode ? (
                     <span
                       className={`absolute top-2 left-2 w-6 h-6 rounded-lg border-2 flex items-center justify-center shadow-xs transition-colors ${
@@ -1807,23 +1807,17 @@ export function InventoryView({
                         check
                       </span>
                     </span>
-                  ) : (
+                  ) : isOut || showLowStockNumber ? (
                     <span
                       className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs backdrop-blur-md tabular-nums ${
                         isOut
                           ? "bg-error text-on-error"
-                          : isLow
-                            ? "bg-primary text-on-primary"
-                            : "bg-surface-container-lowest/90 text-on-surface border border-outline-variant/40"
+                          : "bg-primary text-on-primary"
                       }`}
                     >
-                      {isOut
-                        ? "หมดสต็อก"
-                        : isLow
-                          ? `เหลือ ${product.stock} (ขาด +${shortfall})`
-                          : `คงเหลือ ${product.stock}`}
+                      {isOut ? "หมดสต็อก" : `เหลือ ${product.stock} ใบ`}
                     </span>
-                  )}
+                  ) : null}
 
                   {/* Top-Right Owner Delete Icon */}
                   {role === "owner" && !moveMode && (
@@ -1914,7 +1908,9 @@ export function InventoryView({
                             />
                             <span className="truncate max-w-[54px]">
                               {color.name}
-                              {typeof color.stock === "number"
+                              {typeof color.stock === "number" &&
+                              color.stock > 0 &&
+                              color.stock <= 5
                                 ? `(${color.stock})`
                                 : ""}
                             </span>

@@ -140,6 +140,7 @@ import {
   ProductItem,
   RoleMode,
   ShippingOption,
+  StockApprovalColorChange,
   StockApprovalRequest,
   StockInRecord,
   StockInRecordItem,
@@ -3168,8 +3169,23 @@ function DenewStockApp() {
   const handleRequestStockChange = (
     product: ProductItem,
     requestedStock: number,
-    reason: string
+    reason: string,
+    requestedColors?: StockApprovalColorChange[]
   ): StockApprovalRequest => {
+    const cleanRequestedColors =
+      Array.isArray(requestedColors) && requestedColors.length > 0
+        ? requestedColors.slice(0, 20).map((c) => ({
+            name: c.name.trim().slice(0, 40),
+            hex: (c.hex || "#94A3B8").trim().slice(0, 16),
+            currentStock: Math.max(0, Math.round(Number(c.currentStock) || 0)),
+            requestedStock: Math.max(0, Math.round(Number(c.requestedStock) || 0)),
+          }))
+        : undefined;
+    // Always enforce total stock strictly equals sum of bag colors when colors exist
+    const finalRequestedStock = cleanRequestedColors
+      ? cleanRequestedColors.reduce((sum, c) => sum + c.requestedStock, 0)
+      : Math.max(0, Math.round(Number(requestedStock) || 0));
+
     const req: StockApprovalRequest = {
       id: `REQ-${Date.now().toString().slice(-5)}`,
       productId: product.id,
@@ -3177,7 +3193,8 @@ function DenewStockApp() {
       sku: product.sku,
       requestedBy: deviceName || "พนักงานหน้าร้าน",
       currentStock: product.stock,
-      requestedStock,
+      requestedStock: finalRequestedStock,
+      ...(cleanRequestedColors ? { requestedColors: cleanRequestedColors } : {}),
       reason,
       createdAt: new Date().toLocaleTimeString("th-TH", {
         hour: "2-digit",
@@ -3186,9 +3203,21 @@ function DenewStockApp() {
       status: "pending",
     };
     setApprovals((prev) => [req, ...prev]);
+
+    const changedColorText = cleanRequestedColors
+      ? cleanRequestedColors
+          .filter((c) => c.requestedStock !== c.currentStock)
+          .slice(0, 3)
+          .map((c) => `${c.name} ${c.currentStock}→${c.requestedStock}`)
+          .join(", ")
+      : "";
+    const notiDetail = changedColorText
+      ? `${product.name} (${product.sku}): ${changedColorText} · รวม ${finalRequestedStock} ใบ`
+      : `${product.name} (${product.sku}): ขอปรับ ${product.stock} → ${finalRequestedStock} ใบ`;
+
     const noti = pushNotification(
       "คำขออนุญาตแก้ไขสต็อก",
-      `${product.name} (${product.sku}): ขอปรับ ${product.stock} → ${requestedStock} ชิ้น`,
+      notiDetail,
       "approval",
       false
     );
@@ -3212,43 +3241,79 @@ function DenewStockApp() {
     setApprovals((prev) =>
       prev.map((r) => (r.id === reqId ? { ...r, status: nextStatus } : r))
     );
-    emitLiveAction("approval:resolve", { reqId, approve });
     if (cloudUser) {
       runCloudWrite(resolveApprovalDoc(cloudUser.uid, reqId, nextStatus));
     }
 
     if (approve) {
       const targetProduct = products.find((p) => p.id === target.productId);
-      const updatedProduct: ProductItem | null = targetProduct
-        ? {
+      let updatedProduct: ProductItem | null = null;
+      let nextColorsForCloud: ProductItem["colors"] | undefined;
+      let finalApprovedStock = target.requestedStock;
+
+      if (targetProduct) {
+        if (target.requestedColors && target.requestedColors.length > 0) {
+          const existingColors = targetProduct.colors ?? [];
+          const existingByLower = new Map(
+            existingColors.map((c) => [c.name.trim().toLowerCase(), c])
+          );
+          const mergedColors = target.requestedColors.map((rc) => {
+            const matched = existingByLower.get(rc.name.trim().toLowerCase());
+            return {
+              ...(matched ?? {}),
+              name: matched?.name || rc.name,
+              hex: matched?.hex || rc.hex || "#94A3B8",
+              stock: Math.max(0, Math.round(rc.requestedStock)),
+            };
+          });
+          // Recompute total stock strictly as the sum of all bag colors
+          finalApprovedStock = mergedColors.reduce(
+            (sum, c) => sum + Math.max(0, c.stock ?? 0),
+            0
+          );
+          nextColorsForCloud = mergedColors;
+          updatedProduct = {
+            ...targetProduct,
+            stock: finalApprovedStock,
+            colors: mergedColors,
+            updatedAt: "เมื่อสักครู่",
+          };
+        } else {
+          updatedProduct = {
             ...targetProduct,
             stock: target.requestedStock,
             updatedAt: "เมื่อสักครู่",
-          }
-        : null;
+          };
+        }
+      }
 
-      setProducts((prev) =>
-        prev.map((p) =>
-          p.id === target.productId
-            ? {
-                ...p,
-                stock: target.requestedStock,
-                updatedAt: "เมื่อสักครู่",
-              }
-            : p
-        )
-      );
+      if (updatedProduct) {
+        const appliedProduct = updatedProduct;
+        setProducts((prev) =>
+          prev.map((p) => (p.id === target.productId ? appliedProduct : p))
+        );
+      }
+
+      emitLiveAction("approval:resolve", {
+        reqId,
+        approve,
+        ...(updatedProduct ? { updatedProduct } : {}),
+      });
+
       if (cloudUser && targetProduct) {
         runCloudWrite(
           updateProductDoc(cloudUser.uid, targetProduct.id, {
-            stock: target.requestedStock,
+            stock: finalApprovedStock,
+            ...(nextColorsForCloud !== undefined
+              ? { colors: nextColorsForCloud }
+              : {}),
             updatedAtLabel: "เมื่อสักครู่",
           })
         );
       }
       triggerAlertSound("important_change");
       showToast(
-        `อนุมัติปรับสต็อก ${target.sku} เป็น ${target.requestedStock} ชิ้นแล้ว`,
+        `อนุมัติปรับสต็อก ${target.sku} เป็น ${finalApprovedStock} ใบแล้ว`,
         "check_circle"
       );
 
@@ -3261,6 +3326,7 @@ function DenewStockApp() {
         recordLowStockAlert([updatedProduct]);
       }
     } else {
+      emitLiveAction("approval:resolve", { reqId, approve });
       triggerAlertSound("important_change");
       showToast(`ปฏิเสธคำขอปรับสต็อก ${target.sku} แล้ว`, "cancel");
     }

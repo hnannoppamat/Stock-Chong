@@ -978,7 +978,7 @@ export function OwnerAuthView({
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[12px] font-semibold text-primary tabular-nums">
-                              {req.currentStock} → {req.requestedStock} ชิ้น
+                              รวม {req.currentStock} → {req.requestedStock} ใบ
                             </span>
                             <button
                               type="button"
@@ -993,6 +993,51 @@ export function OwnerAuthView({
                             </button>
                           </div>
                         </div>
+                        {req.requestedColors && req.requestedColors.length > 0 && (
+                          <div className="rounded-lg bg-surface-container-low/85 border border-outline-variant/35 p-2 flex flex-col gap-1">
+                            <span className="text-[10.5px] font-semibold text-on-surface-variant">
+                              รายละเอียดจำนวนแยกตามสี (รวมทุกสี = {req.requestedStock} ใบ):
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {req.requestedColors.map((col) => {
+                                const diff = col.requestedStock - col.currentStock;
+                                const changed = diff !== 0;
+                                return (
+                                  <span
+                                    key={col.name}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] tabular-nums border ${
+                                      changed
+                                        ? "bg-primary-fixed/55 border-primary/40 text-on-surface font-semibold"
+                                        : "bg-surface-container-lowest border-outline-variant/40 text-on-surface-variant"
+                                    }`}
+                                  >
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                                      style={{ backgroundColor: col.hex || "#94A3B8" }}
+                                    />
+                                    <span>{col.name}:</span>
+                                    <span>
+                                      {changed
+                                        ? `${col.currentStock}→${col.requestedStock} ใบ`
+                                        : `${col.requestedStock} ใบ`}
+                                    </span>
+                                    {changed && (
+                                      <span
+                                        className={
+                                          diff > 0
+                                            ? "text-secondary font-bold"
+                                            : "text-error font-bold"
+                                        }
+                                      >
+                                        ({diff > 0 ? `+${diff}` : diff})
+                                      </span>
+                                    )}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                         <p className="text-[12px] text-on-surface-variant">
                           เหตุผล: {req.reason}
                         </p>
