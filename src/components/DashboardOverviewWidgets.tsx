@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Order, OrderStatus, ProductItem, RoleMode } from "../types";
+import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { ResilientImage } from "./ResilientImage";
 
 interface DashboardOverviewWidgetsProps {
@@ -12,6 +13,7 @@ interface DashboardOverviewWidgetsProps {
   onConfirmPack: (orderId: string) => void;
   onMarkReadyToShip: (orderId: string) => void;
   onOpenPaymentQr: (order: Order) => void;
+  onOpenShareOrder: (order: Order) => void;
   onNavigateAccounting: () => void;
   onQuickCreateOrder: () => void;
   onFilterLowStockInInventory: () => void;
@@ -156,6 +158,7 @@ export function DashboardOverviewWidgets({
   onConfirmPack,
   onMarkReadyToShip,
   onOpenPaymentQr,
+  onOpenShareOrder,
   onNavigateAccounting,
   onQuickCreateOrder,
   onFilterLowStockInInventory,
@@ -723,6 +726,19 @@ export function DashboardOverviewWidgets({
                       </div>
 
                       <div className="pt-2 border-t border-surface-container flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenShareOrder(order)}
+                          title={`แชร์ออเดอร์ของ${formatOrderOwnerLabel(order.customerName)} (#${order.id})`}
+                          className="h-9 px-3 rounded-lg bg-primary-fixed/80 hover:bg-primary-fixed text-on-primary-fixed border border-primary/25 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer max-w-[220px] transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[16px] shrink-0">
+                            share
+                          </span>
+                          <span className="truncate">
+                            แชร์ออเดอร์ · {formatOrderOwnerLabel(order.customerName)}
+                          </span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => onOpenPaymentQr(order)}

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { OrderStatus, PublicOrderShare } from "../types";
 import { subscribePublicOrderShare } from "../services/firestoreService";
 import {
+  buildOrderShareTitle,
   fetchPublicOrderShareFromServer,
+  formatOrderOwnerLabel,
   getPublicShippingLabel,
   isSafePublicImageUrl,
   isValidShareToken,
@@ -107,6 +109,15 @@ export function PublicOrderStatusView({
       unsubscribe();
     };
   }, [shareToken, loadFromServer]);
+
+  useEffect(() => {
+    if (!share || isPreview) return;
+    const prevTitle = document.title;
+    document.title = `${buildOrderShareTitle(share.customerName, share.orderId)} · DénewStock`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [share, isPreview]);
 
   const handleCopyTracking = async () => {
     if (!share?.trackingCode) return;
@@ -254,8 +265,11 @@ export function PublicOrderStatusView({
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[19px] font-bold text-on-surface tabular-nums">
-                  ออเดอร์ #{share.orderId}
+                <span className="inline-flex items-center gap-1.5 text-[13px] font-bold text-primary">
+                  <span className="material-symbols-outlined text-[16px]">
+                    person
+                  </span>
+                  <span>ออเดอร์ของ{formatOrderOwnerLabel(share.customerName)}</span>
                 </span>
                 {isLiveCloud && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container text-[10.5px] font-semibold">
@@ -264,11 +278,10 @@ export function PublicOrderStatusView({
                   </span>
                 )}
               </div>
-              <p className="text-[13px] text-on-surface-variant mt-1 flex items-center gap-1.5 flex-wrap">
-                <span className="font-semibold text-on-surface">
-                  คุณ {share.customerName}
-                </span>
-                <span>·</span>
+              <p className="text-[19px] font-bold text-on-surface tabular-nums mt-0.5">
+                ออเดอร์ #{share.orderId}
+              </p>
+              <p className="text-[12.5px] text-on-surface-variant mt-0.5 flex items-center gap-1.5 flex-wrap">
                 <span>สั่งเมื่อ {share.createdAtLabel}</span>
               </p>
             </div>

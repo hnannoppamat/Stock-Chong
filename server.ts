@@ -37,7 +37,14 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "15mb" }));
+  app.use(
+    express.json({
+      limit: "15mb",
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
@@ -1335,6 +1342,1472 @@ async function startServer() {
     }
   });
 
+  const escapeHtmlAttr = (value: string): string =>
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const forwardedHost = (req.header("x-forwarded-host") || "")
+      .split(",")[0]
+      .trim();
+    const rawHost = forwardedHost || (req.get("host") || "").trim();
+    const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)
+      ? rawHost
+      : "";
+    if (safeHost) {
+      const forwardedProto = (req.header("x-forwarded-proto") || "")
+        .split(",")[0]
+        .trim()
+        .toLowerCase();
+      const isLocal =
+        safeHost.startsWith("localhost") || safeHost.startsWith("127.0.0.1");
+      const proto =
+        forwardedProto === "https" || forwardedProto === "http"
+          ? forwardedProto
+          : isLocal
+            ? "http"
+            : "https";
+      return `${proto}://${safeHost}`;
+    }
+    const envUrl = (process.env.APP_URL || "").trim().replace(/\/$/, "");
+    if (/^https?:\/\/[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(envUrl)) {
+      return envUrl;
+    }
+    return `http://localhost:${PORT}`;
+  };
+
+  // --- LINE Official Account (LINE Messaging API) Notifications & Webhook ---
+  const LINE_TARGET_ID_REGEX = /^[UCR][0-9a-fA-F]{16,63}$/;
+  const LINE_DESTINATIONS_FILE = path.resolve(
+    __dirname,
+    "data",
+    "line-oa-destinations.json"
+  );
+
+  interface StoredLineDestination {
+    id: string;
+    type: "user" | "group" | "room";
+    label: string;
+    lastSeenAt: string;
+  }
+
+  const recentLineDestinationsMap = new Map<string, StoredLineDestination>();
+
+  const loadLineDestinations = async () => {
+    try {
+      const raw = await fs.readFile(LINE_DESTINATIONS_FILE, "utf-8");
+      const parsed = JSON.parse(raw) as StoredLineDestination[];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, 30)) {
+          if (item && typeof item.id === "string" && LINE_TARGET_ID_REGEX.test(item.id)) {
+            recentLineDestinationsMap.set(item.id, item);
+          }
+        }
+      }
+    } catch {
+      // Fresh startup without persisted destinations
+    }
+  };
+
+  const persistLineDestinations = async () => {
+    try {
+      await fs.mkdir(path.dirname(LINE_DESTINATIONS_FILE), { recursive: true });
+      const list = Array.from(recentLineDestinationsMap.values()).slice(0, 30);
+      await fs.writeFile(LINE_DESTINATIONS_FILE, JSON.stringify(list), "utf-8");
+    } catch {
+      // Non-fatal persistence failure
+    }
+  };
+
+  await loadLineDestinations();
+
+  const getLineOaChannelToken = (): string =>
+    (process.env.LINE_OA_CHANNEL_ACCESS_TOKEN || "").trim();
+
+  const getLineOaChannelSecret = (): string =>
+    (process.env.LINE_OA_CHANNEL_SECRET || "").trim();
+
+  const getLineOaEnvTargetId = (): string => {
+    const raw = (process.env.LINE_OA_TARGET_ID || "").trim();
+    return LINE_TARGET_ID_REGEX.test(raw) ? raw : "";
+  };
+
+  const resolveLineTargetId = (requestedTargetId?: string): string => {
+    const clean = typeof requestedTargetId === "string" ? requestedTargetId.trim() : "";
+    if (LINE_TARGET_ID_REGEX.test(clean)) return clean;
+    return getLineOaEnvTargetId();
+  };
+
+  const formatShippingLabelTh = (option?: string): string => {
+    if (option === "store_delivery") return "ส่งถึงหน้าร้าน";
+    if (option === "store_pickup") return "มารับหน้าร้าน";
+    return "ส่งขนส่ง";
+  };
+
+  interface LineOrderAlertPayload {
+    targetId?: string;
+    storeName: string;
+    sourceLabel: string;
+    orderId: string;
+    shareToken?: string;
+    customerName: string;
+    customerPhone?: string;
+    shippingOption?: string;
+    shippingAddress?: string;
+    note?: string;
+    totalThb: number;
+    originUrl: string;
+    items: {
+      name: string;
+      sku: string;
+      colorName?: string;
+      quantity: number;
+      unitPriceThb: number;
+    }[];
+  }
+
+  const sendLineOaPushOrderFlex = async (
+    payload: LineOrderAlertPayload
+  ): Promise<{ ok: boolean; skipped?: boolean; error?: string }> => {
+    const token = getLineOaChannelToken();
+    if (!token) {
+      return {
+        ok: false,
+        skipped: true,
+        error: "ยังไม่ได้ตั้งค่า LINE_OA_CHANNEL_ACCESS_TOKEN ใน Secrets ของเซิร์ฟเวอร์",
+      };
+    }
+
+    const to = resolveLineTargetId(payload.targetId);
+    if (!to) {
+      return {
+        ok: false,
+        skipped: true,
+        error: "ยังไม่ได้ระบุรหัสปลายทาง LINE OA (User ID / Group ID ที่ขึ้นต้นด้วย U หรือ C)",
+      };
+    }
+
+    const totalPieces = payload.items.reduce(
+      (sum, item) => sum + Math.max(1, Number(item.quantity) || 1),
+      0
+    );
+    const formattedTotal = `฿${Math.max(0, Number(payload.totalThb) || 0).toLocaleString("th-TH")}`;
+    const altText = `ออเดอร์ใหม่ #${payload.orderId} · ${payload.customerName} · ${formattedTotal} (${totalPieces} ชิ้น)`.slice(
+      0,
+      390
+    );
+
+    const visibleItems = payload.items.slice(0, 8);
+    const itemRows: Record<string, unknown>[] = visibleItems.map((item) => {
+      const colorText = item.colorName ? ` (${item.colorName})` : "";
+      const lineTotal =
+        Math.max(1, Number(item.quantity) || 1) *
+        Math.max(0, Number(item.unitPriceThb) || 0);
+      return {
+        type: "box",
+        layout: "horizontal",
+        spacing: "sm",
+        contents: [
+          {
+            type: "text",
+            text: `${item.name}${colorText} x${item.quantity}`.slice(0, 80),
+            size: "sm",
+            color: "#334155",
+            flex: 5,
+            wrap: true,
+          },
+          {
+            type: "text",
+            text: `฿${lineTotal.toLocaleString("th-TH")}`,
+            size: "sm",
+            color: "#0f172a",
+            weight: "bold",
+            align: "end",
+            flex: 2,
+          },
+        ],
+      };
+    });
+
+    if (payload.items.length > visibleItems.length) {
+      itemRows.push({
+        type: "text",
+        text: `+ อีก ${payload.items.length - visibleItems.length} รายการ`,
+        size: "xs",
+        color: "#64748b",
+      });
+    }
+
+    const infoRows: Record<string, unknown>[] = [
+      {
+        type: "box",
+        layout: "horizontal",
+        contents: [
+          { type: "text", text: "ลูกค้า", size: "xs", color: "#64748b", flex: 2 },
+          {
+            type: "text",
+            text: payload.customerName.slice(0, 80),
+            size: "sm",
+            color: "#0f172a",
+            weight: "bold",
+            flex: 5,
+            wrap: true,
+          },
+        ],
+      },
+    ];
+
+    if (payload.customerPhone && payload.customerPhone.trim()) {
+      infoRows.push({
+        type: "box",
+        layout: "horizontal",
+        contents: [
+          { type: "text", text: "เบอร์โทร", size: "xs", color: "#64748b", flex: 2 },
+          {
+            type: "text",
+            text: payload.customerPhone.trim().slice(0, 40),
+            size: "sm",
+            color: "#0f172a",
+            flex: 5,
+          },
+        ],
+      });
+    }
+
+    infoRows.push({
+      type: "box",
+      layout: "horizontal",
+      contents: [
+        { type: "text", text: "การจัดส่ง", size: "xs", color: "#64748b", flex: 2 },
+        {
+          type: "text",
+          text: formatShippingLabelTh(payload.shippingOption),
+          size: "sm",
+          color: "#0f172a",
+          flex: 5,
+        },
+      ],
+    });
+
+    if (payload.shippingAddress && payload.shippingAddress.trim()) {
+      infoRows.push({
+        type: "box",
+        layout: "horizontal",
+        contents: [
+          { type: "text", text: "ที่อยู่", size: "xs", color: "#64748b", flex: 2 },
+          {
+            type: "text",
+            text: payload.shippingAddress.trim().slice(0, 220),
+            size: "xs",
+            color: "#334155",
+            flex: 5,
+            wrap: true,
+          },
+        ],
+      });
+    }
+
+    if (payload.note && payload.note.trim()) {
+      infoRows.push({
+        type: "box",
+        layout: "horizontal",
+        contents: [
+          { type: "text", text: "หมายเหตุ", size: "xs", color: "#64748b", flex: 2 },
+          {
+            type: "text",
+            text: payload.note.trim().slice(0, 200),
+            size: "xs",
+            color: "#9a3412",
+            flex: 5,
+            wrap: true,
+          },
+        ],
+      });
+    }
+
+    const actionUrl =
+      payload.shareToken && PUBLIC_SHARE_TOKEN_REGEX.test(payload.shareToken)
+        ? `${payload.originUrl}/?track=${encodeURIComponent(payload.shareToken)}`
+        : `${payload.originUrl}/`;
+    const isHttpsActionUrl = actionUrl.startsWith("https://");
+
+    const flexBubble: Record<string, unknown> = {
+      type: "bubble",
+      size: "mega",
+      header: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#FFC2DA",
+        paddingAll: "16px",
+        contents: [
+          {
+            type: "text",
+            text: `${payload.storeName.slice(0, 40)} · ${payload.sourceLabel.slice(0, 30)}`,
+            size: "xs",
+            color: "#781A44",
+            weight: "bold",
+          },
+          {
+            type: "text",
+            text: `ออเดอร์ใหม่ #${payload.orderId}`,
+            size: "lg",
+            color: "#781A44",
+            weight: "bold",
+            margin: "xs",
+          },
+        ],
+      },
+      body: {
+        type: "box",
+        layout: "vertical",
+        spacing: "md",
+        paddingAll: "16px",
+        contents: [
+          {
+            type: "box",
+            layout: "vertical",
+            spacing: "xs",
+            contents: infoRows,
+          },
+          { type: "separator", color: "#E2E8F0" },
+          {
+            type: "text",
+            text: `รายการสินค้า (${totalPieces} ชิ้น)`,
+            size: "xs",
+            weight: "bold",
+            color: "#64748b",
+          },
+          {
+            type: "box",
+            layout: "vertical",
+            spacing: "xs",
+            contents: itemRows,
+          },
+          { type: "separator", color: "#E2E8F0" },
+          {
+            type: "box",
+            layout: "horizontal",
+            contents: [
+              {
+                type: "text",
+                text: "ยอดรวมสุทธิ",
+                size: "sm",
+                weight: "bold",
+                color: "#0f172a",
+              },
+              {
+                type: "text",
+                text: formattedTotal,
+                size: "lg",
+                weight: "bold",
+                color: "#C94D7F",
+                align: "end",
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    if (isHttpsActionUrl) {
+      flexBubble.footer = {
+        type: "box",
+        layout: "vertical",
+        paddingAll: "12px",
+        contents: [
+          {
+            type: "button",
+            style: "primary",
+            color: "#C94D7F",
+            height: "sm",
+            action: {
+              type: "uri",
+              label: payload.shareToken ? "เปิดดูสถานะออเดอร์" : "เปิดแอป DénewStock",
+              uri: actionUrl,
+            },
+          },
+        ],
+      };
+    }
+
+    try {
+      const response = await fetch("https://api.line.me/v2/bot/message/push", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          to,
+          messages: [
+            {
+              type: "flex",
+              altText,
+              contents: flexBubble,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        return {
+          ok: false,
+          error: `LINE API ตอบกลับสถานะ ${response.status}${errBody ? `: ${errBody.slice(0, 140)}` : ""}`,
+        };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "เชื่อมต่อ LINE Messaging API ไม่สำเร็จ" };
+    }
+  };
+
+  // LINE OA Webhook: captures User ID / Group ID and replies to "/id"
+  app.post("/api/line/webhook", async (req, res) => {
+    const channelSecret = getLineOaChannelSecret();
+    if (channelSecret) {
+      const sigHeader = (req.header("x-line-signature") || "").trim();
+      const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+      if (!sigHeader || !rawBody) {
+        res.status(401).json({ ok: false, error: "Invalid LINE signature" });
+        return;
+      }
+      const expectedSig = crypto
+        .createHmac("sha256", channelSecret)
+        .update(rawBody)
+        .digest("base64");
+      const a = Buffer.from(sigHeader);
+      const b = Buffer.from(expectedSig);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(401).json({ ok: false, error: "Signature mismatch" });
+        return;
+      }
+    }
+
+    const events = Array.isArray(req.body?.events) ? req.body.events : [];
+    const nowLabel = new Date().toLocaleString("th-TH", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    let updated = false;
+    const token = getLineOaChannelToken();
+
+    for (const evt of events.slice(0, 20)) {
+      if (!evt || typeof evt !== "object") continue;
+      const source = (evt as { source?: Record<string, unknown> }).source;
+      if (!source || typeof source !== "object") continue;
+
+      let destId = "";
+      let destType: "user" | "group" | "room" = "user";
+      let destLabel = "แชทส่วนตัว LINE";
+
+      if (typeof source.groupId === "string" && LINE_TARGET_ID_REGEX.test(source.groupId)) {
+        destId = source.groupId;
+        destType = "group";
+        destLabel = `กลุ่ม LINE (${destId.slice(0, 6)}...${destId.slice(-4)})`;
+      } else if (typeof source.roomId === "string" && LINE_TARGET_ID_REGEX.test(source.roomId)) {
+        destId = source.roomId;
+        destType = "room";
+        destLabel = `ห้องแชท LINE (${destId.slice(0, 6)}...${destId.slice(-4)})`;
+      } else if (typeof source.userId === "string" && LINE_TARGET_ID_REGEX.test(source.userId)) {
+        destId = source.userId;
+        destType = "user";
+        destLabel = `บัญชี LINE (${destId.slice(0, 6)}...${destId.slice(-4)})`;
+      }
+
+      if (destId) {
+        recentLineDestinationsMap.delete(destId);
+        recentLineDestinationsMap.set(destId, {
+          id: destId,
+          type: destType,
+          label: destLabel,
+          lastSeenAt: nowLabel,
+        });
+        updated = true;
+
+        const msg = (evt as { message?: { type?: string; text?: string }; replyToken?: string }).message;
+        const replyToken = (evt as { replyToken?: string }).replyToken;
+        const text = typeof msg?.text === "string" ? msg.text.trim().toLowerCase() : "";
+        if (
+          token &&
+          typeof replyToken === "string" &&
+          replyToken.length > 0 &&
+          (text === "/id" || text === "id" || text === "เช็คไอดี" || text === "เช็กไอดี")
+        ) {
+          void fetch("https://api.line.me/v2/bot/message/reply", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              replyToken,
+              messages: [
+                {
+                  type: "text",
+                  text: `รหัสปลายทางสำหรับเชื่อมแจ้งเตือน DénewStock (${destType === "group" ? "Group ID" : "User ID"}):\n${destId}`,
+                },
+              ],
+            }),
+            signal: AbortSignal.timeout(6000),
+          }).catch(() => {});
+        }
+      }
+    }
+
+    if (updated) {
+      await persistLineDestinations();
+    }
+    res.status(200).json({ ok: true });
+  });
+
+  app.get("/api/line-oa/status", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const origin = resolveRequestOrigin(req);
+    const envTargetId = getLineOaEnvTargetId();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      tokenConfigured: getLineOaChannelToken().length > 0,
+      secretConfigured: getLineOaChannelSecret().length > 0,
+      envTargetId,
+      webhookUrl: `${origin}/api/line/webhook`,
+      recentDestinations: Array.from(recentLineDestinationsMap.values()).reverse(),
+    });
+  });
+
+  app.post("/api/line-oa/test", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const body = req.body as { targetId?: string; storeName?: string };
+    const result = await sendLineOaPushOrderFlex({
+      targetId: typeof body?.targetId === "string" ? body.targetId : "",
+      storeName:
+        typeof body?.storeName === "string" && body.storeName.trim()
+          ? body.storeName.trim().slice(0, 80)
+          : "DénewStock",
+      sourceLabel: "ทดสอบเชื่อมต่อสำเร็จ",
+      orderId: "TEST-001",
+      customerName: "ทดสอบการแจ้งเตือน LINE OA",
+      customerPhone: "081-234-5678",
+      shippingOption: "carrier",
+      shippingAddress: "ระบบพร้อมส่งแจ้งเตือนออเดอร์ใหม่ทุกครั้งอัตโนมัติ",
+      totalThb: 590,
+      originUrl: resolveRequestOrigin(req),
+      items: [
+        {
+          name: "กระเป๋าแฟชั่นตัวอย่าง (ทดสอบระบบ)",
+          sku: "TEST-SKU",
+          colorName: "ชมพูพาสเทล",
+          quantity: 1,
+          unitPriceThb: 590,
+        },
+      ],
+    });
+
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      message: "ส่งข้อความทดสอบไปยัง LINE OA เรียบร้อยแล้ว กรุณาตรวจสอบในแอป LINE",
+    });
+  });
+
+  app.post("/api/line-oa/notify-order", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const body = req.body as Partial<LineOrderAlertPayload>;
+    if (!body || typeof body.orderId !== "string" || !Array.isArray(body.items) || body.items.length === 0) {
+      res.status(400).json({ ok: false, error: "ข้อมูลออเดอร์ไม่ครบถ้วน" });
+      return;
+    }
+
+    const result = await sendLineOaPushOrderFlex({
+      targetId: typeof body.targetId === "string" ? body.targetId : "",
+      storeName:
+        typeof body.storeName === "string" && body.storeName.trim()
+          ? body.storeName.trim().slice(0, 80)
+          : "DénewStock",
+      sourceLabel:
+        typeof body.sourceLabel === "string" && body.sourceLabel.trim()
+          ? body.sourceLabel.trim().slice(0, 40)
+          : "ออเดอร์ใหม่จากหน้าร้าน",
+      orderId: body.orderId.trim().slice(0, 64),
+      shareToken: typeof body.shareToken === "string" ? body.shareToken.trim() : "",
+      customerName:
+        typeof body.customerName === "string" && body.customerName.trim()
+          ? body.customerName.trim().slice(0, 120)
+          : "ลูกค้าทั่วไป",
+      customerPhone: typeof body.customerPhone === "string" ? body.customerPhone : "",
+      shippingOption: typeof body.shippingOption === "string" ? body.shippingOption : "carrier",
+      shippingAddress: typeof body.shippingAddress === "string" ? body.shippingAddress : "",
+      note: typeof body.note === "string" ? body.note : "",
+      totalThb: Math.max(0, Math.min(10_000_000, Number(body.totalThb) || 0)),
+      originUrl: resolveRequestOrigin(req),
+      items: body.items.slice(0, 20).map((item) => ({
+        name: String(item.name || "สินค้า").slice(0, 120),
+        sku: String(item.sku || "SKU").slice(0, 64),
+        colorName: typeof item.colorName === "string" ? item.colorName.slice(0, 40) : undefined,
+        quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
+        unitPriceThb: Math.max(0, Number(item.unitPriceThb) || 0),
+      })),
+    });
+
+    res.json(result);
+  });
+
+  // --- Public Customer Storefront Catalogs & Incoming Self-Orders ---
+  const PUBLIC_SHOPS_FILE = path.resolve(__dirname, "data", "public-shops.json");
+  const PUBLIC_SHOP_ORDERS_FILE = path.resolve(
+    __dirname,
+    "data",
+    "public-shop-orders.json"
+  );
+
+  interface StoredPublicShopProduct {
+    id: string;
+    name: string;
+    sku: string;
+    category: string;
+    stock: number;
+    sellPriceThb: number;
+    imageUrl?: string;
+    colors?: { name: string; hex: string; stock?: number; imageUrl?: string }[];
+  }
+
+  interface StoredPublicShopRecord {
+    shopToken: string;
+    verifiedOwnerUid: string;
+    storeName: string;
+    enabled: boolean;
+    promptPayId?: string;
+    promptPayName?: string;
+    shopWelcomeNote?: string;
+    categories: string[];
+    products: StoredPublicShopProduct[];
+    updatedAtLabel: string;
+    lineOaTargetId?: string;
+    lineOaNotifyEnabled: boolean;
+    updatedAtMs: number;
+  }
+
+  interface StoredIncomingShopOrder {
+    orderId: string;
+    shopToken: string;
+    ownerUid: string;
+    shareToken: string;
+    customerName: string;
+    customerPhone: string;
+    customerLineId?: string;
+    shippingOption: "store_delivery" | "carrier" | "store_pickup";
+    shippingAddress?: string;
+    note?: string;
+    totalThb: number;
+    status: "new" | "imported" | "rejected";
+    createdAtLabel: string;
+    items: {
+      productId: string;
+      name: string;
+      sku: string;
+      quantity: number;
+      unitPriceThb: number;
+      imageUrl?: string;
+      colorName?: string;
+      colorHex?: string;
+    }[];
+  }
+
+  const publicShopsMap = new Map<string, StoredPublicShopRecord>();
+  const publicShopOrdersMap = new Map<string, StoredIncomingShopOrder[]>();
+  const shopOrderRateLimitMap = new Map<string, { count: number; resetAt: number }>();
+
+  const loadPublicShops = async () => {
+    try {
+      const raw = await fs.readFile(PUBLIC_SHOPS_FILE, "utf-8");
+      const parsed = JSON.parse(raw) as StoredPublicShopRecord[];
+      if (Array.isArray(parsed)) {
+        for (const shop of parsed.slice(0, 200)) {
+          if (shop && PUBLIC_SHARE_TOKEN_REGEX.test(shop.shopToken)) {
+            publicShopsMap.set(shop.shopToken, shop);
+          }
+        }
+      }
+    } catch {
+      // Fresh start
+    }
+    try {
+      const rawOrders = await fs.readFile(PUBLIC_SHOP_ORDERS_FILE, "utf-8");
+      const parsedOrders = JSON.parse(rawOrders) as Record<
+        string,
+        StoredIncomingShopOrder[]
+      >;
+      if (parsedOrders && typeof parsedOrders === "object") {
+        for (const [token, list] of Object.entries(parsedOrders)) {
+          if (PUBLIC_SHARE_TOKEN_REGEX.test(token) && Array.isArray(list)) {
+            publicShopOrdersMap.set(token, list.slice(0, 200));
+          }
+        }
+      }
+    } catch {
+      // Fresh start
+    }
+  };
+
+  const persistPublicShops = async () => {
+    try {
+      await fs.mkdir(path.dirname(PUBLIC_SHOPS_FILE), { recursive: true });
+      await fs.writeFile(
+        PUBLIC_SHOPS_FILE,
+        JSON.stringify(Array.from(publicShopsMap.values()).slice(0, 200)),
+        "utf-8"
+      );
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const persistPublicShopOrders = async () => {
+    try {
+      await fs.mkdir(path.dirname(PUBLIC_SHOP_ORDERS_FILE), { recursive: true });
+      const obj: Record<string, StoredIncomingShopOrder[]> = {};
+      for (const [token, list] of publicShopOrdersMap.entries()) {
+        obj[token] = list.slice(0, 200);
+      }
+      await fs.writeFile(PUBLIC_SHOP_ORDERS_FILE, JSON.stringify(obj), "utf-8");
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  await loadPublicShops();
+
+  app.put("/api/public-shop/:shopToken", async (req, res) => {
+    const shopToken = (req.params.shopToken || "").trim();
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken)) {
+      res.status(400).json({ ok: false, error: "รหัสลิงก์หน้าร้านไม่ถูกต้อง" });
+      return;
+    }
+
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const existing = publicShopsMap.get(shopToken);
+    if (existing && existing.verifiedOwnerUid !== verified.uid) {
+      res.status(403).json({ ok: false, error: "ไม่มีสิทธิ์แก้ไขหน้าร้านนี้" });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const rawProducts = Array.isArray(body.products) ? body.products : [];
+    const safeProducts: StoredPublicShopProduct[] = rawProducts
+      .slice(0, 120)
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+      .map((p) => {
+        const clean: StoredPublicShopProduct = {
+          id: String(p.id || "").trim().slice(0, 128),
+          name: String(p.name || "สินค้า").trim().slice(0, 160) || "สินค้า",
+          sku: String(p.sku || "SKU").trim().slice(0, 64) || "SKU",
+          category: String(p.category || "ทั่วไป").trim().slice(0, 80) || "ทั่วไป",
+          stock: Math.max(0, Math.min(1_000_000, Math.round(Number(p.stock) || 0))),
+          sellPriceThb: Math.max(
+            0,
+            Math.min(10_000_000, Number((Number(p.sellPriceThb) || 0).toFixed(2)))
+          ),
+        };
+        if (typeof p.imageUrl === "string" && isSafePublicShareImage(p.imageUrl)) {
+          clean.imageUrl = p.imageUrl.trim();
+        }
+        if (Array.isArray(p.colors)) {
+          const colors = p.colors
+            .slice(0, 20)
+            .filter(
+              (c): c is Record<string, unknown> =>
+                Boolean(c && typeof c === "object" && typeof c.name === "string" && c.name.trim())
+            )
+            .map((c) => {
+              const colorObj: {
+                name: string;
+                hex: string;
+                stock?: number;
+                imageUrl?: string;
+              } = {
+                name: String(c.name).trim().slice(0, 40),
+                hex:
+                  typeof c.hex === "string" && c.hex.trim()
+                    ? c.hex.trim().slice(0, 16)
+                    : "#94a3b8",
+              };
+              if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
+                colorObj.stock = Math.max(0, Math.min(1_000_000, Math.round(c.stock)));
+              }
+              if (typeof c.imageUrl === "string" && isSafePublicShareImage(c.imageUrl)) {
+                colorObj.imageUrl = c.imageUrl.trim();
+              }
+              return colorObj;
+            });
+          if (colors.length > 0) clean.colors = colors;
+        }
+        return clean;
+      })
+      .filter((p) => p.id.length > 0);
+
+    const record: StoredPublicShopRecord = {
+      shopToken,
+      verifiedOwnerUid: verified.uid,
+      storeName:
+        (typeof body.storeName === "string" ? body.storeName.trim() : "").slice(0, 80) ||
+        "DénewStock",
+      enabled: body.enabled !== false,
+      promptPayId:
+        typeof body.promptPayId === "string" && body.promptPayId.trim()
+          ? body.promptPayId.trim().slice(0, 20)
+          : undefined,
+      promptPayName:
+        typeof body.promptPayName === "string" && body.promptPayName.trim()
+          ? body.promptPayName.trim().slice(0, 80)
+          : undefined,
+      shopWelcomeNote:
+        typeof body.shopWelcomeNote === "string" && body.shopWelcomeNote.trim()
+          ? body.shopWelcomeNote.trim().slice(0, 240)
+          : undefined,
+      categories: Array.isArray(body.categories)
+        ? body.categories
+            .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+            .map((c) => c.trim().slice(0, 80))
+            .slice(0, 40)
+        : [],
+      products: safeProducts,
+      updatedAtLabel:
+        (typeof body.updatedAtLabel === "string" ? body.updatedAtLabel.trim() : "").slice(0, 60) ||
+        "อัปเดตล่าสุด",
+      lineOaTargetId:
+        typeof body.lineOaTargetId === "string" &&
+        LINE_TARGET_ID_REGEX.test(body.lineOaTargetId.trim())
+          ? body.lineOaTargetId.trim()
+          : undefined,
+      lineOaNotifyEnabled: body.lineOaNotifyEnabled !== false,
+      updatedAtMs: Date.now(),
+    };
+
+    publicShopsMap.set(shopToken, record);
+    await persistPublicShops();
+    res.json({ ok: true, shopToken });
+  });
+
+  app.get("/api/public-shop/:shopToken", (req, res) => {
+    const shopToken = (req.params.shopToken || "").trim();
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken)) {
+      res.status(400).json({ ok: false, error: "ลิงก์หน้าร้านไม่ถูกต้อง" });
+      return;
+    }
+    const record = publicShopsMap.get(shopToken);
+    if (!record) {
+      res.status(404).json({ ok: false, error: "ไม่พบหน้าร้านออนไลน์นี้" });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      shop: {
+        shopToken: record.shopToken,
+        ownerUid: "",
+        storeName: record.storeName,
+        enabled: record.enabled,
+        promptPayId: record.promptPayId,
+        promptPayName: record.promptPayName,
+        shopWelcomeNote: record.shopWelcomeNote,
+        categories: record.categories,
+        products: record.products,
+        updatedAtLabel: record.updatedAtLabel,
+      },
+    });
+  });
+
+  app.post("/api/public-shop/:shopToken/orders", async (req, res) => {
+    const shopToken = (req.params.shopToken || "").trim();
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken)) {
+      res.status(400).json({ ok: false, error: "ลิงก์ร้านค้าไม่ถูกต้อง" });
+      return;
+    }
+
+    // Per-IP spam protection: max 12 submissions per minute
+    const ipKey = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 64);
+    const nowMs = Date.now();
+    const rate = shopOrderRateLimitMap.get(ipKey);
+    if (!rate || rate.resetAt < nowMs) {
+      shopOrderRateLimitMap.set(ipKey, { count: 1, resetAt: nowMs + 60_000 });
+    } else if (rate.count >= 12) {
+      res.status(429).json({
+        ok: false,
+        error: "ส่งคำสั่งซื้อถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const shop = publicShopsMap.get(shopToken);
+    if (!shop) {
+      res.status(404).json({ ok: false, error: "ไม่พบหน้าร้านค้านี้" });
+      return;
+    }
+    if (!shop.enabled) {
+      res.status(403).json({
+        ok: false,
+        error: "ขณะนี้ร้านปิดรับออเดอร์ผ่านลิงก์ชั่วคราว กรุณาติดต่อร้านโดยตรง",
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const customerName =
+      typeof body.customerName === "string" ? body.customerName.trim().slice(0, 120) : "";
+    const customerPhone =
+      typeof body.customerPhone === "string" ? body.customerPhone.trim().slice(0, 40) : "";
+    const customerLineId =
+      typeof body.customerLineId === "string" && body.customerLineId.trim()
+        ? body.customerLineId.trim().slice(0, 80)
+        : undefined;
+    const shippingOption: "store_delivery" | "carrier" | "store_pickup" =
+      body.shippingOption === "store_delivery" || body.shippingOption === "store_pickup"
+        ? body.shippingOption
+        : "carrier";
+    const shippingAddress =
+      typeof body.shippingAddress === "string" && body.shippingAddress.trim()
+        ? body.shippingAddress.trim().slice(0, 400)
+        : undefined;
+    const note =
+      typeof body.note === "string" && body.note.trim()
+        ? body.note.trim().slice(0, 500)
+        : undefined;
+
+    if (customerName.length < 1) {
+      res.status(400).json({ ok: false, error: "กรุณาระบุชื่อผู้สั่งซื้อ" });
+      return;
+    }
+    if (customerPhone.length < 6) {
+      res.status(400).json({ ok: false, error: "กรุณาระบุเบอร์โทรศัพท์ติดต่อ" });
+      return;
+    }
+    if (shippingOption !== "store_pickup" && !shippingAddress) {
+      res.status(400).json({ ok: false, error: "กรุณาระบุที่อยู่สำหรับจัดส่ง" });
+      return;
+    }
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 50) {
+      res.status(400).json({ ok: false, error: "กรุณาเลือกสินค้าอย่างน้อย 1 รายการ" });
+      return;
+    }
+
+    // Validate items & compute authoritative price strictly against server catalog
+    const validatedItems: StoredIncomingShopOrder["items"] = [];
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== "object") continue;
+      const itemObj = raw as Record<string, unknown>;
+      const productId = typeof itemObj.productId === "string" ? itemObj.productId.trim() : "";
+      const colorName =
+        typeof itemObj.colorName === "string" && itemObj.colorName.trim()
+          ? itemObj.colorName.trim().slice(0, 40)
+          : undefined;
+      const quantity = Math.round(Number(itemObj.quantity) || 0);
+      if (!productId || quantity < 1 || quantity > 999) continue;
+
+      const product = shop.products.find((p) => p.id === productId);
+      if (!product) {
+        res.status(400).json({
+          ok: false,
+          error: "มีสินค้าบางรายการไม่พร้อมจำหน่าย กรุณารีเฟรชหน้าเว็บ",
+        });
+        return;
+      }
+
+      let matchedColorHex: string | undefined;
+      let matchedImage = product.imageUrl;
+      let availableStock = product.stock;
+
+      if (colorName && Array.isArray(product.colors) && product.colors.length > 0) {
+        const variant = product.colors.find((c) => c.name === colorName);
+        if (variant) {
+          matchedColorHex = variant.hex;
+          if (variant.imageUrl) matchedImage = variant.imageUrl;
+          if (typeof variant.stock === "number") {
+            availableStock = variant.stock;
+          }
+        }
+      }
+
+      if (availableStock < quantity) {
+        res.status(400).json({
+          ok: false,
+          error: `สินค้า "${product.name}${colorName ? ` (${colorName})` : ""}" คงเหลือ ${availableStock} ชิ้น ไม่พอตามจำนวนที่สั่ง`,
+        });
+        return;
+      }
+
+      validatedItems.push({
+        productId: product.id,
+        name: product.name,
+        sku: product.sku,
+        quantity,
+        unitPriceThb: product.sellPriceThb,
+        ...(matchedImage ? { imageUrl: matchedImage } : {}),
+        ...(colorName ? { colorName } : {}),
+        ...(matchedColorHex ? { colorHex: matchedColorHex } : {}),
+      });
+    }
+
+    if (validatedItems.length === 0) {
+      res.status(400).json({ ok: false, error: "ไม่พบรายการสินค้าที่ถูกต้อง" });
+      return;
+    }
+
+    // Reserve stock in server's cached storefront catalog immediately
+    for (const ordered of validatedItems) {
+      const product = shop.products.find((p) => p.id === ordered.productId);
+      if (!product) continue;
+      if (ordered.colorName && Array.isArray(product.colors) && product.colors.length > 0) {
+        const variant = product.colors.find((c) => c.name === ordered.colorName);
+        if (variant && typeof variant.stock === "number") {
+          variant.stock = Math.max(0, variant.stock - ordered.quantity);
+          product.stock = product.colors.reduce(
+            (sum, c) => sum + (typeof c.stock === "number" ? c.stock : 0),
+            0
+          );
+          continue;
+        }
+      }
+      product.stock = Math.max(0, product.stock - ordered.quantity);
+    }
+
+    const totalThb = Number(
+      validatedItems
+        .reduce((sum, item) => sum + item.quantity * item.unitPriceThb, 0)
+        .toFixed(2)
+    );
+    const orderId = `WEB-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+    const shareToken = `ord_${crypto.randomBytes(18).toString("base64url")}`;
+    const createdAtLabel = new Date().toLocaleTimeString("th-TH", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const incomingOrder: StoredIncomingShopOrder = {
+      orderId,
+      shopToken,
+      ownerUid: shop.verifiedOwnerUid,
+      shareToken,
+      customerName,
+      customerPhone,
+      ...(customerLineId ? { customerLineId } : {}),
+      shippingOption,
+      ...(shippingAddress ? { shippingAddress } : {}),
+      ...(note ? { note } : {}),
+      totalThb,
+      status: "new",
+      createdAtLabel,
+      items: validatedItems,
+    };
+
+    const existingList = publicShopOrdersMap.get(shopToken) || [];
+    publicShopOrdersMap.set(shopToken, [incomingOrder, ...existingList].slice(0, 200));
+
+    // Also create immediate tracking status record so customer's ?track=... works right away
+    publicOrderSharesMap.set(shareToken, {
+      share: {
+        shareToken,
+        orderId,
+        storeName: shop.storeName,
+        customerName,
+        orderType: shippingOption === "store_pickup" ? "walk_in" : "delivery",
+        status: "pending",
+        totalThb,
+        createdAtLabel,
+        updatedAtLabel: createdAtLabel,
+        shippingOption,
+        items: validatedItems.map((i) => ({
+          name: i.name,
+          sku: i.sku,
+          quantity: i.quantity,
+          unitPriceThb: i.unitPriceThb,
+          picked: false,
+          ...(i.imageUrl ? { imageUrl: i.imageUrl } : {}),
+          ...(i.colorName ? { colorName: i.colorName } : {}),
+          ...(i.colorHex ? { colorHex: i.colorHex } : {}),
+        })),
+      },
+      verifiedOwnerUid: shop.verifiedOwnerUid,
+      updatedAtMs: Date.now(),
+    });
+
+    await Promise.all([
+      persistPublicShops(),
+      persistPublicShopOrders(),
+      persistPublicOrderShares(),
+    ]);
+
+    // Immediately notify LINE OA on every new customer order!
+    let lineNotified = false;
+    if (shop.lineOaNotifyEnabled) {
+      const lineRes = await sendLineOaPushOrderFlex({
+        targetId: shop.lineOaTargetId,
+        storeName: shop.storeName,
+        sourceLabel: "ลิงก์สั่งซื้อลูกค้า",
+        orderId,
+        shareToken,
+        customerName,
+        customerPhone,
+        shippingOption,
+        shippingAddress,
+        note,
+        totalThb,
+        originUrl: resolveRequestOrigin(req),
+        items: validatedItems,
+      });
+      lineNotified = lineRes.ok;
+    }
+
+    res.status(201).json({
+      ok: true,
+      order: incomingOrder,
+      lineNotified,
+      storeName: shop.storeName,
+      promptPayId: shop.promptPayId,
+      promptPayName: shop.promptPayName,
+    });
+  });
+
+  app.get("/api/public-shop/:shopToken/orders", async (req, res) => {
+    const shopToken = (req.params.shopToken || "").trim();
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken)) {
+      res.status(400).json({ ok: false, error: "รหัสหน้าร้านไม่ถูกต้อง" });
+      return;
+    }
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const shop = publicShopsMap.get(shopToken);
+    if (shop && shop.verifiedOwnerUid !== verified.uid) {
+      res.status(403).json({ ok: false, error: "ไม่มีสิทธิ์ดูออเดอร์ของร้านนี้" });
+      return;
+    }
+    const list = (publicShopOrdersMap.get(shopToken) || []).filter(
+      (o) => o.status === "new" && o.ownerUid === verified.uid
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, orders: list });
+  });
+
+  app.post("/api/public-shop/:shopToken/orders/:orderId/imported", async (req, res) => {
+    const shopToken = (req.params.shopToken || "").trim();
+    const orderId = (req.params.orderId || "").trim();
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken) || !orderId) {
+      res.status(400).json({ ok: false, error: "พารามิเตอร์ไม่ถูกต้อง" });
+      return;
+    }
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const list = publicShopOrdersMap.get(shopToken) || [];
+    let changed = false;
+    for (const item of list) {
+      if (item.orderId === orderId && item.ownerUid === verified.uid) {
+        item.status = "imported";
+        changed = true;
+      }
+    }
+    if (changed) {
+      await persistPublicShopOrders();
+    }
+    res.json({ ok: true });
+  });
+
+  let cachedFirebaseAppletConfig: {
+    projectId: string;
+    firestoreDatabaseId: string;
+  } | null = null;
+  try {
+    const cfgRaw = await fs.readFile(
+      path.resolve(__dirname, "firebase-applet-config.json"),
+      "utf-8"
+    );
+    const cfgParsed = JSON.parse(cfgRaw) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    if (cfgParsed.projectId) {
+      cachedFirebaseAppletConfig = {
+        projectId: cfgParsed.projectId,
+        firestoreDatabaseId: cfgParsed.firestoreDatabaseId || "(default)",
+      };
+    }
+  } catch {
+    cachedFirebaseAppletConfig = null;
+  }
+
+  const formatShareOwnerLabelServer = (name: string): string => {
+    const clean = (name || "").trim();
+    if (!clean) return "ลูกค้า";
+    if (/^(คุณ|พี่|น้อง|ร้าน|บจก\.|หจก\.|บริษัท)/u.test(clean)) {
+      return clean;
+    }
+    return `คุณ${clean}`;
+  };
+
+  const ORDER_STATUS_TH_LABEL: Record<string, string> = {
+    pending: "รับออเดอร์แล้ว",
+    packing: "กำลังแพ็คสินค้า",
+    ready_to_ship: "แพ็คเสร็จ รอจัดส่ง",
+    shipped: "จัดส่งแล้ว",
+  };
+
+  const resolvePublicOrderShareForMeta = async (
+    trackToken: string
+  ): Promise<{
+    orderId: string;
+    storeName: string;
+    customerName: string;
+    status: string;
+    totalThb: number;
+    itemCount: number;
+  } | null> => {
+    const cached = publicOrderSharesMap.get(trackToken);
+    if (cached) {
+      const share = cached.share;
+      const itemCount = share.items.reduce(
+        (sum, item) => sum + (Number(item.quantity) || 0),
+        0
+      );
+      return {
+        orderId: share.orderId,
+        storeName: share.storeName || "DénewStock",
+        customerName: share.customerName || "ลูกค้า",
+        status: share.status || "pending",
+        totalThb: Number(share.totalThb) || 0,
+        itemCount,
+      };
+    }
+
+    if (!cachedFirebaseAppletConfig) return null;
+    try {
+      const { projectId, firestoreDatabaseId } = cachedFirebaseAppletConfig;
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(
+        firestoreDatabaseId
+      )}/documents/publicOrderShares/${encodeURIComponent(trackToken)}`;
+      const resp = await fetch(docUrl, { signal: AbortSignal.timeout(1800) });
+      if (!resp.ok) return null;
+      const docJson = (await resp.json()) as {
+        fields?: Record<
+          string,
+          {
+            stringValue?: string;
+            integerValue?: string;
+            doubleValue?: number;
+            arrayValue?: {
+              values?: Array<{
+                mapValue?: {
+                  fields?: Record<
+                    string,
+                    { integerValue?: string; doubleValue?: number }
+                  >;
+                };
+              }>;
+            };
+          }
+        >;
+      };
+      const fields = docJson.fields;
+      if (!fields) return null;
+      const orderId = fields.orderId?.stringValue || "";
+      const customerName = fields.customerName?.stringValue || "ลูกค้า";
+      const storeName = fields.storeName?.stringValue || "DénewStock";
+      const status = fields.status?.stringValue || "pending";
+      const totalThb = Number(
+        fields.totalThb?.doubleValue ?? fields.totalThb?.integerValue ?? 0
+      );
+      const values = fields.items?.arrayValue?.values || [];
+      const itemCount = values.reduce((sum, v) => {
+        const qtyField = v.mapValue?.fields?.quantity;
+        const qty = Number(qtyField?.integerValue ?? qtyField?.doubleValue ?? 1);
+        return sum + (Number.isFinite(qty) && qty > 0 ? qty : 1);
+      }, 0);
+      if (!orderId) return null;
+      return {
+        orderId,
+        storeName,
+        customerName,
+        status,
+        totalThb: Number.isFinite(totalThb) ? totalThb : 0,
+        itemCount: itemCount > 0 ? itemCount : values.length,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const injectShareMetaTags = async (
+    html: string,
+    req: express.Request
+  ): Promise<string> => {
+    const origin = resolveRequestOrigin(req);
+    const ogImagePath = "/og-preview.jpg?v=2";
+    const absoluteOgImage = `${origin}${ogImagePath}`;
+
+    const rawTrack =
+      typeof req.query.track === "string" ? req.query.track.trim() : "";
+    const hasValidTrack = PUBLIC_SHARE_TOKEN_REGEX.test(rawTrack);
+    const trackedMeta = hasValidTrack
+      ? await resolvePublicOrderShareForMeta(rawTrack)
+      : null;
+
+    const rawShop =
+      typeof req.query.shop === "string" ? req.query.shop.trim() : "";
+    const hasValidShop = PUBLIC_SHARE_TOKEN_REGEX.test(rawShop);
+    const shopRecord = hasValidShop ? publicShopsMap.get(rawShop) : undefined;
+
+    const canonicalUrl = hasValidTrack
+      ? `${origin}/?track=${encodeURIComponent(rawTrack)}`
+      : hasValidShop
+        ? `${origin}/?shop=${encodeURIComponent(rawShop)}`
+        : `${origin}/`;
+
+    let result = html.replaceAll(
+      `content="${ogImagePath}"`,
+      `content="${escapeHtmlAttr(absoluteOgImage)}"`
+    );
+    result = result.replaceAll(
+      `"image": "${ogImagePath}"`,
+      `"image": "${escapeHtmlAttr(absoluteOgImage)}"`
+    );
+
+    if (trackedMeta) {
+      const ownerLabel = formatShareOwnerLabelServer(trackedMeta.customerName);
+      const statusLabel =
+        ORDER_STATUS_TH_LABEL[trackedMeta.status] || "ตรวจสอบสถานะล่าสุด";
+      const customTitle = `ออเดอร์ของ${ownerLabel} (#${trackedMeta.orderId}) · DénewStock`;
+      const customDesc = `สรุปออเดอร์ของ${ownerLabel} · ${trackedMeta.itemCount} ชิ้น · ยอดรวม ฿${trackedMeta.totalThb.toLocaleString("th-TH")} · สถานะ: ${statusLabel} · ร้าน ${trackedMeta.storeName}`;
+      const safeTitle = escapeHtmlAttr(customTitle);
+      const safeDesc = escapeHtmlAttr(customDesc);
+
+      result = result
+        .replace(/<title>[^<]*<\/title>/, `<title>${safeTitle}</title>`)
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="description" content="${safeDesc}" />`
+        )
+        .replace(
+          /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:title" content="${safeTitle}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:title" content="${safeTitle}" />`
+        )
+        .replace(
+          /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:description" content="${safeDesc}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:description" content="${safeDesc}" />`
+        );
+    } else if (shopRecord) {
+      const inStockCount = shopRecord.products.filter((p) => p.stock > 0).length;
+      const customTitle = `สั่งซื้อสินค้าออนไลน์ — ${shopRecord.storeName} (DénewStock)`;
+      const customDesc = `เลือกชมสินค้าพร้อมส่ง ${inStockCount} รุ่น เช็กสีพร้อมส่งและกดสั่งออเดอร์ได้ทันที ส่งตรงถึงร้าน ${shopRecord.storeName}`;
+      const safeTitle = escapeHtmlAttr(customTitle);
+      const safeDesc = escapeHtmlAttr(customDesc);
+
+      result = result
+        .replace(/<title>[^<]*<\/title>/, `<title>${safeTitle}</title>`)
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="description" content="${safeDesc}" />`
+        )
+        .replace(
+          /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:title" content="${safeTitle}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:title" content="${safeTitle}" />`
+        )
+        .replace(
+          /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:description" content="${safeDesc}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:description" content="${safeDesc}" />`
+        );
+    }
+
+    const extraHeadTags = [
+      `    <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+      `    <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    ].join("\n");
+
+    return result.replace("</head>", `${extraHeadTags}\n  </head>`);
+  };
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -1344,12 +2817,43 @@ async function startServer() {
       },
       appType: "spa",
     });
+
+    app.get(["/", "/index.html"], async (req, res, next) => {
+      try {
+        const indexPath = path.resolve(__dirname, "index.html");
+        const rawHtml = await fs.readFile(indexPath, "utf-8");
+        const transformed = await vite.transformIndexHtml(
+          req.originalUrl,
+          rawHtml
+        );
+        const finalHtml = await injectShareMetaTags(transformed, req);
+        res
+          .status(200)
+          .setHeader("Content-Type", "text/html; charset=utf-8")
+          .end(finalHtml);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    app.use(express.static(distPath, { index: false }));
+    app.get("*", async (req, res) => {
+      try {
+        const rawHtml = await fs.readFile(
+          path.join(distPath, "index.html"),
+          "utf-8"
+        );
+        const finalHtml = await injectShareMetaTags(rawHtml, req);
+        res
+          .status(200)
+          .setHeader("Content-Type", "text/html; charset=utf-8")
+          .end(finalHtml);
+      } catch {
+        res.sendFile(path.join(distPath, "index.html"));
+      }
     });
   }
 

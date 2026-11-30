@@ -41,6 +41,26 @@
           "maxLength": 80,
           "description": "Optional PromptPay recipient display name shown on dynamic payment QR cards."
         },
+        "shopToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "High-entropy token for the public customer storefront ordering link (?shop=...)."
+        },
+        "shopEnabled": {
+          "type": "boolean",
+          "description": "Whether the public customer storefront ordering link is currently accepting orders."
+        },
+        "lineOaTargetId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Non-secret LINE Messaging API recipient User ID (U...), Group ID (C...), or Room ID (R...) for automated new-order alerts."
+        },
+        "lineOaNotifyEnabled": {
+          "type": "boolean",
+          "description": "Whether automated LINE OA push notifications on every new order are enabled."
+        },
         "roleMode": {
           "type": "string",
           "enum": ["owner", "staff"],
@@ -1050,6 +1070,198 @@
         "updatedAt"
       ]
     },
+    "PublicShop": {
+      "title": "PublicShop",
+      "description": "Customer-facing public storefront catalog accessible by unguessable shop token without exposing private costs or customer PII.",
+      "type": "object",
+      "properties": {
+        "shopToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unguessable storefront token matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Store display name."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether customers can currently submit orders through this link."
+        },
+        "promptPayId": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional PromptPay ID shown as payment QR after checkout."
+        },
+        "promptPayName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional PromptPay recipient display name."
+        },
+        "shopWelcomeNote": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional storefront announcement or shipping note for customers."
+        },
+        "categories": {
+          "type": "array",
+          "description": "Bounded list of product categories (max 40)."
+        },
+        "products": {
+          "type": "array",
+          "description": "Bounded list of customer-safe storefront products (max 120, no cost fields)."
+        },
+        "updatedAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Last catalog sync display label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when storefront was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when storefront catalog was last updated."
+        }
+      },
+      "required": [
+        "shopToken",
+        "ownerUid",
+        "storeName",
+        "enabled",
+        "categories",
+        "products",
+        "updatedAtLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IncomingShopOrder": {
+      "title": "IncomingShopOrder",
+      "description": "Write-only customer order submission dropbox readable and importable strictly by the verified store owner.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Generated order identifier matching the document ID."
+        },
+        "shopToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent storefront token."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "shareToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Pre-assigned customer order tracking link token."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer full name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 40,
+          "description": "Customer contact phone number."
+        },
+        "customerLineId": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional customer LINE ID."
+        },
+        "shippingOption": {
+          "type": "string",
+          "enum": ["store_delivery", "carrier", "store_pickup"],
+          "description": "Requested fulfillment method."
+        },
+        "shippingAddress": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional customer delivery address."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional customer order note."
+        },
+        "totalThb": {
+          "type": "number",
+          "description": "Order total amount in THB."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "imported", "rejected"],
+          "description": "Dropbox import lifecycle status."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable order time label."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of ordered items (1-50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when customer placed the order."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was last updated."
+        }
+      },
+      "required": [
+        "orderId",
+        "shopToken",
+        "ownerUid",
+        "shareToken",
+        "customerName",
+        "customerPhone",
+        "shippingOption",
+        "totalThb",
+        "status",
+        "createdAtLabel",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
       "description": "Server-managed administrator role record.",
@@ -1110,6 +1322,14 @@
     "/publicOrderShares/{shareToken}": {
       "schema": { "$ref": "#/entities/PublicOrderShare" },
       "description": "Customer-facing order status summaries readable individually by unguessable share token (list forbidden)."
+    },
+    "/publicShops/{shopToken}": {
+      "schema": { "$ref": "#/entities/PublicShop" },
+      "description": "Customer-facing public storefront catalog readable individually by unguessable shop token (list forbidden)."
+    },
+    "/publicShops/{shopToken}/incomingOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/IncomingShopOrder" },
+      "description": "Write-only customer order submissions readable and importable strictly by the verified store owner."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

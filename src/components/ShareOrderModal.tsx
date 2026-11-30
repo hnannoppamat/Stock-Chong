@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { Order, PublicOrderShare } from "../types";
 import {
+  buildOrderShareTitle,
   buildOrderShareUrl,
   buildOrderSummaryText,
+  buildQuickShareText,
+  formatOrderOwnerLabel,
   PUBLIC_STATUS_META,
 } from "../utils/orderShare";
 import { PublicOrderStatusView } from "./PublicOrderStatusView";
@@ -13,6 +16,7 @@ interface ShareOrderModalProps {
   shareToken: string;
   publicShare: PublicOrderShare;
   isSyncing: boolean;
+  onUpdateShareCustomerName?: (displayName: string) => void;
   onNotify?: (msg: string, icon?: string) => void;
   onClose: () => void;
 }
@@ -23,20 +27,43 @@ export function ShareOrderModal({
   shareToken,
   publicShare,
   isSyncing,
+  onUpdateShareCustomerName,
   onNotify,
   onClose,
 }: ShareOrderModalProps) {
   const shareUrl = buildOrderShareUrl(shareToken);
+  const [shareRecipientName, setShareRecipientName] = useState<string>(
+    () => (publicShare.customerName || order.customerName || "").trim()
+  );
+  const [appliedRecipientName, setAppliedRecipientName] = useState<string>(
+    () => (publicShare.customerName || order.customerName || "").trim()
+  );
   const [summaryText, setSummaryText] = useState<string>(() =>
-    buildOrderSummaryText(order, storeName, shareUrl)
+    buildOrderSummaryText(
+      order,
+      storeName,
+      shareUrl,
+      publicShare.customerName || order.customerName
+    )
   );
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedQuick, setCopiedQuick] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [showCustomerPreview, setShowCustomerPreview] = useState(false);
 
+  const effectiveName = appliedRecipientName || order.customerName || "ลูกค้า";
+  const ownerLabel = formatOrderOwnerLabel(effectiveName);
+  const shareTitle = buildOrderShareTitle(effectiveName, order.id);
+  const totalQty = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const isNameDirty =
+    shareRecipientName.trim().length > 0 &&
+    shareRecipientName.trim() !== appliedRecipientName;
+
   useEffect(() => {
-    setSummaryText(buildOrderSummaryText(order, storeName, shareUrl));
-  }, [order, storeName, shareUrl]);
+    setSummaryText(
+      buildOrderSummaryText(order, storeName, shareUrl, effectiveName)
+    );
+  }, [order, storeName, shareUrl, effectiveName]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -73,14 +100,37 @@ export function ShareOrderModal({
     }
   };
 
+  const handleApplyRecipientName = () => {
+    const clean = shareRecipientName.trim().slice(0, 120);
+    if (!clean) return;
+    setAppliedRecipientName(clean);
+    onUpdateShareCustomerName?.(clean);
+    onNotify?.(
+      `อัปเดตชื่อบนลิงก์แชร์เป็น "${formatOrderOwnerLabel(clean)}" แล้ว`,
+      "person"
+    );
+  };
+
   const handleCopyLink = async () => {
     const ok = await copyTextToClipboard(shareUrl);
     if (ok) {
       setCopiedLink(true);
-      onNotify?.("คัดลอกลิงก์ตรวจสอบสถานะออเดอร์แล้ว", "link");
+      onNotify?.(`คัดลอกลิงก์ออเดอร์ของ${ownerLabel}แล้ว`, "link");
       setTimeout(() => setCopiedLink(false), 2000);
     } else {
       onNotify?.("ไม่สามารถคัดลอกลิงก์อัตโนมัติได้ กรุณาคัดลอกจากช่องลิงก์", "error");
+    }
+  };
+
+  const handleCopyQuickLine = async () => {
+    const quickText = buildQuickShareText(order, shareUrl, effectiveName);
+    const ok = await copyTextToClipboard(quickText);
+    if (ok) {
+      setCopiedQuick(true);
+      onNotify?.(`คัดลอกชื่อ (${ownerLabel}) พร้อมลิงก์แล้ว`, "content_copy");
+      setTimeout(() => setCopiedQuick(false), 2000);
+    } else {
+      onNotify?.("ไม่สามารถคัดลอกข้อความได้ กรุณาเลือกคัดลอกด้วยตนเอง", "error");
     }
   };
 
@@ -88,7 +138,7 @@ export function ShareOrderModal({
     const ok = await copyTextToClipboard(summaryText);
     if (ok) {
       setCopiedSummary(true);
-      onNotify?.("คัดลอกข้อความสรุปออเดอร์พร้อมลิงก์แล้ว", "content_copy");
+      onNotify?.(`คัดลอกสรุปออเดอร์ของ${ownerLabel}พร้อมลิงก์แล้ว`, "content_copy");
       setTimeout(() => setCopiedSummary(false), 2000);
     } else {
       onNotify?.("ไม่สามารถคัดลอกข้อความได้ กรุณาเลือกคัดลอกด้วยตนเอง", "error");
@@ -102,7 +152,7 @@ export function ShareOrderModal({
     if (!canNativeShare) return;
     try {
       await navigator.share({
-        title: `สรุปออเดอร์ #${order.id} - ${storeName}`,
+        title: `${shareTitle} · DénewStock`,
         text: summaryText,
         url: shareUrl,
       });
@@ -111,12 +161,17 @@ export function ShareOrderModal({
     }
   };
 
+  const previewSharePayload: PublicOrderShare = {
+    ...publicShare,
+    customerName: effectiveName,
+  };
+
   if (showCustomerPreview) {
     return (
       <div className="fixed inset-0 z-50 bg-surface overflow-y-auto">
         <PublicOrderStatusView
           shareToken={shareToken}
-          initialShare={publicShare}
+          initialShare={previewSharePayload}
           isPreview
           onClosePreview={() => setShowCustomerPreview(false)}
         />
@@ -138,17 +193,17 @@ export function ShareOrderModal({
         {/* Modal Header */}
         <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
               <span className="material-symbols-outlined text-[20px]">
                 share
               </span>
             </div>
             <div className="min-w-0">
               <h2 className="text-[15px] font-bold text-on-surface truncate">
-                แชร์สรุปออเดอร์ #{order.id}
+                แชร์ออเดอร์ของ{ownerLabel}
               </h2>
-              <p className="text-[11.5px] text-on-surface-variant truncate">
-                คุณ {order.customerName} · {statusMeta.shortLabel} · ฿
+              <p className="text-[11.5px] text-on-surface-variant truncate tabular-nums">
+                #{order.id} · {statusMeta.shortLabel} · ฿
                 {order.totalThb.toLocaleString()}
               </p>
             </div>
@@ -156,7 +211,7 @@ export function ShareOrderModal({
 
           <button
             type="button"
-            aria-label="ปิดหน้าต่างแชร์สรุปออเดอร์"
+            aria-label="ปิดหน้าต่างแชร์ออเดอร์"
             onClick={onClose}
             className="w-8 h-8 rounded-lg text-on-surface-variant hover:bg-surface-container flex items-center justify-center cursor-pointer shrink-0"
           >
@@ -166,14 +221,14 @@ export function ShareOrderModal({
 
         {/* Body */}
         <div className="p-4 overflow-y-auto flex flex-col gap-4">
-          {/* Tracking Link Section */}
-          <div className="rounded-xl bg-primary-fixed/25 border border-primary/30 p-3 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+          {/* Live Social / LINE Link Preview Card */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-bold text-on-surface flex items-center gap-1.5">
                 <span className="material-symbols-outlined text-[16px] text-primary">
-                  link
+                  preview
                 </span>
-                <span>ลิงก์ให้ลูกค้าเช็กสถานะผ่านเบราว์เซอร์</span>
+                <span>ตัวอย่างชื่อที่จะขึ้นตอนส่งลิงก์ในแชท</span>
               </span>
               <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-secondary">
                 <span
@@ -181,10 +236,85 @@ export function ShareOrderModal({
                     isSyncing ? "bg-primary animate-pulse" : "bg-secondary"
                   }`}
                 />
-                <span>
-                  {isSyncing ? "กำลังอัปเดตลิงก์..." : "อัปเดตสถานะอัตโนมัติ"}
-                </span>
+                <span>{isSyncing ? "กำลังอัปเดต..." : "พร้อมแชร์"}</span>
               </span>
+            </div>
+
+            <div className="rounded-xl border border-outline-variant/50 bg-surface-container-low/65 overflow-hidden flex items-stretch">
+              <img
+                src="/og-preview.jpg?v=2"
+                alt="DénewStock Preview"
+                className="w-24 sm:w-28 object-cover shrink-0 bg-surface-container"
+              />
+              <div className="p-2.5 min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+                <p className="text-[12.5px] font-bold text-on-surface line-clamp-2 leading-snug">
+                  {shareTitle} · DénewStock
+                </p>
+                <p className="text-[11px] text-on-surface-variant line-clamp-2 leading-snug tabular-nums">
+                  สรุปออเดอร์ของ{ownerLabel} · {totalQty} ชิ้น · ยอดรวม ฿
+                  {order.totalThb.toLocaleString()} · สถานะ: {statusMeta.shortLabel}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Editable Display Name for Share */}
+          <div className="rounded-xl bg-surface-container-low/75 border border-outline-variant/45 p-3 flex flex-col gap-1.5">
+            <label
+              htmlFor="share-recipient-name-input"
+              className="text-[11.5px] font-semibold text-on-surface flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[15px] text-primary">
+                person
+              </span>
+              <span>ชื่อเจ้าของออเดอร์ที่จะแสดงตอนแชร์</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="share-recipient-name-input"
+                type="text"
+                maxLength={120}
+                value={shareRecipientName}
+                onChange={(e) => setShareRecipientName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && isNameDirty) {
+                    e.preventDefault();
+                    handleApplyRecipientName();
+                  }
+                }}
+                placeholder="ระบุชื่อลูกค้าที่จะแสดงตอนแชร์"
+                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/55 text-[12.5px] font-medium text-on-surface focus:outline-none focus:border-primary"
+              />
+              <button
+                type="button"
+                disabled={!isNameDirty}
+                onClick={handleApplyRecipientName}
+                className="h-9 px-3 rounded-lg bg-secondary text-on-secondary hover:opacity-90 disabled:opacity-45 text-[12px] font-semibold shrink-0 cursor-pointer disabled:cursor-not-allowed transition-opacity"
+              >
+                อัปเดตชื่อ
+              </button>
+            </div>
+          </div>
+
+          {/* Tracking Link Section */}
+          <div className="rounded-xl bg-primary-fixed/25 border border-primary/30 p-3 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[12px] font-bold text-on-surface flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px] text-primary">
+                  link
+                </span>
+                <span>ลิงก์ออเดอร์ของ{ownerLabel}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCustomerPreview(true)}
+                className="text-[11.5px] font-semibold text-primary hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[15px]">
+                  visibility
+                </span>
+                <span>ดูตัวอย่างหน้าลูกค้า</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -208,21 +338,20 @@ export function ShareOrderModal({
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-              <p className="text-[11px] text-on-surface-variant">
-                ลูกค้าเปิดดูสถานะแพ็คของและเลขพัสดุได้ทันทีโดยไม่ต้องล็อกอิน
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowCustomerPreview(true)}
-                className="text-[11.5px] font-semibold text-primary hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[15px]">
-                  visibility
-                </span>
-                <span>ดูตัวอย่างหน้าลูกค้า</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyQuickLine()}
+              className="h-9 px-3 rounded-lg bg-surface-container-lowest border border-primary/30 text-on-surface hover:bg-primary-fixed/40 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <span className="material-symbols-outlined text-[16px] text-primary">
+                {copiedQuick ? "check_circle" : "quickreply"}
+              </span>
+              <span className="truncate">
+                {copiedQuick
+                  ? `คัดลอกชื่อ (${ownerLabel}) + ลิงก์แล้ว`
+                  : `คัดลอกแบบสั้น: ออเดอร์ของ${ownerLabel} + ลิงก์`}
+              </span>
+            </button>
           </div>
 
           {/* Copy-Ready Message Summary */}
@@ -235,12 +364,14 @@ export function ShareOrderModal({
                 <span className="material-symbols-outlined text-[16px] text-secondary">
                   chat
                 </span>
-                <span>ข้อความสรุปออเดอร์ (ส่งทาง LINE / แชทได้ทันที)</span>
+                <span>ข้อความสรุปออเดอร์ (ขึ้นชื่อลูกค้าบรรทัดแรก)</span>
               </label>
               <button
                 type="button"
                 onClick={() =>
-                  setSummaryText(buildOrderSummaryText(order, storeName, shareUrl))
+                  setSummaryText(
+                    buildOrderSummaryText(order, storeName, shareUrl, effectiveName)
+                  )
                 }
                 className="text-[11px] font-semibold text-on-surface-variant hover:text-primary cursor-pointer"
               >
@@ -250,7 +381,7 @@ export function ShareOrderModal({
 
             <textarea
               id="share-order-summary-textarea"
-              rows={9}
+              rows={8}
               value={summaryText}
               onChange={(e) => setSummaryText(e.target.value)}
               className="w-full p-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[12.5px] leading-relaxed text-on-surface focus:outline-none focus:border-primary focus:bg-surface-container-lowest resize-y"
@@ -268,8 +399,10 @@ export function ShareOrderModal({
             <span className="material-symbols-outlined text-[18px]">
               {copiedSummary ? "check_circle" : "content_copy"}
             </span>
-            <span>
-              {copiedSummary ? "คัดลอกเรียบร้อยแล้ว" : "คัดลอกข้อความ + ลิงก์"}
+            <span className="truncate">
+              {copiedSummary
+                ? "คัดลอกเรียบร้อยแล้ว"
+                : `คัดลอกสรุป (${ownerLabel}) + ลิงก์`}
             </span>
           </button>
 

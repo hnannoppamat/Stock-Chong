@@ -36,6 +36,8 @@ interface DashboardViewProps {
   onConfirmPack: (orderId: string) => void;
   onMarkReadyToShip: (orderId: string) => void;
   onOpenPaymentQr: (order: Order) => void;
+  onOpenShareOrder: (order: Order) => void;
+  onOpenShareShopLink?: () => void;
   onDeleteOrder: (orderId: string) => void;
   onDeleteProduct: (productId: string) => void;
   pushPermission: PushPermissionState;
@@ -125,6 +127,8 @@ export function DashboardView({
   onConfirmPack,
   onMarkReadyToShip,
   onOpenPaymentQr,
+  onOpenShareOrder,
+  onOpenShareShopLink,
   onDeleteOrder,
   onDeleteProduct,
   pushPermission,
@@ -385,6 +389,19 @@ export function DashboardView({
             </span>
             <span>คลังสินค้า</span>
           </button>
+          {onOpenShareShopLink && (
+            <button
+              type="button"
+              onClick={onOpenShareShopLink}
+              title="แชร์ลิงก์ให้ลูกค้ากดสั่งซื้อเฉพาะสินค้าในคลัง"
+              className="h-12 px-3 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] border border-[#9fd0ff] text-[#1755a3] shadow-xs flex items-center justify-center gap-1 font-semibold text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span className="material-symbols-outlined text-[19px]">
+                storefront
+              </span>
+              <span className="hidden sm:inline">ลิงก์สั่งซื้อ</span>
+            </button>
+          )}
         </div>
 
         <div className="lg:col-span-8 bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -457,6 +474,7 @@ export function DashboardView({
         onConfirmPack={onConfirmPack}
         onMarkReadyToShip={onMarkReadyToShip}
         onOpenPaymentQr={onOpenPaymentQr}
+        onOpenShareOrder={onOpenShareOrder}
         onNavigateAccounting={onNavigateAccounting}
         onQuickCreateOrder={onQuickCreateOrder}
         onFilterLowStockInInventory={() => onNavigateInventory("low")}

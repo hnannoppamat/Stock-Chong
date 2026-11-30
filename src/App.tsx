@@ -22,11 +22,13 @@ import { OrdersView } from "./components/OrdersView";
 import { OwnerAuthView } from "./components/OwnerAuthView";
 import { OwnerPinModal } from "./components/OwnerPinModal";
 import { PublicOrderStatusView } from "./components/PublicOrderStatusView";
+import { PublicShopOrderView } from "./components/PublicShopOrderView";
 import {
   PWAInstallBanner,
   PWAInstallGuideModal,
 } from "./components/PWAInstallPrompt";
 import { ShareOrderModal } from "./components/ShareOrderModal";
+import { ShareShopLinkModal } from "./components/ShareShopLinkModal";
 import { StockInHistoryView } from "./components/StockInHistoryView";
 import { StockInBatchPayload, StockInModal } from "./components/StockInModal";
 import { usePWAInstall } from "./hooks/usePWAInstall";
@@ -89,6 +91,7 @@ import {
   deletePublicOrderShareDoc,
   deleteStockInRecordDoc,
   ensureUserWorkspace,
+  markIncomingShopOrderStatus,
   markNotificationReadDoc,
   markOrderReadyToShipDoc,
   packOrderDoc,
@@ -98,6 +101,7 @@ import {
   subscribeApprovals,
   subscribeCustomers,
   subscribeDevices,
+  subscribeIncomingShopOrders,
   subscribeNotifications,
   subscribeOrders,
   subscribeProducts,
@@ -111,6 +115,7 @@ import {
   updateWorkspaceSettings,
   upsertDeviceSessionDoc,
   upsertPublicOrderShareDoc,
+  upsertPublicShopDoc,
 } from "./services/firestoreService";
 import {
   AccountingEntry,
@@ -119,6 +124,7 @@ import {
   CourierName,
   Customer,
   DeliveryConfirmationMethod,
+  IncomingShopOrder,
   LiveActivityEvent,
   LiveExchangeRate,
   LiveStoreSnapshot,
@@ -151,6 +157,14 @@ import {
   isValidShareToken,
   publishPublicOrderShareToServer,
 } from "./utils/orderShare";
+import {
+  buildPublicShopPayload,
+  fetchPendingShopOrdersFromServer,
+  generateShopToken,
+  getShopTokenFromLocation,
+  markServerShopOrderImported,
+  syncPublicShopToServer,
+} from "./utils/shopOrderLink";
 
 const DEFAULT_OWNER_NAME = "คุณธนวัฒน์";
 const DEFAULT_OWNER_PIN = "4145";
@@ -166,6 +180,8 @@ interface PersistedStore {
   ownerPin: string;
   promptPayId: string;
   promptPayName: string;
+  shopToken?: string;
+  shopEnabled?: boolean;
   categories: string[];
   products: ProductItem[];
   orders: Order[];
@@ -197,6 +213,8 @@ function createEmptyStore(): PersistedStore {
     ownerPin: DEFAULT_OWNER_PIN,
     promptPayId: "",
     promptPayName: "",
+    shopToken: "",
+    shopEnabled: true,
     categories: INITIAL_CATEGORIES,
     products: [],
     orders: [],
@@ -237,6 +255,12 @@ function loadAccountStore(uid: string): PersistedStore | null {
         typeof parsed.promptPayName === "string"
           ? parsed.promptPayName.trim().slice(0, 80)
           : "",
+      shopToken:
+        typeof parsed.shopToken === "string" && isValidShareToken(parsed.shopToken)
+          ? parsed.shopToken
+          : "",
+      shopEnabled:
+        typeof parsed.shopEnabled === "boolean" ? parsed.shopEnabled : true,
       categories,
       products: Array.isArray(parsed.products) ? parsed.products : [],
       orders: Array.isArray(parsed.orders) ? parsed.orders : [],
@@ -265,12 +289,22 @@ export default function App() {
   const [publicTrackToken, setPublicTrackToken] = useState<string | null>(() =>
     getTrackTokenFromLocation()
   );
+  const [publicShopToken, setPublicShopToken] = useState<string | null>(() =>
+    getShopTokenFromLocation()
+  );
 
   useEffect(() => {
-    const syncTrack = () => setPublicTrackToken(getTrackTokenFromLocation());
-    window.addEventListener("popstate", syncTrack);
-    return () => window.removeEventListener("popstate", syncTrack);
+    const syncPublicRoutes = () => {
+      setPublicTrackToken(getTrackTokenFromLocation());
+      setPublicShopToken(getShopTokenFromLocation());
+    };
+    window.addEventListener("popstate", syncPublicRoutes);
+    return () => window.removeEventListener("popstate", syncPublicRoutes);
   }, []);
+
+  if (publicShopToken) {
+    return <PublicShopOrderView shopToken={publicShopToken} />;
+  }
 
   if (publicTrackToken) {
     return <PublicOrderStatusView shareToken={publicTrackToken} />;
@@ -306,6 +340,11 @@ function DenewStockApp() {
   const [ownerPin, setOwnerPin] = useState<string>(DEFAULT_OWNER_PIN);
   const [promptPayId, setPromptPayId] = useState<string>("");
   const [promptPayName, setPromptPayName] = useState<string>("");
+  const [shopToken, setShopToken] = useState<string>("");
+  const [shopEnabled, setShopEnabled] = useState<boolean>(true);
+  const [showShareShopLinkModal, setShowShareShopLinkModal] = useState(false);
+  const [isSyncingPublicShop, setIsSyncingPublicShop] = useState(false);
+  const importedIncomingOrderIdsRef = useRef<Set<string>>(new Set());
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [categories, setCategories] = useState<string[]>(INITIAL_CATEGORIES);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -434,6 +473,8 @@ function DenewStockApp() {
     ownerPin,
     promptPayId,
     promptPayName,
+    shopToken,
+    shopEnabled,
     categories,
     products,
     orders,
@@ -448,6 +489,8 @@ function DenewStockApp() {
     ownerPin,
     promptPayId,
     promptPayName,
+    shopToken,
+    shopEnabled,
     categories,
     products,
     orders,
@@ -463,6 +506,14 @@ function DenewStockApp() {
     setOwnerPin(store.ownerPin);
     setPromptPayId(store.promptPayId);
     setPromptPayName(store.promptPayName);
+    setShopToken(
+      typeof store.shopToken === "string" && isValidShareToken(store.shopToken)
+        ? store.shopToken
+        : ""
+    );
+    setShopEnabled(
+      typeof store.shopEnabled === "boolean" ? store.shopEnabled : true
+    );
     setCategories(
       store.categories.length > 0 ? store.categories : INITIAL_CATEGORIES
     );
@@ -477,9 +528,11 @@ function DenewStockApp() {
 
   const resetStoreToEmpty = () => {
     applyStoreState(createEmptyStore());
+    importedIncomingOrderIdsRef.current = new Set();
     setRole("staff");
     setActiveTab("dashboard");
     setShowMultiDeviceModal(false);
+    setShowShareShopLinkModal(false);
     setEditingProduct(null);
     setPrintingOrder(null);
     setPaymentQrOrder(null);
@@ -1491,7 +1544,7 @@ function DenewStockApp() {
     }
   }, [role, deviceName, accountRoomId, cloudUser, cloudStatus, deviceId, deviceType]);
 
-  // Auto-persist store state strictly to the signed-in Google account's local cache
+  // Auto-persist store state strictly to the signed-in account's local cache
   useEffect(() => {
     if (!cloudUser) return;
     try {
@@ -1500,6 +1553,8 @@ function DenewStockApp() {
         ownerPin,
         promptPayId,
         promptPayName,
+        shopToken,
+        shopEnabled,
         categories,
         products,
         orders,
@@ -1523,6 +1578,8 @@ function DenewStockApp() {
     ownerPin,
     promptPayId,
     promptPayName,
+    shopToken,
+    shopEnabled,
     categories,
     products,
     orders,
@@ -1667,6 +1724,12 @@ function DenewStockApp() {
             }
             if (typeof ws.promptPayName === "string") {
               setPromptPayName(ws.promptPayName.trim().slice(0, 80));
+            }
+            if (typeof ws.shopToken === "string" && isValidShareToken(ws.shopToken)) {
+              setShopToken(ws.shopToken);
+            }
+            if (typeof ws.shopEnabled === "boolean") {
+              setShopEnabled(ws.shopEnabled);
             }
             if (Array.isArray(ws.categories) && ws.categories.length > 0) {
               setCategories(ws.categories);
@@ -3193,6 +3256,322 @@ function DenewStockApp() {
     }
   };
 
+  const ensureShopToken = (): string => {
+    if (isValidShareToken(shopToken)) return shopToken;
+    const nextToken = generateShopToken();
+    setShopToken(nextToken);
+    if (cloudUser) {
+      runCloudWrite(
+        updateWorkspaceSettings(cloudUser.uid, {
+          shopToken: nextToken,
+          shopEnabled,
+        })
+      );
+    }
+    return nextToken;
+  };
+
+  const handleOpenShareShopLink = () => {
+    ensureShopToken();
+    setShowShareShopLinkModal(true);
+  };
+
+  const handleToggleShopEnabled = (enabled: boolean) => {
+    const activeToken = ensureShopToken();
+    setShopEnabled(enabled);
+    if (cloudUser) {
+      runCloudWrite(
+        updateWorkspaceSettings(cloudUser.uid, {
+          shopToken: activeToken,
+          shopEnabled: enabled,
+        })
+      );
+    }
+    showToast(
+      enabled
+        ? "เปิดรับออเดอร์จากลิงก์สั่งซื้อลูกค้าแล้ว"
+        : "ปิดรับออเดอร์จากลิงก์ชั่วคราวแล้ว",
+      enabled ? "storefront" : "pause_circle"
+    );
+  };
+
+  const handleRegenerateShopToken = () => {
+    if (role !== "owner") return;
+    const nextToken = generateShopToken();
+    setShopToken(nextToken);
+    if (cloudUser) {
+      runCloudWrite(
+        updateWorkspaceSettings(cloudUser.uid, {
+          shopToken: nextToken,
+          shopEnabled,
+        })
+      );
+    }
+    showToast("สร้างลิงก์สั่งซื้อลูกค้าใหม่เรียบร้อยแล้ว", "autorenew");
+  };
+
+  // Auto-sync public inventory-only storefront catalog whenever inventory or settings change
+  useEffect(() => {
+    if (!cloudUser || !isValidShareToken(shopToken)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setIsSyncingPublicShop(true);
+        try {
+          const payload = buildPublicShopPayload({
+            shopToken,
+            ownerUid: cloudUser.uid,
+            storeName: ownerName || "DénewStock",
+            enabled: shopEnabled,
+            promptPayId,
+            promptPayName,
+            categories,
+            products,
+          });
+          let idToken: string | null = null;
+          try {
+            idToken = await cloudUser.getIdToken();
+          } catch {
+            idToken = null;
+          }
+          await Promise.allSettled([
+            upsertPublicShopDoc(cloudUser.uid, payload),
+            syncPublicShopToServer(payload, { notifyEnabled: false }, idToken),
+          ]);
+        } finally {
+          if (!cancelled) setIsSyncingPublicShop(false);
+        }
+      })();
+    }, 550);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    cloudUser,
+    shopToken,
+    shopEnabled,
+    ownerName,
+    promptPayId,
+    promptPayName,
+    categories,
+    products,
+  ]);
+
+  // Auto-import incoming customer orders submitted from the isolated /?shop= storefront
+  useEffect(() => {
+    if (!cloudUser || !isValidShareToken(shopToken)) return;
+    let cancelled = false;
+    const uid = cloudUser.uid;
+    const activeToken = shopToken;
+
+    const importIncomingOrder = async (
+      inc: IncomingShopOrder,
+      idToken?: string | null
+    ) => {
+      if (cancelled || !inc?.orderId) return;
+      if (importedIncomingOrderIdsRef.current.has(inc.orderId)) return;
+
+      const snapshot = localSnapshotRef.current;
+      if (snapshot.orders.some((o) => o.id === inc.orderId)) {
+        importedIncomingOrderIdsRef.current.add(inc.orderId);
+        void markIncomingShopOrderStatus(activeToken, inc.orderId, "imported").catch(
+          () => {}
+        );
+        void markServerShopOrderImported(activeToken, inc.orderId, idToken);
+        return;
+      }
+
+      importedIncomingOrderIdsRef.current.add(inc.orderId);
+
+      // Match existing customer or create new contact record
+      const cleanPhoneDigits = (inc.customerPhone || "").replace(/\D/g, "");
+      const cleanNameLower = (inc.customerName || "").trim().toLowerCase();
+      let matchedCustomer = snapshot.customers.find(
+        (c) =>
+          (cleanPhoneDigits.length >= 8 &&
+            (c.phone || "").replace(/\D/g, "") === cleanPhoneDigits) ||
+          (cleanNameLower && c.name.trim().toLowerCase() === cleanNameLower)
+      );
+
+      if (!matchedCustomer && inc.customerName.trim()) {
+        const custId = makeId("cust");
+        const createdAt = new Date().toLocaleDateString("th-TH", {
+          day: "numeric",
+          month: "short",
+          year: "2-digit",
+        });
+        const newCustData: Omit<Customer, "id"> = {
+          name: inc.customerName.trim(),
+          ...(inc.customerPhone ? { phone: inc.customerPhone.trim() } : {}),
+          ...(inc.customerLineId ? { lineId: inc.customerLineId.trim() } : {}),
+          ...(inc.shippingAddress
+            ? { address: inc.shippingAddress.trim() }
+            : {}),
+          note: "สั่งซื้อผ่านลิงก์แค็ตตาล็อกลูกค้า",
+          createdAt,
+        };
+        matchedCustomer = { id: custId, ...newCustData };
+        setCustomers((prev) =>
+          prev.some((c) => c.id === custId) ? prev : [matchedCustomer!, ...prev]
+        );
+        emitLiveAction("customer:create", { customer: matchedCustomer });
+        runCloudWrite(createCustomerDoc(uid, custId, newCustData));
+      }
+
+      const noteParts: string[] = [];
+      if (inc.customerPhone) noteParts.push(`โทร: ${inc.customerPhone}`);
+      if (inc.customerLineId) noteParts.push(`LINE: ${inc.customerLineId}`);
+      if (inc.shippingAddress) noteParts.push(`ที่อยู่: ${inc.shippingAddress}`);
+      if (inc.note) noteParts.push(`หมายเหตุ: ${inc.note}`);
+
+      const orderItems: OrderItem[] = (inc.items || []).map((item) => ({
+        productId: item.productId,
+        name: item.name,
+        sku: item.sku,
+        quantity: item.quantity,
+        unitPriceThb: item.unitPriceThb,
+        picked: false,
+        ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+        ...(item.colorName ? { colorName: item.colorName } : {}),
+        ...(item.colorHex ? { colorHex: item.colorHex } : {}),
+      }));
+
+      const newOrder: Order = {
+        id: inc.orderId,
+        ...(matchedCustomer ? { customerId: matchedCustomer.id } : {}),
+        customerName: inc.customerName || "ลูกค้าออนไลน์",
+        channel: "ลิงก์สั่งซื้อลูกค้า",
+        orderType:
+          inc.shippingOption === "store_pickup" ? "walk_in" : "delivery",
+        shippingOption: inc.shippingOption,
+        status: "pending",
+        totalThb: inc.totalThb,
+        createdAt:
+          inc.createdAtLabel ||
+          new Date().toLocaleTimeString("th-TH", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        createdAtMillis: Date.now(),
+        ...(isValidShareToken(inc.shareToken)
+          ? { shareToken: inc.shareToken }
+          : {}),
+        ...(noteParts.length > 0 ? { deliveryNote: noteParts.join(" · ") } : {}),
+        items: orderItems,
+      };
+
+      setOrders((prev) =>
+        prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
+      );
+
+      let createdAccEntry: AccountingEntry | undefined;
+      if (newOrder.totalThb > 0) {
+        const accId = makeId("acc");
+        const accData: Omit<AccountingEntry, "id"> = {
+          date: getTodayIso(),
+          type: "income",
+          category: "ยอดขายสินค้า",
+          title: `ออเดอร์ลูกค้าสั่งเอง #${newOrder.id} (${newOrder.customerName})`,
+          amountThb: newOrder.totalThb,
+          paymentMethod:
+            newOrder.shippingOption === "store_pickup" ? "เงินสด" : "โอนธนาคาร",
+          referenceCode: newOrder.id,
+          note: orderItems
+            .map(
+              (i) =>
+                `${i.name}${i.colorName ? `(${i.colorName})` : ""} x${i.quantity}`
+            )
+            .join(", "),
+          sourceOrderId: newOrder.id,
+        };
+        createdAccEntry = { id: accId, ...accData };
+        setAccountingEntries((prev) => [createdAccEntry!, ...prev]);
+        runCloudWrite(createAccountingDoc(uid, accId, accData));
+      }
+
+      const noti = pushNotification(
+        `ออเดอร์ใหม่จากลิงก์ลูกค้า #${newOrder.id}`,
+        `${newOrder.customerName} · ฿${newOrder.totalThb.toLocaleString()} (${orderItems.length} รายการ)`,
+        "order",
+        false
+      );
+
+      emitLiveAction("order:create", {
+        order: newOrder,
+        accountingEntry: createdAccEntry,
+        notification: noti,
+      });
+      runCloudWrite(createOrderDoc(uid, newOrder));
+
+      if (isValidShareToken(newOrder.shareToken)) {
+        void syncPublicOrderShare(newOrder, newOrder.shareToken);
+      }
+
+      void markIncomingShopOrderStatus(activeToken, inc.orderId, "imported").catch(
+        () => {}
+      );
+      void markServerShopOrderImported(activeToken, inc.orderId, idToken);
+
+      triggerAlertSound("new_order");
+      showToast(
+        `มีออเดอร์ใหม่จากลูกค้า #${newOrder.id} (${newOrder.customerName})`,
+        "shopping_bag"
+      );
+    };
+
+    const unsubIncoming = subscribeIncomingShopOrders(
+      uid,
+      activeToken,
+      (incomingList) => {
+        if (cancelled || incomingList.length === 0) return;
+        void (async () => {
+          let token: string | null = null;
+          try {
+            token = await cloudUser.getIdToken();
+          } catch {
+            token = null;
+          }
+          for (const inc of incomingList) {
+            await importIncomingOrder(inc, token);
+          }
+        })();
+      },
+      (err) => {
+        console.error("Incoming customer orders listener error:", err);
+      }
+    );
+
+    const pollServerOrders = async () => {
+      if (cancelled || document.visibilityState === "hidden") return;
+      try {
+        const token = await cloudUser.getIdToken();
+        const serverOrders = await fetchPendingShopOrdersFromServer(
+          activeToken,
+          token
+        );
+        for (const inc of serverOrders) {
+          await importIncomingOrder(inc, token);
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
+    void pollServerOrders();
+    const pollTimer = window.setInterval(() => {
+      void pollServerOrders();
+    }, 25_000);
+
+    return () => {
+      cancelled = true;
+      unsubIncoming();
+      window.clearInterval(pollTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudUser?.uid, shopToken]);
+
   const handleOpenShareOrder = (order: Order) => {
     const existingToken = isValidShareToken(order.shareToken)
       ? order.shareToken
@@ -4222,6 +4601,8 @@ function DenewStockApp() {
             onConfirmPack={handleConfirmPack}
             onMarkReadyToShip={handleMarkReadyToShip}
             onOpenPaymentQr={(order) => setPaymentQrOrder(order)}
+            onOpenShareOrder={handleOpenShareOrder}
+            onOpenShareShopLink={handleOpenShareShopLink}
             onDeleteOrder={handleDeleteOrder}
             onDeleteProduct={handleDeleteProduct}
             pushPermission={pushPermission}
@@ -4246,6 +4627,7 @@ function DenewStockApp() {
             onNavigateAccounting={() => setActiveTab("accounting")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onOpenStockHistory={() => setActiveTab("stock-history")}
+            onOpenShareShopLink={handleOpenShareShopLink}
             stockInCount={stockInRecords.length}
             onOpenAddProduct={() => setShowAddProductModal(true)}
             onAddCategory={handleAddCategory}
@@ -4280,6 +4662,8 @@ function DenewStockApp() {
               setPreselectedOrderProduct(null);
               setShowCreateOrderModal(true);
             }}
+            onOpenShareShopLink={handleOpenShareShopLink}
+            shopEnabled={shopEnabled}
             onToggleItemPicked={handleToggleItemPicked}
             onConfirmPack={handleConfirmPack}
             onMarkReadyToShip={handleMarkReadyToShip}
@@ -4547,11 +4931,41 @@ function DenewStockApp() {
                 cloudUser?.uid || "local"
               )}
               isSyncing={syncingShareOrderId === sharingOrder.id}
+              onUpdateShareCustomerName={(displayName) => {
+                void syncPublicOrderShare(
+                  { ...sharingOrder, customerName: displayName },
+                  shareToken
+                );
+              }}
               onNotify={showToast}
               onClose={() => setSharingOrderId(null)}
             />
           );
         })()}
+
+      {showShareShopLinkModal && isValidShareToken(shopToken) && (
+        <ShareShopLinkModal
+          role={role}
+          storeName={ownerName || "DénewStock"}
+          shopToken={shopToken}
+          shopEnabled={shopEnabled}
+          catalogPreview={buildPublicShopPayload({
+            shopToken,
+            ownerUid: cloudUser?.uid || "local",
+            storeName: ownerName || "DénewStock",
+            enabled: shopEnabled,
+            promptPayId,
+            promptPayName,
+            categories,
+            products,
+          })}
+          isSyncing={isSyncingPublicShop}
+          onToggleEnabled={handleToggleShopEnabled}
+          onRegenerateToken={handleRegenerateShopToken}
+          onNotify={showToast}
+          onClose={() => setShowShareShopLinkModal(false)}
+        />
+      )}
 
       {showCreateOrderModal && (
         <CreateOrderModal

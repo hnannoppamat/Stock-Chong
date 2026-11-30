@@ -6,6 +6,7 @@ import {
   RoleMode,
   ShippingOption,
 } from "../types";
+import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { ResilientImage } from "./ResilientImage";
 import { WeeklySalesChart } from "./WeeklySalesChart";
 
@@ -15,6 +16,8 @@ interface OrdersViewProps {
   activeOrderTab: OrdersTab;
   onTabChange: (tab: OrdersTab) => void;
   onOpenCreateOrder: () => void;
+  onOpenShareShopLink?: () => void;
+  shopEnabled?: boolean;
   onToggleItemPicked: (orderId: string, itemIndex: number) => void;
   onConfirmPack: (orderId: string) => void;
   onMarkReadyToShip: (orderId: string) => void;
@@ -156,6 +159,8 @@ export function OrdersView({
   activeOrderTab,
   onTabChange,
   onOpenCreateOrder,
+  onOpenShareShopLink,
+  shopEnabled = true,
   onToggleItemPicked,
   onConfirmPack,
   onMarkReadyToShip,
@@ -438,17 +443,40 @@ export function OrdersView({
         </div>
       </div>
 
-      {/* Top Quick Order CTA */}
-      <button
-        type="button"
-        onClick={onOpenCreateOrder}
-        className="w-full min-h-[48px] px-4 rounded-xl bg-primary text-on-primary font-semibold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
-      >
-        <span className="material-symbols-outlined text-[20px]">
-          add_shopping_cart
-        </span>
-        <span>+ สร้างออเดอร์ใหม่</span>
-      </button>
+      {/* Top Quick Order CTA + Customer Self-Order Link */}
+      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+        <button
+          type="button"
+          onClick={onOpenCreateOrder}
+          className={`${
+            onOpenShareShopLink ? "sm:col-span-7" : "sm:col-span-12"
+          } w-full min-h-[48px] px-4 rounded-xl bg-primary text-on-primary font-semibold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim`}
+        >
+          <span className="material-symbols-outlined text-[20px]">
+            add_shopping_cart
+          </span>
+          <span>+ สร้างออเดอร์ใหม่</span>
+        </button>
+
+        {onOpenShareShopLink && (
+          <button
+            type="button"
+            onClick={onOpenShareShopLink}
+            className="sm:col-span-5 w-full min-h-[48px] px-4 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] font-semibold text-[13.5px] flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[20px]">
+              storefront
+            </span>
+            <span className="truncate">ลิงก์สั่งซื้อลูกค้า</span>
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                shopEnabled ? "bg-[#16a34a]" : "bg-outline-variant"
+              }`}
+              title={shopEnabled ? "เปิดรับออเดอร์อยู่" : "ปิดรับชั่วคราว"}
+            />
+          </button>
+        )}
+      </div>
 
       {/* Top Grid: Live Orders + Today Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
@@ -1142,12 +1170,15 @@ export function OrdersView({
                     <button
                       type="button"
                       onClick={() => onOpenShareOrder(order)}
-                      className="col-span-2 sm:col-span-1 min-h-[42px] px-3 rounded-lg bg-primary-fixed/75 hover:bg-primary-fixed text-on-primary-fixed border border-primary/25 font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+                      title={`แชร์ออเดอร์ของ${formatOrderOwnerLabel(order.customerName)} (#${order.id})`}
+                      className="col-span-2 sm:col-span-1 min-h-[42px] px-3 rounded-lg bg-primary-fixed/80 hover:bg-primary-fixed text-on-primary-fixed border border-primary/25 font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer min-w-0"
                     >
-                      <span className="material-symbols-outlined text-[18px]">
+                      <span className="material-symbols-outlined text-[18px] shrink-0">
                         share
                       </span>
-                      <span className="whitespace-nowrap">แชร์สรุปออเดอร์</span>
+                      <span className="truncate">
+                        แชร์ออเดอร์ · {formatOrderOwnerLabel(order.customerName)}
+                      </span>
                     </button>
 
                     <button

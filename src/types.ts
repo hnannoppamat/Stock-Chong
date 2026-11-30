@@ -169,6 +169,80 @@ export interface PublicOrderShare {
   items: PublicOrderShareItem[];
 }
 
+export interface PublicShopColorOption {
+  name: string;
+  hex: string;
+  stock?: number;
+  imageUrl?: string;
+}
+
+export interface PublicShopProduct {
+  id: string;
+  name: string;
+  sku: string;
+  category: string;
+  stock: number;
+  sellPriceThb: number;
+  imageUrl?: string;
+  colors?: PublicShopColorOption[];
+}
+
+export interface PublicShopCatalog {
+  shopToken: string;
+  ownerUid: string;
+  storeName: string;
+  enabled: boolean;
+  promptPayId?: string;
+  promptPayName?: string;
+  shopWelcomeNote?: string;
+  categories: string[];
+  products: PublicShopProduct[];
+  updatedAtLabel: string;
+}
+
+export interface IncomingShopOrderItem {
+  productId: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  unitPriceThb: number;
+  imageUrl?: string;
+  colorName?: string;
+  colorHex?: string;
+}
+
+export interface IncomingShopOrder {
+  orderId: string;
+  shopToken: string;
+  ownerUid: string;
+  shareToken: string;
+  customerName: string;
+  customerPhone: string;
+  customerLineId?: string;
+  shippingOption: ShippingOption;
+  shippingAddress?: string;
+  note?: string;
+  totalThb: number;
+  status: "new" | "imported" | "rejected";
+  createdAtLabel: string;
+  items: IncomingShopOrderItem[];
+}
+
+export interface LineOaDestination {
+  id: string;
+  type: "user" | "group" | "room";
+  label: string;
+  lastSeenAt: string;
+}
+
+export interface LineOaStatusInfo {
+  tokenConfigured: boolean;
+  secretConfigured: boolean;
+  envTargetId: string;
+  webhookUrl: string;
+  recentDestinations: LineOaDestination[];
+}
+
 export interface StockApprovalRequest {
   id: string;
   productId: string;

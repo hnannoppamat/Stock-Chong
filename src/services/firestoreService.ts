@@ -28,6 +28,8 @@ import {
   Customer,
   DeliveryConfirmationMethod,
   DeviceFormFactor,
+  IncomingShopOrder,
+  IncomingShopOrderItem,
   Order,
   OrderFulfillmentType,
   OrderItem,
@@ -36,6 +38,9 @@ import {
   ProductItem,
   PublicOrderShare,
   PublicOrderShareItem,
+  PublicShopCatalog,
+  PublicShopColorOption,
+  PublicShopProduct,
   RoleMode,
   ShippingOption,
   StockApprovalRequest,
@@ -97,6 +102,10 @@ export interface WorkspaceDoc {
   ownerLineId?: string;
   promptPayId?: string;
   promptPayName?: string;
+  shopToken?: string;
+  shopEnabled?: boolean;
+  lineOaTargetId?: string;
+  lineOaNotifyEnabled?: boolean;
   roleMode: RoleMode;
   categories: string[];
   exchangeRate: number;
@@ -1027,6 +1036,10 @@ export async function updateWorkspaceSettings(
     ownerPin: string;
     promptPayId: string;
     promptPayName: string;
+    shopToken: string;
+    shopEnabled: boolean;
+    lineOaTargetId: string;
+    lineOaNotifyEnabled: boolean;
     roleMode: RoleMode;
     categories: string[];
     exchangeRate: number;
@@ -1048,6 +1061,18 @@ export async function updateWorkspaceSettings(
   }
   if (updates.promptPayName !== undefined) {
     clean.promptPayName = updates.promptPayName.trim().slice(0, LIMITS.PROMPTPAY_NAME_MAX);
+  }
+  if (updates.shopToken !== undefined && isValidShareToken(updates.shopToken)) {
+    clean.shopToken = updates.shopToken;
+  }
+  if (updates.shopEnabled !== undefined) {
+    clean.shopEnabled = Boolean(updates.shopEnabled);
+  }
+  if (updates.lineOaTargetId !== undefined) {
+    clean.lineOaTargetId = updates.lineOaTargetId.trim().slice(0, LIMITS.OWNER_LINE_ID_MAX);
+  }
+  if (updates.lineOaNotifyEnabled !== undefined) {
+    clean.lineOaNotifyEnabled = Boolean(updates.lineOaNotifyEnabled);
   }
   if (updates.roleMode !== undefined) {
     clean.roleMode = updates.roleMode === "staff" ? "staff" : "owner";
@@ -2381,4 +2406,362 @@ export function subscribePublicOrderShare(
     }
   );
 }
+
+// --- Public Customer Storefront Catalog & Self-Order Dropbox ---
+
+function sanitizePublicShopProducts(
+  products: PublicShopProduct[]
+): PublicShopProduct[] {
+  return products.slice(0, 120).map((p) => {
+    const clean: PublicShopProduct = {
+      id: sanitizeDocId(p.id),
+      name: clampString(p.name, LIMITS.PRODUCT_NAME_MAX, "สินค้า"),
+      sku: clampString(p.sku, LIMITS.SKU_MAX, "SKU"),
+      category: clampString(p.category, LIMITS.CATEGORY_MAX, "ทั่วไป"),
+      stock: Math.round(clampNumber(p.stock, 0, 1000000)),
+      sellPriceThb: Number(clampNumber(p.sellPriceThb, 0, 10000000).toFixed(2)),
+    };
+    if (isSafePublicImageUrl(p.imageUrl)) {
+      clean.imageUrl = p.imageUrl.trim();
+    }
+    if (Array.isArray(p.colors) && p.colors.length > 0) {
+      const cleanColors: PublicShopColorOption[] = p.colors
+        .slice(0, 20)
+        .filter((c) => c && typeof c.name === "string" && c.name.trim())
+        .map((c) => {
+          const item: PublicShopColorOption = {
+            name: c.name.trim().slice(0, 40),
+            hex:
+              typeof c.hex === "string" && c.hex.trim()
+                ? c.hex.trim().slice(0, 16)
+                : "#94a3b8",
+          };
+          if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
+            item.stock = Math.round(clampNumber(c.stock, 0, 1000000));
+          }
+          if (isSafePublicImageUrl(c.imageUrl)) {
+            item.imageUrl = c.imageUrl.trim();
+          }
+          return item;
+        });
+      if (cleanColors.length > 0) clean.colors = cleanColors;
+    }
+    return clean;
+  });
+}
+
+export async function upsertPublicShopDoc(
+  uid: string,
+  catalog: PublicShopCatalog
+): Promise<void> {
+  if (!isValidShareToken(catalog.shopToken)) return;
+  const token = catalog.shopToken;
+  const path = `publicShops/${token}`;
+  const ref = doc(db, "publicShops", token);
+
+  const safeCategories = (catalog.categories || [])
+    .slice(0, LIMITS.CATEGORIES_COUNT_MAX)
+    .map((c) => clampString(c, LIMITS.CATEGORY_MAX));
+  const safeProducts = sanitizePublicShopProducts(catalog.products || []);
+
+  const mutableFields = stripUndefined({
+    storeName: clampString(catalog.storeName || "DénewStock", LIMITS.OWNER_NAME_MAX),
+    enabled: Boolean(catalog.enabled),
+    promptPayId:
+      typeof catalog.promptPayId === "string" && catalog.promptPayId.trim()
+        ? catalog.promptPayId.trim().slice(0, LIMITS.PROMPTPAY_ID_MAX)
+        : undefined,
+    promptPayName:
+      typeof catalog.promptPayName === "string" && catalog.promptPayName.trim()
+        ? catalog.promptPayName.trim().slice(0, LIMITS.PROMPTPAY_NAME_MAX)
+        : undefined,
+    shopWelcomeNote:
+      typeof catalog.shopWelcomeNote === "string" && catalog.shopWelcomeNote.trim()
+        ? catalog.shopWelcomeNote.trim().slice(0, 240)
+        : undefined,
+    categories: safeCategories,
+    products: safeProducts,
+    updatedAtLabel: clampString(
+      catalog.updatedAtLabel || "อัปเดตล่าสุด",
+      LIMITS.LABEL_MAX
+    ),
+  });
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(
+        ref,
+        stripUndefined({
+          shopToken: token,
+          ownerUid: uid,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      await updateDoc(ref, {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribePublicShop(
+  shopToken: string,
+  onData: (catalog: PublicShopCatalog) => void,
+  onMissing: () => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isValidShareToken(shopToken)) {
+    onMissing();
+    return () => {};
+  }
+  const ref = doc(db, "publicShops", shopToken);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onMissing();
+        return;
+      }
+      const data = snap.data();
+      const rawProducts = Array.isArray(data.products) ? data.products : [];
+      const mappedProducts: PublicShopProduct[] = rawProducts
+        .slice(0, 120)
+        .map((p: Record<string, unknown>) => ({
+          id: String(p.id || ""),
+          name: String(p.name || "สินค้า"),
+          sku: String(p.sku || "SKU"),
+          category: String(p.category || "ทั่วไป"),
+          stock: Math.max(0, Number(p.stock || 0)),
+          sellPriceThb: Math.max(0, Number(p.sellPriceThb || 0)),
+          imageUrl: isSafePublicImageUrl(p.imageUrl) ? p.imageUrl : undefined,
+          colors: Array.isArray(p.colors)
+            ? (p.colors as PublicShopColorOption[])
+            : undefined,
+        }))
+        .filter((p) => p.id.length > 0);
+
+      const catalog: PublicShopCatalog = {
+        shopToken,
+        ownerUid: String(data.ownerUid || ""),
+        storeName: String(data.storeName || "DénewStock"),
+        enabled: data.enabled !== false,
+        promptPayId:
+          typeof data.promptPayId === "string" && data.promptPayId.trim()
+            ? data.promptPayId
+            : undefined,
+        promptPayName:
+          typeof data.promptPayName === "string" && data.promptPayName.trim()
+            ? data.promptPayName
+            : undefined,
+        shopWelcomeNote:
+          typeof data.shopWelcomeNote === "string" && data.shopWelcomeNote.trim()
+            ? data.shopWelcomeNote
+            : undefined,
+        categories: Array.isArray(data.categories)
+          ? data.categories.filter((c: unknown): c is string => typeof c === "string")
+          : [],
+        products: mappedProducts,
+        updatedAtLabel: String(data.updatedAtLabel || ""),
+      };
+      onData(catalog);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function createIncomingShopOrderDoc(
+  shopToken: string,
+  order: IncomingShopOrder
+): Promise<boolean> {
+  if (
+    !isValidShareToken(shopToken) ||
+    !isValidShareToken(order.shareToken) ||
+    !order.ownerUid
+  ) {
+    return false;
+  }
+  const cleanOrderId = sanitizeDocId(order.orderId);
+  const safeItems: IncomingShopOrderItem[] = (order.items || [])
+    .slice(0, LIMITS.ORDER_ITEMS_MAX)
+    .map((item) => {
+      const clean: IncomingShopOrderItem = {
+        productId: sanitizeDocId(item.productId),
+        name: clampString(item.name, LIMITS.PRODUCT_NAME_MAX, "สินค้า"),
+        sku: clampString(item.sku, LIMITS.SKU_MAX, "SKU"),
+        quantity: Math.max(1, Math.round(clampNumber(item.quantity, 1, 100000))),
+        unitPriceThb: Number(clampNumber(item.unitPriceThb, 0, 10000000).toFixed(2)),
+      };
+      if (isSafePublicImageUrl(item.imageUrl)) {
+        clean.imageUrl = item.imageUrl.trim();
+      }
+      if (typeof item.colorName === "string" && item.colorName.trim()) {
+        clean.colorName = item.colorName.trim().slice(0, 40);
+      }
+      if (typeof item.colorHex === "string" && item.colorHex.trim()) {
+        clean.colorHex = item.colorHex.trim().slice(0, 16);
+      }
+      return clean;
+    });
+  if (safeItems.length === 0) return false;
+
+  const shippingOption: ShippingOption =
+    order.shippingOption === "store_delivery" ||
+    order.shippingOption === "store_pickup"
+      ? order.shippingOption
+      : "carrier";
+
+  const payload = stripUndefined({
+    orderId: cleanOrderId,
+    shopToken,
+    ownerUid: sanitizeDocId(order.ownerUid),
+    shareToken: order.shareToken,
+    customerName: clampString(order.customerName, LIMITS.CUSTOMER_NAME_MAX),
+    customerPhone: clampString(order.customerPhone, LIMITS.CUSTOMER_PHONE_MAX),
+    customerLineId:
+      typeof order.customerLineId === "string" && order.customerLineId.trim()
+        ? order.customerLineId.trim().slice(0, LIMITS.CUSTOMER_LINE_MAX)
+        : undefined,
+    shippingOption,
+    shippingAddress:
+      typeof order.shippingAddress === "string" && order.shippingAddress.trim()
+        ? order.shippingAddress.trim().slice(0, LIMITS.CUSTOMER_ADDRESS_MAX)
+        : undefined,
+    note:
+      typeof order.note === "string" && order.note.trim()
+        ? order.note.trim().slice(0, LIMITS.CUSTOMER_NOTE_MAX)
+        : undefined,
+    totalThb: Number(clampNumber(order.totalThb, 0, 10000000).toFixed(2)),
+    status: "new",
+    createdAtLabel: clampString(order.createdAtLabel || "วันนี้", LIMITS.LABEL_MAX),
+    items: safeItems,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(
+      doc(db, "publicShops", shopToken, "incomingOrders", cleanOrderId),
+      payload
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeIncomingShopOrders(
+  uid: string,
+  shopToken: string,
+  onData: (orders: IncomingShopOrder[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isValidShareToken(shopToken)) return () => {};
+  const path = `publicShops/${shopToken}/incomingOrders`;
+  const q = query(
+    collection(db, "publicShops", shopToken, "incomingOrders"),
+    where("ownerUid", "==", uid)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: IncomingShopOrder[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          const rawItems = Array.isArray(data.items) ? data.items : [];
+          return {
+            orderId: String(data.orderId || d.id),
+            shopToken,
+            ownerUid: String(data.ownerUid || uid),
+            shareToken: String(data.shareToken || ""),
+            customerName: String(data.customerName || "ลูกค้าออนไลน์"),
+            customerPhone: String(data.customerPhone || ""),
+            customerLineId:
+              typeof data.customerLineId === "string" && data.customerLineId.trim()
+                ? data.customerLineId
+                : undefined,
+            shippingOption:
+              data.shippingOption === "store_delivery" ||
+              data.shippingOption === "store_pickup"
+                ? (data.shippingOption as ShippingOption)
+                : "carrier",
+            shippingAddress:
+              typeof data.shippingAddress === "string" &&
+              data.shippingAddress.trim()
+                ? data.shippingAddress
+                : undefined,
+            note:
+              typeof data.note === "string" && data.note.trim()
+                ? data.note
+                : undefined,
+            totalThb: Number(data.totalThb || 0),
+            status:
+              data.status === "imported" || data.status === "rejected"
+                ? data.status
+                : "new",
+            createdAtLabel: String(data.createdAtLabel || "วันนี้"),
+            items: rawItems.slice(0, LIMITS.ORDER_ITEMS_MAX).map(
+              (item: Record<string, unknown>): IncomingShopOrderItem => ({
+                productId: String(item.productId || ""),
+                name: String(item.name || "สินค้า"),
+                sku: String(item.sku || "SKU"),
+                quantity: Math.max(1, Number(item.quantity || 1)),
+                unitPriceThb: Math.max(0, Number(item.unitPriceThb || 0)),
+                imageUrl: isSafePublicImageUrl(item.imageUrl)
+                  ? item.imageUrl
+                  : undefined,
+                colorName:
+                  typeof item.colorName === "string" && item.colorName.trim()
+                    ? item.colorName
+                    : undefined,
+                colorHex:
+                  typeof item.colorHex === "string" && item.colorHex.trim()
+                    ? item.colorHex
+                    : undefined,
+              })
+            ),
+          } as IncomingShopOrder;
+        })
+        .filter((o) => o.status === "new");
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function markIncomingShopOrderStatus(
+  shopToken: string,
+  orderId: string,
+  status: "imported" | "rejected"
+): Promise<void> {
+  if (!isValidShareToken(shopToken)) return;
+  const cleanOrderId = sanitizeDocId(orderId);
+  const path = `publicShops/${shopToken}/incomingOrders/${cleanOrderId}`;
+  try {
+    await updateDoc(
+      doc(db, "publicShops", shopToken, "incomingOrders", cleanOrderId),
+      {
+        status,
+        updatedAt: serverTimestamp(),
+      }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 

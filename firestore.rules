@@ -82,6 +82,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'ownerName', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
+          'shopToken', 'shopEnabled', 'lineOaTargetId', 'lineOaNotifyEnabled',
           'roleMode', 'categories', 'exchangeRate', 'freightCost', 'splitByQty',
           'autoSave', 'seeded', 'staffMembers', 'shiftConfig', 'createdAt', 'updatedAt'
         ]) &&
@@ -91,6 +92,10 @@ service cloud.firestore {
         isOptionalString(data, 'ownerLineId', 64) &&
         isOptionalString(data, 'promptPayId', 20) &&
         isOptionalString(data, 'promptPayName', 80) &&
+        (!('shopToken' in data) || isValidShareToken(data.shopToken)) &&
+        (!('shopEnabled' in data) || data.shopEnabled is bool) &&
+        isOptionalString(data, 'lineOaTargetId', 64) &&
+        (!('lineOaNotifyEnabled' in data) || data.lineOaNotifyEnabled is bool) &&
         data.roleMode is string && data.roleMode in ['owner', 'staff'] &&
         data.categories is list && data.categories.size() <= 40 &&
         (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 80)) &&
@@ -201,6 +206,66 @@ service cloud.firestore {
         isOptionalString(data, 'trackingCode', 64) &&
         (!('deliveryMethod' in data) || (data.deliveryMethod is string && data.deliveryMethod in ['photo_proof', 'cash'])) &&
         isOptionalString(data, 'deliveryConfirmedAt', 60) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicShop(data, token) {
+      return data.keys().hasAll([
+          'shopToken', 'ownerUid', 'storeName', 'enabled',
+          'categories', 'products', 'updatedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopToken', 'ownerUid', 'storeName', 'enabled',
+          'promptPayId', 'promptPayName', 'shopWelcomeNote',
+          'categories', 'products', 'updatedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.shopToken is string && data.shopToken == token && isValidShareToken(data.shopToken) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+        data.enabled is bool &&
+        isOptionalString(data, 'promptPayId', 20) &&
+        isOptionalString(data, 'promptPayName', 80) &&
+        isOptionalString(data, 'shopWelcomeNote', 240) &&
+        data.categories is list && data.categories.size() <= 40 &&
+        (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 80)) &&
+        data.products is list && data.products.size() <= 120 &&
+        (data.products.size() == 0 || data.products[0] is map) &&
+        data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIncomingShopOrder(data, token, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'shopToken', 'ownerUid', 'shareToken',
+          'customerName', 'customerPhone', 'shippingOption',
+          'totalThb', 'status', 'createdAtLabel', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'shopToken', 'ownerUid', 'shareToken',
+          'customerName', 'customerPhone', 'customerLineId',
+          'shippingOption', 'shippingAddress', 'note',
+          'totalThb', 'status', 'createdAtLabel', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.orderId is string && data.orderId == orderId && isValidId(data.orderId) &&
+        data.shopToken is string && data.shopToken == token && isValidShareToken(data.shopToken) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.shareToken is string && isValidShareToken(data.shareToken) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 40 &&
+        isOptionalString(data, 'customerLineId', 80) &&
+        data.shippingOption is string && data.shippingOption in ['store_delivery', 'carrier', 'store_pickup'] &&
+        isOptionalString(data, 'shippingAddress', 400) &&
+        isOptionalString(data, 'note', 500) &&
+        data.totalThb is number && data.totalThb >= 0 && data.totalThb <= 10000000 &&
+        data.status is string && data.status in ['new', 'imported', 'rejected'] &&
+        data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -407,6 +472,7 @@ service cloud.firestore {
             // Action: Update workspace settings
             incoming().diff(existing()).affectedKeys().hasOnly([
               'ownerName', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
+              'shopToken', 'shopEnabled', 'lineOaTargetId', 'lineOaNotifyEnabled',
               'roleMode', 'categories', 'exchangeRate', 'freightCost', 'splitByQty',
               'autoSave', 'seeded', 'staffMembers', 'shiftConfig', 'updatedAt'
             ])
@@ -828,6 +894,78 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
         isValidShareToken(shareToken) &&
         (request.auth.uid == existing().ownerUid || isAdmin());
+    }
+
+    // --- Public Customer Storefront Catalogs (Single-doc get by secret shopToken only; list forbidden) ---
+    match /publicShops/{shopToken} {
+      allow get: if isValidShareToken(shopToken);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidShareToken(shopToken) &&
+        isValidPublicShop(incoming(), shopToken) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        workspaceExists(request.auth.uid);
+      allow update: if isSignedIn() &&
+        isValidShareToken(shopToken) &&
+        isValidPublicShop(incoming(), shopToken) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().shopToken == existing().shopToken &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            request.auth.uid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'storeName', 'enabled', 'promptPayId', 'promptPayName', 'shopWelcomeNote',
+              'categories', 'products', 'updatedAtLabel', 'updatedAt'
+            ]) &&
+            workspaceExists(request.auth.uid)
+          )
+        );
+      allow delete: if isSignedIn() &&
+        isValidShareToken(shopToken) &&
+        (request.auth.uid == existing().ownerUid || isAdmin());
+
+      // --- Customer Self-Order Dropbox (Write-only for unauthenticated customers; PII readable ONLY by store owner) ---
+      match /incomingOrders/{orderId} {
+        allow get: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          isValidId(orderId) &&
+          (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidShareToken(shopToken) &&
+          isValidId(orderId) &&
+          isValidIncomingShopOrder(incoming(), shopToken, orderId) &&
+          incoming().status == 'new' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/publicShops/$(shopToken)) &&
+          get(/databases/$(database)/documents/publicShops/$(shopToken)).data.enabled == true &&
+          get(/databases/$(database)/documents/publicShops/$(shopToken)).data.ownerUid == incoming().ownerUid;
+        allow update: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          isValidId(orderId) &&
+          isValidIncomingShopOrder(incoming(), shopToken, orderId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().shopToken == existing().shopToken &&
+          incoming().orderId == existing().orderId &&
+          incoming().shareToken == existing().shareToken &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == existing().ownerUid &&
+              // Action: Mark incoming customer order as imported or rejected (terminal-locked once processed)
+              existing().status == 'new' &&
+              incoming().status in ['imported', 'rejected'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          isValidId(orderId) &&
+          (existing().ownerUid == request.auth.uid || isAdmin());
+      }
     }
   }
 }

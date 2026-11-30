@@ -4,6 +4,7 @@ import { exportStockAndSalesReportCsv } from "../utils/csvExport";
 import { ResilientImage } from "./ResilientImage";
 
 type StockFilterMode = "all" | "low" | "normal" | "out";
+type QuickFilterMode = "all" | "low" | "out";
 type SortMode =
   | "default"
   | "stock_asc"
@@ -11,6 +12,29 @@ type SortMode =
   | "name_asc"
   | "price_asc"
   | "price_desc";
+
+const INVENTORY_QUICK_FILTER_STORAGE_KEY =
+  "denewstock_inventory_quick_filter_v1";
+
+function loadPersistedStockFilter(): StockFilterMode {
+  if (typeof window === "undefined") return "all";
+  try {
+    const saved = window.localStorage.getItem(
+      INVENTORY_QUICK_FILTER_STORAGE_KEY
+    );
+    if (
+      saved === "all" ||
+      saved === "low" ||
+      saved === "out" ||
+      saved === "normal"
+    ) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return "all";
+}
 
 interface InventoryViewProps {
   role: RoleMode;
@@ -26,6 +50,7 @@ interface InventoryViewProps {
   onNavigateAccounting: () => void;
   onOpenStockIn?: (mode?: "single" | "quick_paste" | "scan") => void;
   onOpenStockHistory?: () => void;
+  onOpenShareShopLink?: () => void;
   stockInCount?: number;
   onOpenAddProduct: () => void;
   onAddCategory: (categoryName: string) => void;
@@ -83,6 +108,7 @@ export function InventoryView({
   onNavigateAccounting,
   onOpenStockIn,
   onOpenStockHistory,
+  onOpenShareShopLink,
   stockInCount = 0,
   onOpenAddProduct,
   onAddCategory,
@@ -95,7 +121,7 @@ export function InventoryView({
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [stockFilter, setStockFilter] = useState<StockFilterMode>(
-    initialStockFilter || "all"
+    () => initialStockFilter || loadPersistedStockFilter()
   );
   const [selectedCategory, setSelectedCategory] = useState<string>("ทั้งหมด");
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
@@ -152,6 +178,18 @@ export function InventoryView({
       onConsumeInitialFilter?.();
     }
   }, [initialStockFilter, onConsumeInitialFilter]);
+
+  // Persist active stock filter across tab switches and page reloads
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        INVENTORY_QUICK_FILTER_STORAGE_KEY,
+        stockFilter
+      );
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [stockFilter]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -323,6 +361,48 @@ export function InventoryView({
     });
   }, [categoryScopedProducts, searchQuery, stockFilter, sortMode]);
 
+  const handleCycleQuickFilter = () => {
+    setStockFilter((prev): QuickFilterMode => {
+      if (prev === "all" || prev === "normal") return "low";
+      if (prev === "low") return "out";
+      return "all";
+    });
+  };
+
+  const quickFilterMeta = (() => {
+    if (stockFilter === "low") {
+      return {
+        label: "สต็อกต่ำ",
+        shortLabel: "สต็อกต่ำ",
+        count: scopedLowCount,
+        nextLabel: "หมดสต็อก",
+        icon: "warning",
+        buttonClass:
+          "bg-[#fff4cc] border-[#e6be4c] text-[#7a4b00] hover:bg-[#ffebaa]",
+      };
+    }
+    if (stockFilter === "out") {
+      return {
+        label: "หมดสต็อก",
+        shortLabel: "หมดสต็อก",
+        count: scopedOutCount,
+        nextLabel: "สินค้าทั้งหมด",
+        icon: "error",
+        buttonClass:
+          "bg-error-container border-error/45 text-on-error-container hover:bg-[#ffd5df]",
+      };
+    }
+    return {
+      label: "สินค้าทั้งหมด",
+      shortLabel: "ทั้งหมด",
+      count: categoryScopedProducts.length,
+      nextLabel: "สต็อกต่ำ",
+      icon: "inventory_2",
+      buttonClass:
+        "bg-surface-container-low border-outline-variant/60 text-on-surface hover:bg-surface-container hover:border-primary/45",
+    };
+  })();
+
   const handleSyncClick = () => {
     setSyncing(true);
     onSyncNow();
@@ -396,63 +476,89 @@ export function InventoryView({
 
   return (
     <div className="flex flex-col w-full gap-4 pb-24">
-      {/* Top-of-Page Real-Time Product Search Bar */}
-      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
-        <div
-          role="search"
-          aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
-          className="relative flex items-center w-full bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
-        >
-          <span
-            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
-              searchQuery.trim() ? "text-primary" : "text-on-surface-variant"
-            }`}
-          >
-            search
-          </span>
-          <input
-            ref={searchInputRef}
-            type="text"
-            role="searchbox"
+      {/* Sticky Top-of-Page Real-Time Search & Persistent Quick Filter Bar */}
+      <div className="sticky top-[calc(3.9rem+env(safe-area-inset-top,0px))] md:top-[4.35rem] z-30 bg-white/95 backdrop-blur-md border border-outline-variant/50 rounded-xl p-2 shadow-xs">
+        <div className="flex items-center gap-2">
+          <div
+            role="search"
             aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && searchQuery) {
-                e.preventDefault();
-                setSearchQuery("");
-              }
-            }}
-            placeholder="ค้นหาชื่อสินค้า หรือ รหัส SKU แบบเรียลไทม์..."
-            className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13.5px] focus:outline-none"
-          />
-          {searchQuery.trim() ? (
-            <div className="flex items-center gap-1.5 shrink-0 ml-2">
-              <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
-                พบ {filteredProducts.length}
-              </span>
-              <button
-                type="button"
-                aria-label="ล้างคำค้นหา"
-                onClick={() => {
-                  setSearchQuery("");
-                  searchInputRef.current?.focus();
-                }}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[17px]">
-                  close
-                </span>
-              </button>
-            </div>
-          ) : (
-            <kbd
-              title="กดปุ่ม / เพื่อค้นหาทันที"
-              className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
+            className="relative flex-1 min-w-0 flex items-center bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+          >
+            <span
+              className={`material-symbols-outlined text-[20px] mr-2 shrink-0 transition-colors ${
+                searchQuery.trim() ? "text-primary" : "text-on-surface-variant"
+              }`}
             >
-              /
-            </kbd>
-          )}
+              search
+            </span>
+            <input
+              ref={searchInputRef}
+              type="text"
+              role="searchbox"
+              aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery("");
+                }
+              }}
+              placeholder="ค้นหาชื่อสินค้า หรือ รหัส SKU..."
+              className="w-full min-w-0 bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13.5px] focus:outline-none"
+            />
+            {searchQuery.trim() ? (
+              <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
+                  พบ {filteredProducts.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label="ล้างคำค้นหา"
+                  onClick={() => {
+                    setSearchQuery("");
+                    searchInputRef.current?.focus();
+                  }}
+                  className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[17px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <kbd
+                title="กดปุ่ม / เพื่อค้นหาทันที"
+                className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
+              >
+                /
+              </kbd>
+            )}
+          </div>
+
+          {/* Persistent Quick Filter Toggle Button (All Products -> Low Stock -> Out of Stock) */}
+          <button
+            type="button"
+            onClick={handleCycleQuickFilter}
+            aria-label={`ตัวกรองด่วน: ${quickFilterMeta.label} (${quickFilterMeta.count} รายการ) กดเพื่อสลับเป็น ${quickFilterMeta.nextLabel}`}
+            title={`Quick Filter · กดเพื่อสลับเป็น "${quickFilterMeta.nextLabel}"`}
+            className={`h-11 px-3 sm:px-3.5 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors active:scale-[0.98] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 tabular-nums ${quickFilterMeta.buttonClass}`}
+          >
+            <span className="material-symbols-outlined text-[18px] shrink-0">
+              {quickFilterMeta.icon}
+            </span>
+            <span className="hidden sm:inline">
+              กรองด่วน: {quickFilterMeta.label}
+            </span>
+            <span className="sm:hidden">{quickFilterMeta.shortLabel}</span>
+            <span className="font-bold">({quickFilterMeta.count})</span>
+            <span
+              className="material-symbols-outlined text-[16px] opacity-65 shrink-0"
+              aria-hidden="true"
+            >
+              swap_horiz
+            </span>
+          </button>
         </div>
       </div>
 
@@ -503,6 +609,18 @@ export function InventoryView({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {onOpenShareShopLink && (
+            <button
+              type="button"
+              onClick={onOpenShareShopLink}
+              className="h-10 px-3.5 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] text-[13px] font-semibold flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                storefront
+              </span>
+              <span>ลิงก์ให้ลูกค้าสั่งซื้อ</span>
+            </button>
+          )}
           {onOpenStockIn && (
             <>
               <button
@@ -1241,6 +1359,34 @@ export function InventoryView({
               type="button"
               onClick={() => setStockFilter("all")}
               className="h-8 px-3 rounded-lg bg-surface-container-lowest text-on-tertiary-fixed border border-secondary/35 hover:bg-surface-container-low text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+            >
+              แสดงสินค้าทั้งหมด
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Highlight Summary Banner when 'หมดสต็อก' (Out of Stock) Filter is Active */}
+      {stockFilter === "out" && (
+        <div className="rounded-xl bg-error-container/70 border border-error/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="material-symbols-outlined text-[20px] text-error shrink-0">
+              error
+            </span>
+            <div className="min-w-0">
+              <p className="text-[13px] font-bold text-on-error-container">
+                กำลังแสดงเฉพาะสินค้าหมดสต็อก ({filteredProducts.length} รายการ)
+              </p>
+              <p className="text-[11px] text-on-error-container/85 tabular-nums">
+                สินค้าทุกชิ้นในมุมมองนี้มียอดคงเหลือ 0 ชิ้น — กดรับของเข้าคลังเพื่อเติมสต็อกได้ทันที
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setStockFilter("all")}
+              className="h-8 px-3 rounded-lg bg-surface-container-lowest text-on-error-container border border-error/30 hover:bg-surface-container-low text-[11px] font-semibold cursor-pointer whitespace-nowrap"
             >
               แสดงสินค้าทั้งหมด
             </button>

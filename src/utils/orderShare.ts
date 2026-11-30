@@ -202,12 +202,47 @@ export function buildPublicOrderSharePayload(
   return payload;
 }
 
+export function formatOrderOwnerLabel(customerName?: string | null): string {
+  const clean = (customerName || "").trim();
+  if (!clean) return "ลูกค้า";
+  if (/^(คุณ|พี่|น้อง|ร้าน|บจก\.|หจก\.|บริษัท)/u.test(clean)) {
+    return clean;
+  }
+  return `คุณ${clean}`;
+}
+
+export function buildOrderShareTitle(
+  customerName: string,
+  orderId: string
+): string {
+  return `ออเดอร์ของ${formatOrderOwnerLabel(customerName)} (#${orderId})`;
+}
+
+export function buildQuickShareText(
+  order: Order,
+  shareUrl: string,
+  customerNameOverride?: string
+): string {
+  const ownerLabel = formatOrderOwnerLabel(
+    customerNameOverride ?? order.customerName
+  );
+  const statusInfo = PUBLIC_STATUS_META[order.status];
+  return [
+    `ออเดอร์ของ${ownerLabel} (#${order.id}) · ฿${order.totalThb.toLocaleString()} (${statusInfo.shortLabel})`,
+    shareUrl,
+  ].join("\n");
+}
+
 export function buildOrderSummaryText(
   order: Order,
   storeName: string,
-  shareUrl: string
+  shareUrl: string,
+  customerNameOverride?: string
 ): string {
   const cleanStore = (storeName || "DénewStock").trim() || "DénewStock";
+  const effectiveCustomerName =
+    (customerNameOverride ?? order.customerName).trim() || "ลูกค้า";
+  const ownerLabel = formatOrderOwnerLabel(effectiveCustomerName);
   const statusInfo = PUBLIC_STATUS_META[order.status];
   const shippingLine = getPublicShippingLabel(
     order.shippingOption,
@@ -222,9 +257,8 @@ export function buildOrderSummaryText(
   });
 
   const lines: string[] = [
-    `สรุปรายการสั่งซื้อ #${order.id}`,
+    `ออเดอร์ของ${ownerLabel} (#${order.id})`,
     `ร้าน: ${cleanStore}`,
-    `ลูกค้า: ${order.customerName}`,
     `สถานะ: ${statusInfo.label}`,
     `--------------------`,
     ...itemLines,
@@ -243,7 +277,7 @@ export function buildOrderSummaryText(
   }
 
   lines.push("");
-  lines.push(`เช็กสถานะออเดอร์ออนไลน์:`);
+  lines.push(`เช็กสถานะออเดอร์ของ${ownerLabel}:`);
   lines.push(shareUrl);
 
   return lines.join("\n");
