@@ -64,11 +64,11 @@ const PAYMENT_METHODS: AccountingPaymentMethod[] = [
   "บัตรเครดิต",
 ];
 
-const QUICK_PASTE_SAMPLE_STAFF = `3085, เป้สีหวาน, 10
-เป้สีหวาน/เป้ตุ๊กตา, 3086#, ดำ 10, ฟ้า 10, ชมพู10, 200`;
+const QUICK_PASTE_SAMPLE_STAFF = `เป้สีหวาน, 3085, 10, 200
+กระเป๋าแฟชั่น, 3086, 15, 250`;
 
-const QUICK_PASTE_SAMPLE_OWNER = `3085, เป้สีหวาน, 10
-เป้สีหวาน/เป้ตุ๊กตา, 3086#, ดำ 10, ฟ้า 10, ชมพู10, 200, 85`;
+const QUICK_PASTE_SAMPLE_OWNER = `เป้สีหวาน, 3085, 10, 200, 85
+กระเป๋าแฟชั่น, 3086, 15, 250`;
 
 function getTodayIso(): string {
   const now = new Date();
@@ -150,7 +150,7 @@ function parseNumericPrice(raw: string): number {
 
 function parsePurePriceCol(raw: string): number {
   const stripped = raw
-    .replace(/^(?:ราคาขาย|ราคาทุน|ต้นทุน|ราคา|ทุน)\s*[:：=]?\s*/i, "")
+    .replace(/^(?:ราคาขาย|ราคาทุน|ต้นทุน|ราคา|ขาย|ทุน)\s*[:：=]?\s*/i, "")
     .replace(/[฿,\sบาท]+/gi, "")
     .trim();
   if (!stripped || !/^\d+(?:\.\d+)?$/.test(stripped)) return NaN;
@@ -158,7 +158,7 @@ function parsePurePriceCol(raw: string): number {
 }
 
 function parseQuantityCount(raw: string): number {
-  const cleaned = raw.replace(/[,\sใบชิ้น]+/gi, "").trim();
+  const cleaned = raw.replace(/[,\s]+|(?:ใบ|ชิ้น|อัน|ตัว|คู่)/gi, "").trim();
   if (!cleaned) return NaN;
   return Math.floor(Number(cleaned));
 }
@@ -427,6 +427,7 @@ export function StockInModal({
     Record<string, string>
   >({});
   const [pasteError, setPasteError] = useState<string | null>(null);
+  const [showPasteColorColumn, setShowPasteColorColumn] = useState(false);
 
   const parsedPasteRows = useMemo<ParsedPasteRow[]>(() => {
     if (!pasteText.trim()) return [];
@@ -509,7 +510,10 @@ export function StockInModal({
           currentCategory = category;
           const name =
             rawName.trim() || matchedProduct?.name || `${category} ${sku}`;
-          const colorName = cleanColorLabel(rawColor) || "คละสี";
+          const colorName =
+            /^[-–—]+$|^ไม่มี$/i.test(rawColor.trim())
+              ? ""
+              : cleanColorLabel(rawColor);
           const quantity = parseQuantityCount(rawQty);
           const sellPrice = parsePurePriceCol(rawSell);
           const parsedOptCost =
@@ -561,18 +565,26 @@ export function StockInModal({
           let restCols: string[] = [];
 
           // Detect order of first 2 columns:
-          // (A0) "3085, 10" or "3085#, 10ใบ" (SKU + plain quantity without color — uses currentCategory)
-          // (A) "3085#, ดำ 10, ฟ้า 10" or "3085, ดำ 10, ฟ้า 10" (SKU first, then colors directly — uses currentCategory)
-          // (A2) "3085# ดำ 10, ฟ้า 10" or "3085 ดำ 10, ฟ้า 10" (SKU + first color before first comma)
-          // (A3) "เป้สีหวาน 3085#, ดำ 10, ฟ้า 10" or "เป้สีหวาน 3085, ดำ 10, ฟ้า 10" (Category + SKU before first comma)
-          // (B) "3085, เป้สีหวาน, 10" or "3085, เป้สีหวาน, ดำ10, ฟ้า10" (SKU first, Category second)
-          // (C) "เป้สีหวาน, 3085, 10" or "เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10" (Category first, SKU second)
+          // Primary format: (C) "ประเภท, รหัสสินค้า, จำนวน, ราคาขาย [, ทุน]" (e.g. "เป้สีหวาน, 3085, 10, 200, 85" or "เป้ 3D, 3085, 10, 200")
+          // Also supports:
+          //   (A0) "3085, 10 [, 200 [, 85]]" (SKU + plain quantity without color — uses currentCategory)
+          //   (A)  "3085#, ดำ 10, ฟ้า 10" (SKU first, then colors directly — uses currentCategory)
+          //   (A2) "3085# ดำ 10, ฟ้า 10" (SKU + first color before first comma)
+          //   (A3) "เป้สีหวาน 3085#, ดำ 10, ฟ้า 10" or "เป้สีหวาน 3085, 10" (Category + SKU before first comma)
+          //   (B)  "3085, เป้สีหวาน, 10 [, 200 [, 85]]" (SKU first, Category second)
           const col0IsSku = isSkuLike(cols[0]);
           const col1IsSku = isSkuLike(cols[1]);
           const col1IsColorQty = parseColorQtyField(cols[1]) !== null;
           const col1IsPlainQty = parsePlainQtyCol(cols[1]) !== null;
+          const col1HasQtyUnit =
+            /(?:ใบ|ชิ้น|อัน|ตัว|คู่)$|^(?:จำนวน|ยอด)/i.test(cols[1].trim());
 
-          if (col0IsSku && col1IsColorQty) {
+          if (cols.length >= 3 && !col0IsSku && col1IsSku && !col1HasQtyUnit) {
+            // Primary format: ประเภท, รหัสสินค้า, จำนวน [, ราคาขาย [, ทุน]]
+            rawCategory = cols[0];
+            rawSku = cols[1];
+            restCols = cols.slice(2);
+          } else if (col0IsSku && col1IsColorQty) {
             rawSku = cols[0];
             rawCategory = "";
             restCols = cols.slice(1);
@@ -614,6 +626,14 @@ export function StockInModal({
             rawCategory = cols[0];
             rawSku = cols[1];
             restCols = cols.slice(2);
+          }
+
+          // Ignore optional placeholder cost column like "-" or "ไม่มี"
+          while (
+            restCols.length >= 2 &&
+            /^[-–—]+$|^ไม่มี$/i.test(restCols[restCols.length - 1].trim())
+          ) {
+            restCols = restCols.slice(0, -1);
           }
 
           if (restCols.length > 0) {
@@ -752,7 +772,7 @@ export function StockInModal({
                 quantity: 0,
                 sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
                 error:
-                  "ไม่พบจำนวน ลองพิมพ์ เช่น 3085, เป้สีหวาน, 10 หรือ เป้สีหวาน, 3085#, ดำ 10, ฟ้า 10",
+                  "ไม่พบจำนวน ลองพิมพ์ เช่น เป้สีหวาน, 3085, 10, 200 หรือ เป้สีหวาน, 3085, 10, 200, 85",
               });
               return;
             }
@@ -799,7 +819,7 @@ export function StockInModal({
           quantity: 0,
           sellPriceThb: 0,
           error:
-            "ข้อมูลไม่ครบ ลองพิมพ์ เช่น เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10 หรือ 3085, เป้สีหวาน, ดำ10, ฟ้า10",
+            "ข้อมูลไม่ครบ ลองพิมพ์: ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (เช่น เป้สีหวาน, 3085, 10, 200)",
         });
         return;
       }
@@ -946,14 +966,28 @@ export function StockInModal({
 
         rest = rest.replace(/^[,;:]+\s*/, "").trim();
 
-        // Peel optional trailing sell price (and owner cost) when colors had no "ใบ/ชิ้น"
+        // Peel optional trailing sell price (and optional owner cost)
+        // Supports both color+qty prefixes AND plain qty prefixes (e.g. "เป้สีหวาน 3085 10 200" or "เป้สีหวาน 3085 10 200 85")
+        const isPlainQtyText = (text: string): boolean => {
+          const cleaned = text
+            .trim()
+            .replace(/^(?:จำนวน|ยอด)\s*[:：=]?\s*/i, "");
+          if (!cleaned) return false;
+          if (!/^\d+(?:,\d{3})*\s*(?:ใบ|ชิ้น|อัน|ตัว|คู่)?$/i.test(cleaned)) {
+            return false;
+          }
+          const n = parseQuantityCount(cleaned);
+          return Number.isFinite(n) && n > 0;
+        };
+
         if (sku && !Number.isFinite(sellPrice)) {
           const twoTrailing = rest.match(
-            /^(.+?)[,\s]+(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)\s*$/
+            /^(.+?)[,\s]+(\d+(?:\.\d+)?)\s*(?:฿|บาท)?[,\s]+(\d+(?:\.\d+)?)\s*(?:฿|บาท)?\s*$/i
           );
           if (
             twoTrailing &&
-            parseColorQtyField(twoTrailing[1]) !== null
+            (parseColorQtyField(twoTrailing[1]) !== null ||
+              isPlainQtyText(twoTrailing[1]))
           ) {
             sellPrice = parseNumericPrice(twoTrailing[2]);
             if (isOwner && explicitCost === undefined) {
@@ -961,8 +995,14 @@ export function StockInModal({
             }
             rest = twoTrailing[1].trim();
           } else {
-            const oneTrailing = rest.match(/^(.+?)[,\s]+(\d+(?:\.\d+)?)\s*$/);
-            if (oneTrailing && parseColorQtyField(oneTrailing[1]) !== null) {
+            const oneTrailing = rest.match(
+              /^(.+?)[,\s]+(\d+(?:\.\d+)?)\s*(?:฿|บาท)?\s*$/i
+            );
+            if (
+              oneTrailing &&
+              (parseColorQtyField(oneTrailing[1]) !== null ||
+                isPlainQtyText(oneTrailing[1]))
+            ) {
               sellPrice = parseNumericPrice(oneTrailing[2]);
               rest = oneTrailing[1].trim();
             }
@@ -981,7 +1021,7 @@ export function StockInModal({
           extractNaturalColorCounts(rest);
         let pairs = extractedPairs;
 
-        // Also support color-less natural lines: e.g. "เป้สีหวาน 3085 10", "3085 10ใบ", "รหัส 3085 15"
+        // Also support color-less natural lines: e.g. "เป้สีหวาน 3085 10 200", "3085 10ใบ", "รหัส 3085 15"
         if (pairs.length === 0 && rest) {
           const cleanedQtyRest = rest
             .trim()
@@ -1010,7 +1050,7 @@ export function StockInModal({
             quantity: 0,
             sellPriceThb: 0,
             error:
-              "รูปแบบไม่ถูกต้อง ลองพิมพ์: รหัส, ประเภท, จำนวน (เช่น 3085, เป้สีหวาน, 10)",
+              "รูปแบบไม่ถูกต้อง ลองพิมพ์: ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (เช่น เป้สีหวาน, 3085, 10, 200)",
           });
           return;
         }
@@ -1026,7 +1066,8 @@ export function StockInModal({
             colorName: "",
             quantity: 0,
             sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
-            error: "ไม่พบจำนวน ลองพิมพ์ เช่น 3085, เป้สีหวาน, 10 หรือ ดำ10ใบ ฟ้า5ใบ",
+            error:
+              "ไม่พบจำนวน ลองพิมพ์ เช่น เป้สีหวาน, 3085, 10, 200 หรือ เป้สีหวาน 3085 10 200",
           });
           return;
         }
@@ -1080,7 +1121,7 @@ export function StockInModal({
         quantity: 0,
         sellPriceThb: 0,
         error:
-          "รูปแบบไม่ถูกต้อง กรุณาพิมพ์: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)",
+          "รูปแบบไม่ถูกต้อง กรุณาพิมพ์: ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (เช่น เป้สีหวาน, 3085, 10, 200)",
       });
     });
 
@@ -1487,7 +1528,7 @@ export function StockInModal({
 
     if (validPasteRows.length === 0) {
       setPasteError(
-        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท, รหัส, สี+จำนวน, ราคาขาย (เช่น กระเป๋าเป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200)"
+        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (เช่น เป้สีหวาน, 3085, 10, 200)"
       );
       return;
     }
@@ -2304,25 +2345,23 @@ export function StockInModal({
               <div className="rounded-xl bg-secondary-container/45 border border-secondary/30 p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-[12.5px] font-bold text-on-secondary-container">
-                    พิมพ์แค่ รหัส, ประเภท, จำนวน ก็ได้ (ไม่ต้องใส่สี ค่อยเพิ่มสีทีหลังได้)
+                    {isOwner
+                      ? "กรอกแค่ ประเภท, รหัสสินค้า, จำนวน, ราคาขาย, ทุน (ทุนมีหรือไม่มีก็ได้ · ไม่จำเป็นกรอกสี)"
+                      : "กรอกแค่ ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (ไม่จำเป็นกรอกสี)"}
                   </p>
                   <div className="mt-1.5 rounded-lg bg-surface-container-lowest/80 border border-outline-variant/35 px-2.5 py-2 text-[12px] font-mono text-on-surface leading-relaxed">
-                    <div>3085, เป้สีหวาน, 10</div>
                     <div>
-                      เป้สีหวาน/เป้ตุ๊กตา, 3086#, ดำ 10, ฟ้า 10, ชมพู10
-                      {isOwner ? ", 200, 85" : ", 200"}
+                      เป้สีหวาน, 3085, 10, 200{isOwner ? ", 85" : ""}
                     </div>
+                    <div>กระเป๋าแฟชั่น, 3086, 15, 250</div>
                   </div>
                   <p className="text-[11px] text-on-surface-variant mt-1">
-                    ใส่แค่{" "}
+                    คั่นด้วย{" "}
                     <span className="font-mono font-semibold text-on-surface">
-                      3085, เป้สีหวาน, 10
+                      ,
                     </span>{" "}
-                    หรือ{" "}
-                    <span className="font-mono font-semibold text-on-surface">
-                      เป้สีหวาน 3085 10
-                    </span>{" "}
-                    ได้เลย · หรือจะระบุสีและราคาต่อท้ายด้วยก็ได้
+                    หรือเว้นวรรค หรือก๊อปวางจาก Excel/Google Sheets ได้เลย ·
+                    ไม่ต้องใส่สี (ค่อยเพิ่มสีทีหลังในหน้าคลังสินค้าได้)
                   </p>
                 </div>
                 <button
@@ -2353,7 +2392,9 @@ export function StockInModal({
                     htmlFor="stockin-quick-paste"
                     className="text-[12px] font-semibold text-on-surface"
                   >
-                    วางรายการสินค้าที่นี่
+                    {isOwner
+                      ? "กรอกหรือวางรายการสินค้า (ประเภท, รหัสสินค้า, จำนวน, ราคาขาย, ทุน)"
+                      : "กรอกหรือวางรายการสินค้า (ประเภท, รหัสสินค้า, จำนวน, ราคาขาย)"}
                   </label>
                   {pasteText && (
                     <button
@@ -2391,227 +2432,274 @@ export function StockInModal({
               </div>
 
               {/* Parsed Preview Table */}
-              {parsedPasteRows.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div>
-                      <p className="text-[12.5px] font-bold text-on-surface">
-                        ตรวจสอบรายการ ({validPasteRows.length}/
-                        {parsedPasteRows.length} รายการพร้อมนำเข้า)
-                      </p>
-                      <p className="text-[11px] text-on-surface-variant">
-                        คลิกแก้ไขชื่อสี จุดสี จำนวน หรือราคาในตารางก่อนนำเข้าได้ทันที
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11.5px] tabular-nums">
-                      {pasteTotals.existingCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-semibold">
-                          เพิ่มสต็อกเดิม {pasteTotals.existingCount}
-                        </span>
-                      )}
-                      {pasteTotals.newCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed font-semibold">
-                          สร้างใหม่ {pasteTotals.newCount}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+              {parsedPasteRows.length > 0 && (() => {
+                const anyRowHasColor = validPasteRows.some((r) =>
+                  Boolean(getRowColor(r))
+                );
+                const shouldShowPasteColorColumn =
+                  showPasteColorColumn || anyRowHasColor;
+                const pasteErrorColSpan =
+                  (isOwner ? 5 : 4) + (shouldShowPasteColorColumn ? 1 : 0);
 
-                  <datalist id="quick-paste-color-presets">
-                    {PRESET_COLORS.map((c) => (
-                      <option key={c.name} value={c.name} />
-                    ))}
-                  </datalist>
+                return (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <p className="text-[12.5px] font-bold text-on-surface">
+                          ตรวจสอบรายการ ({validPasteRows.length}/
+                          {parsedPasteRows.length} รายการพร้อมนำเข้า)
+                        </p>
+                        <p className="text-[11px] text-on-surface-variant">
+                          {shouldShowPasteColorColumn
+                            ? "คลิกแก้ไขชื่อสี จุดสี จำนวน หรือราคาในตารางก่อนนำเข้าได้ทันที"
+                            : "คลิกแก้ไขจำนวนหรือราคาในตารางก่อนนำเข้าได้ทันที (ไม่จำเป็นต้องกรอกสี)"}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11.5px] tabular-nums flex-wrap">
+                        {!anyRowHasColor && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowPasteColorColumn((prev) => !prev)
+                            }
+                            className="h-7 px-2.5 rounded-lg border border-outline-variant/55 bg-surface-container-lowest text-on-surface-variant hover:text-primary hover:border-primary/40 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {showPasteColorColumn
+                              ? "ซ่อนช่องสี"
+                              : "+ ระบุสี (ไม่บังคับ)"}
+                          </button>
+                        )}
+                        {pasteTotals.existingCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-semibold">
+                            เพิ่มสต็อกเดิม {pasteTotals.existingCount}
+                          </span>
+                        )}
+                        {pasteTotals.newCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed font-semibold">
+                            สร้างใหม่ {pasteTotals.newCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
-                  <div className="border border-outline-variant/45 rounded-xl overflow-hidden bg-surface-container-lowest">
-                    <div className="overflow-x-auto max-h-64">
-                      <table className="w-full text-left border-collapse min-w-[620px] text-[12px]">
-                        <thead className="sticky top-0 bg-surface-container-low border-b border-outline-variant/40 text-[11px] font-semibold text-on-surface-variant">
-                          <tr>
-                            <th className="py-2 px-3">สถานะ</th>
-                            <th className="py-2 px-2.5">ประเภท</th>
-                            <th className="py-2 px-2.5">รหัส</th>
-                            <th className="py-2 px-2.5">ชื่อสี (แก้ไขได้)</th>
-                            <th className="py-2 px-2.5 text-right">
-                              จำนวน (ใบ)
-                            </th>
-                            {isOwner && (
+                    {shouldShowPasteColorColumn && (
+                      <datalist id="quick-paste-color-presets">
+                        {PRESET_COLORS.map((c) => (
+                          <option key={c.name} value={c.name} />
+                        ))}
+                      </datalist>
+                    )}
+
+                    <div className="border border-outline-variant/45 rounded-xl overflow-hidden bg-surface-container-lowest">
+                      <div className="overflow-x-auto max-h-64">
+                        <table
+                          className={`w-full text-left border-collapse text-[12px] ${
+                            shouldShowPasteColorColumn
+                              ? "min-w-[620px]"
+                              : "min-w-[480px]"
+                          }`}
+                        >
+                          <thead className="sticky top-0 bg-surface-container-low border-b border-outline-variant/40 text-[11px] font-semibold text-on-surface-variant">
+                            <tr>
+                              <th className="py-2 px-3">สถานะ</th>
+                              <th className="py-2 px-2.5">ประเภท</th>
+                              <th className="py-2 px-2.5">รหัสสินค้า</th>
+                              {shouldShowPasteColorColumn && (
+                                <th className="py-2 px-2.5">
+                                  สี (ไม่บังคับ)
+                                </th>
+                              )}
                               <th className="py-2 px-2.5 text-right">
-                                ราคาทุนต่อหน่วย (฿)
+                                จำนวน (ใบ)
                               </th>
-                            )}
-                            <th className="py-2 px-3 text-right">ราคาขาย (฿)</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-surface-container">
-                          {parsedPasteRows.map((row) => {
-                            if (row.error) {
+                              <th className="py-2 px-2.5 text-right">
+                                ราคาขาย (฿)
+                              </th>
+                              {isOwner && (
+                                <th className="py-2 px-3 text-right">
+                                  ทุน (฿ · ไม่บังคับ)
+                                </th>
+                              )}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-surface-container">
+                            {parsedPasteRows.map((row) => {
+                              if (row.error) {
+                                return (
+                                  <tr
+                                    key={row.rowKey}
+                                    className="bg-error-container/35 text-error"
+                                  >
+                                    <td className="py-2 px-3 font-bold whitespace-nowrap">
+                                      บรรทัด {row.lineNumber}
+                                    </td>
+                                    <td
+                                      colSpan={pasteErrorColSpan}
+                                      className="py-2 px-2.5"
+                                    >
+                                      <span className="font-semibold">
+                                        {row.error}
+                                      </span>{" "}
+                                      <span className="font-mono text-[11px] opacity-80">
+                                        ({row.rawLine})
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              }
+
+                              const colorVal =
+                                pasteColorOverrides[row.rowKey] ??
+                                row.colorName;
+                              const colorHexVal =
+                                pasteColorHexOverrides[row.rowKey] ??
+                                resolveColorHex(colorVal);
+                              const qtyVal =
+                                pasteQtyOverrides[row.rowKey] ??
+                                String(row.quantity);
+                              const costVal =
+                                pasteCostOverrides[row.rowKey] ??
+                                (row.parsedCostThb !== undefined
+                                  ? String(row.parsedCostThb)
+                                  : "");
+                              const sellVal =
+                                pasteSellOverrides[row.rowKey] ??
+                                String(row.sellPriceThb);
+
                               return (
                                 <tr
                                   key={row.rowKey}
-                                  className="bg-error-container/35 text-error"
+                                  className="hover:bg-surface-container-low/50"
                                 >
-                                  <td className="py-2 px-3 font-bold whitespace-nowrap">
-                                    บรรทัด {row.lineNumber}
-                                  </td>
-                                  <td
-                                    colSpan={isOwner ? 6 : 5}
-                                    className="py-2 px-2.5"
-                                  >
-                                    <span className="font-semibold">
-                                      {row.error}
-                                    </span>{" "}
-                                    <span className="font-mono text-[11px] opacity-80">
-                                      ({row.rawLine})
+                                  <td className="py-2 px-3 whitespace-nowrap">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold ${
+                                        row.matchedProduct
+                                          ? "bg-secondary-container text-on-secondary-container"
+                                          : "bg-primary-fixed text-on-primary-fixed"
+                                      }`}
+                                    >
+                                      {row.matchedProduct ? "มีเดิม" : "ใหม่"}
                                     </span>
                                   </td>
-                                </tr>
-                              );
-                            }
-
-                            const colorVal =
-                              pasteColorOverrides[row.rowKey] ?? row.colorName;
-                            const colorHexVal =
-                              pasteColorHexOverrides[row.rowKey] ??
-                              resolveColorHex(colorVal);
-                            const qtyVal =
-                              pasteQtyOverrides[row.rowKey] ??
-                              String(row.quantity);
-                            const costVal =
-                              pasteCostOverrides[row.rowKey] ??
-                              (row.parsedCostThb !== undefined
-                                ? String(row.parsedCostThb)
-                                : "");
-                            const sellVal =
-                              pasteSellOverrides[row.rowKey] ??
-                              String(row.sellPriceThb);
-
-                            return (
-                              <tr
-                                key={row.rowKey}
-                                className="hover:bg-surface-container-low/50"
-                              >
-                                <td className="py-2 px-3 whitespace-nowrap">
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold ${
-                                      row.matchedProduct
-                                        ? "bg-secondary-container text-on-secondary-container"
-                                        : "bg-primary-fixed text-on-primary-fixed"
-                                    }`}
-                                  >
-                                    {row.matchedProduct ? "มีเดิม" : "ใหม่"}
-                                  </span>
-                                </td>
-                                <td className="py-2 px-2.5 text-on-surface-variant whitespace-nowrap">
-                                  {row.category}
-                                </td>
-                                <td className="py-2 px-2.5 font-mono font-semibold text-on-surface whitespace-nowrap">
-                                  {row.sku}
-                                </td>
-                                <td className="py-2 px-2.5 whitespace-nowrap">
-                                  <div className="inline-flex items-center gap-1.5">
-                                    {colorVal.trim() ? (
-                                      <label
-                                        title="เปลี่ยนเฉดสี"
-                                        className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden shadow-xs"
-                                        style={{ backgroundColor: colorHexVal }}
-                                      >
+                                  <td className="py-2 px-2.5 text-on-surface-variant whitespace-nowrap">
+                                    {row.category}
+                                  </td>
+                                  <td className="py-2 px-2.5 font-mono font-semibold text-on-surface whitespace-nowrap">
+                                    {row.sku}
+                                  </td>
+                                  {shouldShowPasteColorColumn && (
+                                    <td className="py-2 px-2.5 whitespace-nowrap">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        {colorVal.trim() ? (
+                                          <label
+                                            title="เปลี่ยนเฉดสี"
+                                            className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden shadow-xs"
+                                            style={{
+                                              backgroundColor: colorHexVal,
+                                            }}
+                                          >
+                                            <input
+                                              type="color"
+                                              aria-label={`เฉดสี ${row.sku}`}
+                                              value={colorHexVal}
+                                              onChange={(e) =>
+                                                setPasteColorHexOverrides(
+                                                  (prev) => ({
+                                                    ...prev,
+                                                    [row.rowKey]:
+                                                      e.target.value,
+                                                  })
+                                                )
+                                              }
+                                              className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                            />
+                                          </label>
+                                        ) : (
+                                          <span
+                                            title="ยังไม่ระบุสี"
+                                            className="w-5 h-5 rounded-full border border-dashed border-outline-variant bg-surface-container-low shrink-0"
+                                          />
+                                        )}
                                         <input
-                                          type="color"
-                                          aria-label={`เฉดสี ${row.sku}`}
-                                          value={colorHexVal}
-                                          onChange={(e) =>
-                                            setPasteColorHexOverrides((prev) => ({
+                                          type="text"
+                                          list="quick-paste-color-presets"
+                                          placeholder="ไม่ระบุสี (ใส่ทีหลัง)"
+                                          aria-label={`ชื่อสี ${row.sku}`}
+                                          value={colorVal}
+                                          onChange={(e) => {
+                                            const nextName = e.target.value;
+                                            setPasteColorOverrides((prev) => ({
                                               ...prev,
-                                              [row.rowKey]: e.target.value,
-                                            }))
-                                          }
-                                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                              [row.rowKey]: nextName,
+                                            }));
+                                          }}
+                                          className="w-28 sm:w-36 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/65 text-[12px] font-semibold text-on-surface placeholder:font-normal placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary"
                                         />
-                                      </label>
-                                    ) : (
-                                      <span
-                                        title="ยังไม่ระบุสี"
-                                        className="w-5 h-5 rounded-full border border-dashed border-outline-variant bg-surface-container-low shrink-0"
-                                      />
-                                    )}
-                                    <input
-                                      type="text"
-                                      list="quick-paste-color-presets"
-                                      placeholder="ไม่ระบุสี (ใส่ทีหลัง)"
-                                      aria-label={`ชื่อสี ${row.sku}`}
-                                      value={colorVal}
-                                      onChange={(e) => {
-                                        const nextName = e.target.value;
-                                        setPasteColorOverrides((prev) => ({
-                                          ...prev,
-                                          [row.rowKey]: nextName,
-                                        }));
-                                      }}
-                                      className="w-28 sm:w-36 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/65 text-[12px] font-semibold text-on-surface placeholder:font-normal placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary"
-                                    />
-                                  </div>
-                                </td>
-                                <td className="py-2 px-2.5 text-right whitespace-nowrap">
-                                  <input
-                                    type="number"
-                                    min="1"
-                                    step="1"
-                                    aria-label={`จำนวนใบ ${row.sku} สี ${colorVal}`}
-                                    value={qtyVal}
-                                    onChange={(e) =>
-                                      setPasteQtyOverrides((prev) => ({
-                                        ...prev,
-                                        [row.rowKey]: e.target.value,
-                                      }))
-                                    }
-                                    className="w-16 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-bold text-secondary tabular-nums focus:outline-none focus:border-primary"
-                                  />
-                                </td>
-                                {isOwner && (
+                                      </div>
+                                    </td>
+                                  )}
                                   <td className="py-2 px-2.5 text-right whitespace-nowrap">
                                     <input
                                       type="number"
-                                      min="0"
-                                      step="0.01"
-                                      placeholder="-"
-                                      aria-label={`ราคาทุนต่อหน่วย ${row.sku}`}
-                                      value={costVal}
+                                      min="1"
+                                      step="1"
+                                      aria-label={`จำนวนใบ ${row.sku}`}
+                                      value={qtyVal}
                                       onChange={(e) =>
-                                        setPasteCostOverrides((prev) => ({
+                                        setPasteQtyOverrides((prev) => ({
                                           ...prev,
                                           [row.rowKey]: e.target.value,
                                         }))
                                       }
-                                      className="w-20 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                                      className="w-16 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-bold text-secondary tabular-nums focus:outline-none focus:border-primary"
                                     />
                                   </td>
-                                )}
-                                <td className="py-2 px-3 text-right whitespace-nowrap">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="1"
-                                    aria-label={`ราคาขาย ${row.sku}`}
-                                    value={sellVal}
-                                    onChange={(e) =>
-                                      setPasteSellOverrides((prev) => ({
-                                        ...prev,
-                                        [row.rowKey]: e.target.value,
-                                      }))
-                                    }
-                                    className="w-20 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary"
-                                  />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                                  <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="1"
+                                      aria-label={`ราคาขาย ${row.sku}`}
+                                      value={sellVal}
+                                      onChange={(e) =>
+                                        setPasteSellOverrides((prev) => ({
+                                          ...prev,
+                                          [row.rowKey]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-20 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary"
+                                    />
+                                  </td>
+                                  {isOwner && (
+                                    <td className="py-2 px-3 text-right whitespace-nowrap">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        placeholder="ไม่ระบุ"
+                                        aria-label={`ราคาทุนต่อหน่วย ${row.sku}`}
+                                        value={costVal}
+                                        onChange={(e) =>
+                                          setPasteCostOverrides((prev) => ({
+                                            ...prev,
+                                            [row.rowKey]: e.target.value,
+                                          }))
+                                        }
+                                        className="w-20 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface placeholder:font-normal placeholder:text-on-surface-variant/60 tabular-nums focus:outline-none focus:border-primary"
+                                      />
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Optional Collapsible Bill Info & Photo Attachment */}
               <div className="rounded-xl border border-outline-variant/35 bg-surface-container-low/50 overflow-hidden">
