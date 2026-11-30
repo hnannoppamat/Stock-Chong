@@ -13,6 +13,7 @@ interface HeaderProps {
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
   onEnterStaffMode: () => void;
+  onOpenOwnerLogin: () => void;
   onOpenAiChat: () => void;
   isAiChatOpen: boolean;
   lowStockProducts: ProductItem[];
@@ -55,6 +56,7 @@ export function Header({
   activeTab,
   onTabChange,
   onEnterStaffMode,
+  onOpenOwnerLogin,
   onOpenAiChat,
   isAiChatOpen,
   lowStockProducts,
@@ -114,7 +116,14 @@ export function Header({
   const roleTabLabel = role === "staff" ? "พนักงาน" : ownerName;
   const roleTabIcon = role === "staff" ? "badge" : "admin_panel_settings";
 
-  const navItems: { id: TabId; label: string; icon: string; badge?: number }[] = [
+  const navItems: {
+    id: TabId;
+    label: string;
+    icon: string;
+    badge?: number;
+    badgeTitle?: string;
+    isAlertBadge?: boolean;
+  }[] = [
     {
       id: "dashboard",
       label: "แดชบอร์ด",
@@ -125,6 +134,10 @@ export function Header({
       label: "คลังสินค้า",
       icon: "inventory_2",
       badge: lowStockProducts.length > 0 ? lowStockProducts.length : undefined,
+      badgeTitle:
+        lowStockProducts.length > 0
+          ? `สินค้าใกล้หมด ${lowStockProducts.length} รายการ`
+          : undefined,
     },
     ...(role === "owner"
       ? [{ id: "accounting" as const, label: "บัญชี", icon: "account_balance_wallet" }]
@@ -133,14 +146,20 @@ export function Header({
       id: "orders",
       label: "ออเดอร์",
       icon: "receipt_long",
-      badge: urgentOrdersCount > 0 ? urgentOrdersCount : undefined,
+      badge: pendingOrdersCount > 0 ? pendingOrdersCount : undefined,
+      badgeTitle:
+        pendingOrdersCount > 0
+          ? `ออเดอร์รอดำเนินการ ${pendingOrdersCount} รายการ`
+          : undefined,
+      isAlertBadge: pendingOrdersCount > 0,
     },
     { id: "customers", label: "ลูกค้า", icon: "group" },
     { id: "owner-auth", label: roleTabLabel, icon: roleTabIcon },
   ];
 
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 bg-surface/92 backdrop-blur-xl shadow-[0_1px_10px_rgba(174,84,130,0.08)] border-b border-outline-variant/40 pt-safe select-none">
+    <header className="fixed top-0 left-0 right-0 z-50 bg-white/95 backdrop-blur-xl shadow-[0_1px_10px_rgba(15,23,42,0.06)] border-b border-outline-variant/80 pt-safe select-none">
+      <div className="h-[3px] w-full bg-[linear-gradient(90deg,#ff8fb8_0%,#ffb07c_25%,#ffe37a_50%,#85ccff_75%,#7ce0b5_100%)]" aria-hidden="true" />
       <div className="h-14 md:h-16 max-w-6xl mx-auto px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 md:gap-4">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
           <button
@@ -148,15 +167,15 @@ export function Header({
             onClick={() => onTabChange("dashboard")}
             className="text-[16px] leading-6 font-bold text-primary tracking-tight whitespace-nowrap cursor-pointer active:opacity-80"
           >
-            DenewStock
+            DénewStock
           </button>
           <button
             type="button"
             onClick={() => onTabChange("owner-auth")}
-            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap truncate max-w-[84px] sm:max-w-[120px] transition-colors cursor-pointer active:scale-95 ${
+            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap truncate max-w-[84px] sm:max-w-[120px] transition-colors cursor-pointer active:scale-95 border ${
               role === "owner"
-                ? "bg-primary-fixed text-on-primary-fixed"
-                : "bg-secondary-container text-on-secondary-container"
+                ? "bg-[#fff0b3] text-[#7a4b00] border-[#f0c74d]/70"
+                : "bg-secondary-container text-on-secondary-container border-secondary/30"
             }`}
           >
             {roleTabLabel}
@@ -166,7 +185,7 @@ export function Header({
         {/* Desktop navigation links */}
         <nav
           aria-label="เมนูหลัก"
-          className="hidden md:flex items-center gap-1 bg-surface-container/80 p-1 rounded-xl"
+          className="hidden md:flex items-center gap-1 bg-tertiary-fixed/85 border border-tertiary/20 p-1 rounded-xl"
         >
           {navItems.map((item) => {
             const isActive =
@@ -193,10 +212,14 @@ export function Header({
                 <span>{item.label}</span>
                 {item.badge !== undefined && (
                   <span
-                    title={`สินค้าใกล้หมด ${item.badge} รายการ`}
-                    className="min-w-[18px] h-[18px] px-1 rounded-full bg-secondary-container text-on-secondary-container border border-secondary/30 text-[10px] font-bold flex items-center justify-center tabular-nums"
+                    title={item.badgeTitle}
+                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                      item.isAlertBadge
+                        ? "bg-error text-on-error"
+                        : "bg-secondary-container text-on-secondary-container border border-secondary/30"
+                    }`}
                   >
-                    {item.badge}
+                    {item.badge > 99 ? "99+" : item.badge}
                   </span>
                 )}
               </button>
@@ -261,7 +284,7 @@ export function Header({
           ) : (
             <button
               type="button"
-              onClick={() => onTabChange("owner-auth")}
+              onClick={onOpenOwnerLogin}
               aria-label="เข้าเจ้าของร้าน"
               title="เข้าโหมดเจ้าของร้าน"
               className="w-9 h-9 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95"

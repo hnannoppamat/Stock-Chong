@@ -134,7 +134,39 @@ export interface Order {
   cashReceivedThb?: number;
   deliveryNote?: string;
   deliveryConfirmedAt?: string;
+  shareToken?: string;
   items: OrderItem[];
+}
+
+export interface PublicOrderShareItem {
+  name: string;
+  sku: string;
+  quantity: number;
+  unitPriceThb: number;
+  picked: boolean;
+  imageUrl?: string;
+  colorName?: string;
+  colorHex?: string;
+}
+
+export interface PublicOrderShare {
+  shareToken: string;
+  ownerUid: string;
+  orderId: string;
+  storeName: string;
+  customerName: string;
+  orderType?: OrderFulfillmentType;
+  status: OrderStatus;
+  totalThb: number;
+  createdAtLabel: string;
+  updatedAtLabel: string;
+  shippingOption?: ShippingOption;
+  carrierName?: string;
+  courier?: CourierName;
+  trackingCode?: string;
+  deliveryMethod?: DeliveryConfirmationMethod;
+  deliveryConfirmedAt?: string;
+  items: PublicOrderShareItem[];
 }
 
 export interface StockApprovalRequest {

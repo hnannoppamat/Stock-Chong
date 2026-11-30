@@ -48,7 +48,7 @@ export function OrderPaymentQrModal({
   );
   const [draftId, setDraftId] = useState(promptPayId);
   const [draftName, setDraftName] = useState(
-    promptPayName || `DenewStock (${ownerName})`
+    promptPayName || `DénewStock (${ownerName})`
   );
   const [accountError, setAccountError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
@@ -105,7 +105,7 @@ export function OrderPaymentQrModal({
   }, [qrPayload]);
 
   const recipientDisplay =
-    promptPayName.trim() || `DenewStock (${ownerName})`;
+    promptPayName.trim() || `DénewStock (${ownerName})`;
 
   const totalPieces = order.items.reduce((sum, i) => sum + i.quantity, 0);
 
@@ -119,7 +119,7 @@ export function OrderPaymentQrModal({
       );
       return;
     }
-    const cleanName = draftName.trim().slice(0, 80) || `DenewStock (${ownerName})`;
+    const cleanName = draftName.trim().slice(0, 80) || `DénewStock (${ownerName})`;
     onSavePromptPayConfig({
       promptPayId: check.digits,
       promptPayName: cleanName,
@@ -329,7 +329,7 @@ export function OrderPaymentQrModal({
                     type="button"
                     onClick={() => {
                       setDraftId(promptPayId);
-                      setDraftName(promptPayName || `DenewStock (${ownerName})`);
+                      setDraftName(promptPayName || `DénewStock (${ownerName})`);
                       setAccountError("");
                       setIsEditingAccount(false);
                     }}
@@ -367,7 +367,7 @@ export function OrderPaymentQrModal({
                   maxLength={80}
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
-                  placeholder={`DenewStock (${ownerName})`}
+                  placeholder={`DénewStock (${ownerName})`}
                   className="h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-[13px] text-on-surface focus:outline-none focus:border-primary"
                 />
               </label>

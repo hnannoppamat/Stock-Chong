@@ -304,6 +304,13 @@
           "maxLength": 60,
           "description": "Display time label when delivery was confirmed."
         },
+        "shareToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "High-entropy token linking this order to its public customer status summary."
+        },
         "items": {
           "type": "array",
           "description": "Bounded list of order line items (1 to 50)."
@@ -919,6 +926,130 @@
         "updatedAt"
       ]
     },
+    "PublicOrderShare": {
+      "title": "PublicOrderShare",
+      "description": "Minimal customer-facing order status summary accessible by high-entropy share token without exposing store costs or customer PII.",
+      "type": "object",
+      "properties": {
+        "shareToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unguessable share token matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Source order document ID."
+        },
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Store display name."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name."
+        },
+        "orderType": {
+          "type": "string",
+          "enum": ["walk_in", "delivery"],
+          "description": "Fulfillment type."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "packing", "ready_to_ship", "shipped"],
+          "description": "Current order status."
+        },
+        "totalThb": {
+          "type": "number",
+          "description": "Order total in THB."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Order creation display label."
+        },
+        "updatedAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Last status update display label."
+        },
+        "shippingOption": {
+          "type": "string",
+          "enum": ["store_delivery", "carrier", "store_pickup"],
+          "description": "Selected shipping option."
+        },
+        "carrierName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Shipping carrier name."
+        },
+        "courier": {
+          "type": "string",
+          "enum": ["Flash Express", "J&T Express", "Kerry Express", "ไปรษณีย์ไทย"],
+          "description": "Standard courier company."
+        },
+        "trackingCode": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Shipment tracking code."
+        },
+        "deliveryMethod": {
+          "type": "string",
+          "enum": ["photo_proof", "cash"],
+          "description": "Delivery confirmation method."
+        },
+        "deliveryConfirmedAt": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Delivery confirmation time label."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of customer-facing order items (1-50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when share link was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when share summary was last updated."
+        }
+      },
+      "required": [
+        "shareToken",
+        "ownerUid",
+        "orderId",
+        "storeName",
+        "customerName",
+        "status",
+        "totalThb",
+        "createdAtLabel",
+        "updatedAtLabel",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
       "description": "Server-managed administrator role record.",
@@ -975,6 +1106,10 @@
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceSession" },
       "description": "Active connected devices for multi-device simultaneous presence."
+    },
+    "/publicOrderShares/{shareToken}": {
+      "schema": { "$ref": "#/entities/PublicOrderShare" },
+      "description": "Customer-facing order status summaries readable individually by unguessable share token (list forbidden)."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

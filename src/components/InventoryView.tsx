@@ -24,7 +24,7 @@ interface InventoryViewProps {
   onNotify?: (msg: string, icon?: string) => void;
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
   onNavigateAccounting: () => void;
-  onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
+  onOpenStockIn?: (mode?: "single" | "quick_paste" | "scan") => void;
   onOpenStockHistory?: () => void;
   stockInCount?: number;
   onOpenAddProduct: () => void;
@@ -507,6 +507,17 @@ export function InventoryView({
             <>
               <button
                 type="button"
+                onClick={() => onOpenStockIn("scan")}
+                className="h-10 px-4 rounded-xl bg-secondary text-on-secondary hover:brightness-105 text-[13px] font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  document_scanner
+                </span>
+                <span>สแกนบิล AI</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => onOpenStockIn("single")}
                 className="h-10 px-4 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[13px] font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
               >
@@ -519,7 +530,7 @@ export function InventoryView({
               <button
                 type="button"
                 onClick={() => onOpenStockIn("quick_paste")}
-                className="h-10 px-3.5 rounded-xl bg-tertiary text-on-tertiary hover:opacity-90 text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                className="h-10 px-3.5 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
               >
                 <span className="material-symbols-outlined text-[18px]">
                   content_paste_go
@@ -532,9 +543,9 @@ export function InventoryView({
           <button
             type="button"
             onClick={onOpenAddProduct}
-            className="h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            className="h-10 px-3.5 rounded-xl bg-[#e3f3ff] border border-[#92c9fa] text-[#1755a3] hover:bg-[#d1ebff] text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
           >
-            <span className="material-symbols-outlined text-[18px] text-primary">
+            <span className="material-symbols-outlined text-[18px]">
               add
             </span>
             <span>เพิ่มสินค้าใหม่</span>
@@ -584,96 +595,94 @@ export function InventoryView({
         </div>
       </div>
 
-      {/* 4-Column Warehouse KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3.5">
-          <p className="text-[11px] font-medium text-on-surface-variant">
-            รายการสินค้าทั้งหมด
-          </p>
-          <p className="text-[20px] font-bold text-on-surface tabular-nums mt-1">
-            {products.length.toLocaleString()}{" "}
-            <span className="text-[12px] font-normal text-on-surface-variant">
-              รุ่น (SKU)
+      {/* Compact Warehouse KPI Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        <div
+          title={`รายการสินค้าทั้งหมด ${products.length.toLocaleString()} รุ่น · ${categories.length} หมวดหมู่`}
+          className="bg-[#e8f5ff] border border-[#9fd0ff] rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0"
+        >
+          <span className="text-[11px] font-semibold text-[#1d5ba6] truncate">
+            สินค้าทั้งหมด
+          </span>
+          <span className="text-[13.5px] font-bold text-[#134685] tabular-nums whitespace-nowrap shrink-0">
+            {products.length.toLocaleString()}
+            <span className="text-[10.5px] font-normal text-[#1d5ba6] ml-0.5">
+              รุ่น
             </span>
-          </p>
-          <p className="text-[11px] text-on-surface-variant tabular-nums mt-0.5">
-            แยกตาม {categories.length} หมวดหมู่กระเป๋า
-          </p>
+          </span>
         </div>
 
-        <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3.5">
-          <p className="text-[11px] font-medium text-on-surface-variant">
-            จำนวนสต็อกรวมในคลัง
-          </p>
-          <p className="text-[20px] font-bold text-primary tabular-nums mt-1">
-            {totalUnits.toLocaleString()}{" "}
-            <span className="text-[12px] font-normal text-on-surface-variant">
+        <div
+          title={`จำนวนสต็อกรวม ${totalUnits.toLocaleString()} ชิ้น · สต็อกปกติ ${normalStockItems.length} รายการ`}
+          className="bg-[#fff0e0] border border-[#f7bc86] rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0"
+        >
+          <span className="text-[11px] font-semibold text-[#994000] truncate">
+            สต็อกรวม
+          </span>
+          <span className="text-[13.5px] font-bold text-[#a84600] tabular-nums whitespace-nowrap shrink-0">
+            {totalUnits.toLocaleString()}
+            <span className="text-[10.5px] font-normal text-[#994000] ml-0.5">
               ชิ้น
             </span>
-          </p>
-          <p className="text-[11px] text-on-surface-variant tabular-nums mt-0.5">
-            สต็อกปกติ {normalStockItems.length} รายการ
-          </p>
+          </span>
         </div>
 
         <button
           type="button"
-          onClick={() => {
-            setStockFilter((prev) => (prev === "low" ? "all" : "low"));
-          }}
-          className={`text-left rounded-xl p-3.5 border transition-colors cursor-pointer ${
-            stockFilter === "low"
-              ? "bg-tertiary-fixed/80 border-primary"
-              : lowStockItems.length > 0
-                ? "bg-surface-container-lowest border-secondary/50 hover:bg-tertiary-fixed/35"
-                : "bg-surface-container-lowest border-outline-variant/40 hover:bg-surface-container-low"
-          }`}
-        >
-          <p className="text-[11px] font-medium text-on-surface-variant">
-            สินค้าที่ต้องสั่งเติม
-          </p>
-          <p
-            className={`text-[20px] font-bold tabular-nums mt-1 ${
-              lowStockItems.length > 0 ? "text-error" : "text-secondary"
-            }`}
-          >
-            {lowStockItems.length.toLocaleString()}{" "}
-            <span className="text-[12px] font-normal text-on-surface-variant">
-              รายการ
-            </span>
-          </p>
-          <p className="text-[11px] text-on-surface-variant tabular-nums mt-0.5">
-            {outOfStockItems.length > 0
+          title={
+            outOfStockItems.length > 0
               ? `หมดสต็อก ${outOfStockItems.length} รายการ · กดเพื่อกรอง`
               : lowStockItems.length > 0
                 ? "ต่ำกว่าจุดแจ้งเตือน · กดเพื่อกรอง"
-                : "ไม่มีรายการใกล้หมด"}
-          </p>
+                : "ไม่มีรายการใกล้หมด"
+          }
+          onClick={() => {
+            setStockFilter((prev) => (prev === "low" ? "all" : "low"));
+          }}
+          className={`rounded-lg px-2.5 py-1.5 border transition-colors cursor-pointer flex items-center justify-between gap-1.5 min-w-0 ${
+            stockFilter === "low"
+              ? "bg-[#ffef9e] border-[#d9a61e] ring-1 ring-[#d9a61e]"
+              : "bg-[#fff9d4] border-[#edd066] hover:bg-[#fff2b3]"
+          }`}
+        >
+          <span className="text-[11px] font-semibold text-[#7a4b00] truncate">
+            ต้องเติม
+          </span>
+          <span
+            className={`text-[13.5px] font-bold tabular-nums whitespace-nowrap shrink-0 ${
+              lowStockItems.length > 0 ? "text-error" : "text-[#855500]"
+            }`}
+          >
+            {lowStockItems.length.toLocaleString()}
+            <span className="text-[10.5px] font-normal text-[#7a4b00] ml-0.5">
+              รายการ
+            </span>
+          </span>
         </button>
 
         {role === "owner" ? (
-          <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3.5">
-            <p className="text-[11px] font-medium text-on-surface-variant">
-              มูลค่าสต็อกคงเหลือ (ทุน)
-            </p>
-            <p className="text-[20px] font-bold text-secondary tabular-nums mt-1">
+          <div
+            title={`มูลค่าสต็อกคงเหลือ (ทุน) ฿${Math.round(totalCostValueThb).toLocaleString()} · มูลค่าขายปลีก ฿${Math.round(totalRetailValueThb).toLocaleString()}`}
+            className="bg-[#e5faee] border border-[#8ee0b5] rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0"
+          >
+            <span className="text-[11px] font-semibold text-[#156945] truncate">
+              มูลค่าทุน
+            </span>
+            <span className="text-[13.5px] font-bold text-[#105c3b] tabular-nums whitespace-nowrap shrink-0">
               ฿{Math.round(totalCostValueThb).toLocaleString()}
-            </p>
-            <p className="text-[11px] text-on-surface-variant tabular-nums mt-0.5">
-              มูลค่าขายปลีก ฿{Math.round(totalRetailValueThb).toLocaleString()}
-            </p>
+            </span>
           </div>
         ) : (
-          <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3.5">
-            <p className="text-[11px] font-medium text-on-surface-variant">
-              สิทธิ์การปรับสต็อก
-            </p>
-            <p className="text-[15px] font-bold text-on-surface mt-1.5">
-              ส่งคำขออนุมัติ
-            </p>
-            <p className="text-[11px] text-on-surface-variant mt-0.5">
-              ส่งคำขอให้เจ้าของร้านอนุมัติในระบบ
-            </p>
+          <div
+            title="ส่งคำขอปรับสต็อกให้เจ้าของร้านอนุมัติในระบบ"
+            className="bg-[#e5faee] border border-[#8ee0b5] rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0"
+          >
+            <span className="text-[11px] font-semibold text-[#156945] truncate">
+              ปรับสต็อก
+            </span>
+            <span className="text-[12px] font-bold text-[#105c3b] whitespace-nowrap shrink-0">
+              ขออนุมัติ
+            </span>
           </div>
         )}
       </div>

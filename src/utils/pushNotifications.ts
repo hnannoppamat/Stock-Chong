@@ -178,7 +178,7 @@ export async function sendPushEnabledConfirmation(
     return sendLowStockPushNotification(lowStockProducts, { onClick });
   }
   return dispatchBrowserNotification(
-    "เปิดการแจ้งเตือนสต็อกต่ำ (DenewStock) แล้ว",
+    "เปิดการแจ้งเตือนสต็อกต่ำ (DénewStock) แล้ว",
     "ระบบจะส่ง Push Notification ทันทีเมื่อมีสินค้าลดต่ำกว่าเกณฑ์ต่ำสุด เพื่อเตือนให้สั่งซื้อเพิ่ม",
     {
       tag: "denewstock-push-ready",

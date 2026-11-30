@@ -339,6 +339,49 @@ export function CustomersView({
 
   return (
     <div className="flex flex-col gap-5">
+      {/* Top-of-Page Real-Time Customer Search Bar */}
+      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
+        <div
+          role="search"
+          aria-label="ค้นหาลูกค้าด้วยชื่อ เบอร์โทร LINE ID อีเมล หรือที่อยู่"
+          className="relative flex items-center bg-surface-container-low/80 rounded-xl border border-outline-variant/55 px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+        >
+          <span
+            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
+              search.trim() ? "text-primary" : "text-on-surface-variant"
+            }`}
+          >
+            search
+          </span>
+          <input
+            type="text"
+            role="searchbox"
+            aria-label="ค้นหาชื่อลูกค้า เบอร์โทร LINE ID อีเมล หรือที่อยู่"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, LINE ID, อีเมล หรือที่อยู่..."
+            className="w-full bg-transparent text-[13.5px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none"
+          />
+          {search.trim() && (
+            <div className="flex items-center gap-1.5 shrink-0 ml-2">
+              <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
+                พบ {filteredCustomers.length} ราย
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label="ล้างคำค้นหา"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  close
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -430,30 +473,6 @@ export function CustomersView({
           </button>
         </div>
       )}
-
-      {/* Search Bar */}
-      <div className="relative flex items-center bg-surface-container-lowest rounded-xl border border-outline-variant/60 px-3.5 h-11 shadow-xs focus-within:border-primary">
-        <span className="material-symbols-outlined text-[20px] text-on-surface-variant mr-2">
-          search
-        </span>
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, LINE ID, อีเมล หรือที่อยู่..."
-          className="w-full bg-transparent text-[13.5px] text-on-surface placeholder:text-on-surface-variant/65 focus:outline-none"
-        />
-        {search && (
-          <button
-            type="button"
-            onClick={() => setSearch("")}
-            aria-label="ล้างคำค้นหา"
-            className="w-7 h-7 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[16px]">close</span>
-          </button>
-        )}
-      </div>
 
       {/* Main Split View: Customer Directory List + Contact & Order History Detail */}
       {customers.length === 0 ? (

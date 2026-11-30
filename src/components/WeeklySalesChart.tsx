@@ -284,16 +284,16 @@ export function WeeklySalesChart({
                   <CartesianGrid
                     strokeDasharray="4 4"
                     vertical={false}
-                    stroke="#e8ddef"
+                    stroke="#e2e8f0"
                   />
                   <XAxis
                     dataKey="dayLabel"
-                    tick={{ fill: "#72617d", fontSize: 12 }}
-                    axisLine={{ stroke: "#e3d6ea" }}
+                    tick={{ fill: "#59677b", fontSize: 12 }}
+                    axisLine={{ stroke: "#e2e8f0" }}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fill: "#72617d", fontSize: 11 }}
+                    tick={{ fill: "#59677b", fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v: number) =>
@@ -301,14 +301,14 @@ export function WeeklySalesChart({
                     }
                   />
                   <Tooltip
-                    cursor={{ fill: "rgba(174, 84, 130, 0.08)" }}
+                    cursor={{ fill: "rgba(255, 227, 122, 0.28)" }}
                     contentStyle={{
                       backgroundColor: "#ffffff",
-                      borderColor: "#e3d6ea",
+                      borderColor: "#e2e8f0",
                       borderRadius: "12px",
-                      boxShadow: "0 10px 25px rgba(63, 49, 71, 0.10)",
+                      boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)",
                       fontSize: "12px",
-                      color: "#3f3147",
+                      color: "#1e293b",
                     }}
                     formatter={(value: unknown, name: unknown) => [
                       `฿${Number(value || 0).toLocaleString()}`,
@@ -325,7 +325,7 @@ export function WeeklySalesChart({
                     dataKey="deliverySales"
                     name="ส่งของ (จัดส่ง)"
                     stackId="sales"
-                    fill="#d884af"
+                    fill="#ffa06b"
                     radius={[0, 0, 0, 0]}
                     maxBarSize={42}
                   />
@@ -333,8 +333,8 @@ export function WeeklySalesChart({
                     dataKey="walkInSales"
                     name="Walk-in (หน้าร้าน)"
                     stackId="sales"
-                    fill="#95d5c0"
-                    stroke="#6bb8a0"
+                    fill="#82caff"
+                    stroke="#286fd1"
                     strokeWidth={1}
                     radius={[6, 6, 0, 0]}
                     maxBarSize={42}
@@ -353,24 +353,25 @@ export function WeeklySalesChart({
                       x2="0"
                       y2="1"
                     >
-                      <stop offset="5%" stopColor="#d884af" stopOpacity={0.34} />
-                      <stop offset="95%" stopColor="#d8f3e9" stopOpacity={0.1} />
+                      <stop offset="5%" stopColor="#ff9e66" stopOpacity={0.36} />
+                      <stop offset="50%" stopColor="#ffe37a" stopOpacity={0.24} />
+                      <stop offset="95%" stopColor="#d4f7e4" stopOpacity={0.14} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid
                     strokeDasharray="4 4"
                     vertical={false}
-                    stroke="#e8ddef"
+                    stroke="#e2e8f0"
                   />
                   <XAxis
                     dataKey="dayLabel"
-                    tick={{ fill: "#72617d", fontSize: 12 }}
-                    axisLine={{ stroke: "#e3d6ea" }}
+                    tick={{ fill: "#59677b", fontSize: 12 }}
+                    axisLine={{ stroke: "#e2e8f0" }}
                     tickLine={false}
                   />
                   <YAxis
                     yAxisId="left"
-                    tick={{ fill: "#72617d", fontSize: 11 }}
+                    tick={{ fill: "#59677b", fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v: number) =>
@@ -381,18 +382,18 @@ export function WeeklySalesChart({
                     yAxisId="right"
                     orientation="right"
                     allowDecimals={false}
-                    tick={{ fill: "#3d7d69", fontSize: 11 }}
+                    tick={{ fill: "#15805d", fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: "#ffffff",
-                      borderColor: "#e3d6ea",
+                      borderColor: "#e2e8f0",
                       borderRadius: "12px",
-                      boxShadow: "0 10px 25px rgba(63, 49, 71, 0.10)",
+                      boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)",
                       fontSize: "12px",
-                      color: "#3f3147",
+                      color: "#1e293b",
                     }}
                     formatter={(value: unknown, name: unknown) => {
                       const num = Number(value || 0);
@@ -413,7 +414,7 @@ export function WeeklySalesChart({
                     type="monotone"
                     dataKey="totalSales"
                     name="ยอดขายรวม (บาท)"
-                    stroke="#ae5482"
+                    stroke="#d13270"
                     strokeWidth={2.5}
                     fill="url(#pastelRoseMintArea)"
                   />
@@ -422,9 +423,9 @@ export function WeeklySalesChart({
                     type="monotone"
                     dataKey="orderCount"
                     name="จำนวนออเดอร์"
-                    stroke="#5ca891"
+                    stroke="#0c8276"
                     strokeWidth={2.5}
-                    dot={{ r: 4, fill: "#a3decb", strokeWidth: 2, stroke: "#3d7d69" }}
+                    dot={{ r: 4, fill: "#9eeddc", strokeWidth: 2, stroke: "#0c8276" }}
                     activeDot={{ r: 6 }}
                   />
                 </ComposedChart>

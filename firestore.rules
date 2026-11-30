@@ -19,6 +19,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidShareToken(token) {
+      return token is string && token.size() >= 24 && token.size() <= 64 && token.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -142,7 +146,7 @@ service cloud.firestore {
           'totalThb', 'createdAtLabel', 'shippingOption', 'carrierName',
           'courier', 'trackingCode',
           'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
-          'deliveryNote', 'deliveryConfirmedAt', 'items',
+          'deliveryNote', 'deliveryConfirmedAt', 'shareToken', 'items',
           'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
@@ -161,6 +165,41 @@ service cloud.firestore {
         isOptionalString(data, 'deliveryProofImage', 150000) &&
         isOptionalNumber(data, 'cashReceivedThb', 0, 10000000) &&
         isOptionalString(data, 'deliveryNote', 500) &&
+        isOptionalString(data, 'deliveryConfirmedAt', 60) &&
+        (!('shareToken' in data) || isValidShareToken(data.shareToken)) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicOrderShare(data, token) {
+      return data.keys().hasAll([
+          'shareToken', 'ownerUid', 'orderId', 'storeName', 'customerName',
+          'status', 'totalThb', 'createdAtLabel', 'updatedAtLabel',
+          'items', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shareToken', 'ownerUid', 'orderId', 'storeName', 'customerName',
+          'orderType', 'status', 'totalThb', 'createdAtLabel', 'updatedAtLabel',
+          'shippingOption', 'carrierName', 'courier', 'trackingCode',
+          'deliveryMethod', 'deliveryConfirmedAt', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.shareToken is string && data.shareToken == token && isValidShareToken(data.shareToken) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.orderId is string && isValidId(data.orderId) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        (!('orderType' in data) || (data.orderType is string && data.orderType in ['walk_in', 'delivery'])) &&
+        data.status is string && data.status in ['pending', 'packing', 'ready_to_ship', 'shipped'] &&
+        data.totalThb is number && data.totalThb >= 0 && data.totalThb <= 10000000 &&
+        data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
+        data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
+        (!('shippingOption' in data) || (data.shippingOption is string && data.shippingOption in ['store_delivery', 'carrier', 'store_pickup'])) &&
+        isOptionalString(data, 'carrierName', 80) &&
+        (!('courier' in data) || (data.courier is string && data.courier in ['Flash Express', 'J&T Express', 'Kerry Express', 'ไปรษณีย์ไทย'])) &&
+        isOptionalString(data, 'trackingCode', 64) &&
+        (!('deliveryMethod' in data) || (data.deliveryMethod is string && data.deliveryMethod in ['photo_proof', 'cash'])) &&
         isOptionalString(data, 'deliveryConfirmedAt', 60) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
         data.createdAt is timestamp &&
@@ -479,6 +518,15 @@ service cloud.firestore {
                     'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
                     'deliveryNote', 'deliveryConfirmedAt', 'updatedAt'
                   ])
+                ) ||
+                // Action: Attach share token to order for customer status link
+                (
+                  incoming().status == existing().status &&
+                  !('shareToken' in existing()) &&
+                  ('shareToken' in incoming()) &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'shareToken', 'updatedAt'
+                  ])
                 )
               ) &&
               workspaceExists(userId)
@@ -744,6 +792,42 @@ service cloud.firestore {
           (request.auth.uid == userId || isAdmin()) &&
           workspaceExists(userId);
       }
+    }
+
+    // --- Public Customer Order Status Summaries (Single-doc get by secret token only; list forbidden) ---
+    match /publicOrderShares/{shareToken} {
+      allow get: if isValidShareToken(shareToken);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidShareToken(shareToken) &&
+        isValidPublicOrderShare(incoming(), shareToken) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        workspaceExists(request.auth.uid) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)/orders/$(incoming().orderId));
+      allow update: if isSignedIn() &&
+        isValidShareToken(shareToken) &&
+        isValidPublicOrderShare(incoming(), shareToken) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().orderId == existing().orderId &&
+        incoming().shareToken == existing().shareToken &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            request.auth.uid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'storeName', 'customerName', 'orderType', 'status', 'totalThb',
+              'shippingOption', 'carrierName', 'courier', 'trackingCode',
+              'deliveryMethod', 'deliveryConfirmedAt', 'items',
+              'updatedAtLabel', 'updatedAt'
+            ]) &&
+            workspaceExists(request.auth.uid)
+          )
+        );
+      allow delete: if isSignedIn() &&
+        isValidShareToken(shareToken) &&
+        (request.auth.uid == existing().ownerUid || isAdmin());
     }
   }
 }

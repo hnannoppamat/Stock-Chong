@@ -24,15 +24,15 @@ export default defineConfig(() => {
           id: '/',
           start_url: '/',
           scope: '/',
-          name: 'DenewStock — สต็อกและออเดอร์',
-          short_name: 'DenewStock',
+          name: 'DénewStock — สต็อกและออเดอร์',
+          short_name: 'DénewStock',
           description:
             'ระบบจัดการสต็อกสินค้า ออเดอร์ ลูกค้า พร้อมเพย์ QR และบัญชีร้านค้าสำหรับมือถือ',
           lang: 'th',
           display: 'standalone',
           orientation: 'portrait-primary',
-          theme_color: '#ae5482',
-          background_color: '#fbf8fc',
+          theme_color: '#ffc2da',
+          background_color: '#ffffff',
           categories: ['business', 'productivity', 'shopping'],
           icons: [
             {

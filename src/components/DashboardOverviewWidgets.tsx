@@ -29,6 +29,9 @@ interface OrderStatusMeta {
   icon: string;
   iconBoxClass: string;
   countClass: string;
+  cardTintClass: string;
+  topBarClass: string;
+  linkClass: string;
   actionHint: string;
 }
 
@@ -39,8 +42,11 @@ const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
     shortLabel: "รอแพ็ค",
     description: "รอตรวจสอบและแพ็คสินค้า",
     icon: "fiber_new",
-    iconBoxClass: "bg-error-container text-error",
-    countClass: "text-error",
+    iconBoxClass: "bg-[#ffe0c2] text-[#9e4200]",
+    countClass: "text-[#a84600]",
+    cardTintClass: "bg-[#fff2e5]/95 border-[#ffc394]/85 hover:border-[#f29954]",
+    topBarClass: "bg-[#ff9a57]",
+    linkClass: "text-[#9e4200]",
     actionHint: "กดดูและแพ็คสินค้า",
   },
   {
@@ -49,8 +55,11 @@ const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
     shortLabel: "กำลังแพ็ค",
     description: "ตัดสต็อกแล้ว รอเตรียมส่ง",
     icon: "package_2",
-    iconBoxClass: "bg-tertiary-fixed text-on-tertiary-fixed",
-    countClass: "text-on-tertiary-container",
+    iconBoxClass: "bg-[#fff0ad] text-[#855500]",
+    countClass: "text-[#8f5b00]",
+    cardTintClass: "bg-[#fffce3]/95 border-[#f2d36b]/85 hover:border-[#dfb530]",
+    topBarClass: "bg-[#f5d04c]",
+    linkClass: "text-[#855500]",
     actionHint: "กดดูและเปลี่ยนเป็นรอจัดส่ง",
   },
   {
@@ -59,8 +68,11 @@ const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
     shortLabel: "รอจัดส่ง",
     description: "แพ็คเสร็จพร้อมส่งมอบ",
     icon: "outbox",
-    iconBoxClass: "bg-primary-fixed text-primary",
-    countClass: "text-primary",
+    iconBoxClass: "bg-[#d6ecff] text-[#1755a3]",
+    countClass: "text-[#1a5fb4]",
+    cardTintClass: "bg-[#ebf6ff]/95 border-[#9fd0ff]/80 hover:border-[#5aa8f5]",
+    topBarClass: "bg-[#6bb8ff]",
+    linkClass: "text-[#1755a3]",
     actionHint: "กดดูรายการรอจัดส่ง",
   },
   {
@@ -69,8 +81,11 @@ const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
     shortLabel: "ส่งแล้ว",
     description: "ส่งมอบและบันทึกเรียบร้อย",
     icon: "local_shipping",
-    iconBoxClass: "bg-secondary-container text-on-secondary-container",
-    countClass: "text-secondary",
+    iconBoxClass: "bg-[#d4f7e4] text-[#126642]",
+    countClass: "text-[#146e48]",
+    cardTintClass: "bg-[#e8fbf0]/95 border-[#95e3bb]/80 hover:border-[#4bc78a]",
+    topBarClass: "bg-[#5cd69d]",
+    linkClass: "text-[#126642]",
     actionHint: "กดดูประวัติจัดส่ง",
   },
 ];
@@ -312,12 +327,16 @@ export function DashboardOverviewWidgets({
                 key={cfg.id}
                 type="button"
                 onClick={() => setSelectedOrderStatus(cfg.id)}
-                className={`group text-left bg-surface-container-lowest rounded-xl p-4 border transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between gap-3 focus-visible:outline-2 focus-visible:outline-primary ${
+                className={`group relative overflow-hidden text-left rounded-xl p-4 pt-4.5 border transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between gap-3 focus-visible:outline-2 focus-visible:outline-primary ${
                   isSelected
-                    ? "border-primary shadow-md"
-                    : "border-outline-variant/45 hover:border-primary/60 hover:shadow-sm"
+                    ? `${cfg.cardTintClass} ring-2 ring-primary/40 shadow-md`
+                    : `${cfg.cardTintClass} hover:shadow-sm`
                 }`}
               >
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0 inset-x-0 h-1 ${cfg.topBarClass}`}
+                />
                 <div className="flex items-start justify-between gap-2 w-full">
                   <div className="min-w-0">
                     <p className="text-[13px] font-semibold text-on-surface truncate">
@@ -336,7 +355,7 @@ export function DashboardOverviewWidgets({
                   </div>
                 </div>
 
-                <div className="flex items-baseline justify-between gap-2 pt-2 border-t border-surface-container">
+                <div className="flex items-baseline justify-between gap-2 pt-2 border-t border-black/5">
                   <div className="flex items-baseline gap-1 min-w-0">
                     <span
                       className={`text-[24px] leading-none font-bold tabular-nums ${cfg.countClass}`}
@@ -356,7 +375,7 @@ export function DashboardOverviewWidgets({
                   <span className="tabular-nums truncate">
                     {bucket.totalItems.toLocaleString()} ชิ้น
                   </span>
-                  <span className="text-primary font-semibold inline-flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform whitespace-nowrap shrink-0">
+                  <span className={`${cfg.linkClass} font-semibold inline-flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform whitespace-nowrap shrink-0`}>
                     <span>ดูรายละเอียด</span>
                     <span className="material-symbols-outlined text-[14px]">
                       chevron_right

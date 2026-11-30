@@ -74,16 +74,16 @@ export function LoginScreen({
 
   return (
     <div className="min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center px-4 py-6 pt-safe pb-safe">
-      <div className="w-full max-w-sm bg-surface-container-lowest rounded-3xl p-5 sm:p-6 shadow-[0_14px_40px_rgba(174,84,130,0.12)] border border-outline-variant/50 flex flex-col items-center text-center gap-4">
+      <div className="w-full max-w-sm bg-white rounded-3xl p-5 sm:p-6 shadow-[0_14px_40px_rgba(15,23,42,0.08)] border border-outline-variant/85 flex flex-col items-center text-center gap-4">
         <div className="flex flex-col items-center gap-2.5">
           <img
             src="/icon.svg"
-            alt="DenewStock"
+            alt="DénewStock"
             className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"
           />
           <div>
             <h1 className="text-[21px] font-bold text-primary tracking-tight">
-              DenewStock
+              DénewStock
             </h1>
             <p className="text-[12.5px] text-on-surface-variant mt-0.5 leading-relaxed">
               เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน (Username &amp; Password) เดียวกันทุกเครื่อง เพื่อดูและซิงก์ข้อมูลร้านชุดเดียวกันแบบเรียลไทม์

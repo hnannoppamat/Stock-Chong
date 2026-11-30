@@ -378,7 +378,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={() => onNavigateInventory("all")}
-            className="h-12 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-primary hover:bg-surface-container-low shadow-xs flex items-center justify-center gap-1.5 font-semibold text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-12 px-3.5 rounded-xl bg-tertiary-container border border-tertiary/35 text-on-tertiary-container hover:bg-tertiary-fixed-dim/65 shadow-xs flex items-center justify-center gap-1.5 font-semibold text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <span className="material-symbols-outlined text-[19px]">
               inventory_2
@@ -432,7 +432,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={handleSyncClick}
-            className="shrink-0 h-9 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container text-secondary text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="shrink-0 h-9 px-3 rounded-lg bg-secondary-container hover:bg-secondary-fixed-dim/75 border border-secondary/30 text-on-secondary-container text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
           >
             <span
               className={`material-symbols-outlined text-[15px] ${
@@ -503,7 +503,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={onOpenMultiDevice}
-              className="h-8 px-2.5 rounded-lg bg-surface-container-low hover:bg-surface-container text-primary text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              className="h-8 px-2.5 rounded-lg bg-[#ffe6cc] hover:bg-[#ffd9b3] border border-[#f5b37a] text-[#8f3b00] text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
               <span className="material-symbols-outlined text-[15px]">
                 devices
@@ -579,9 +579,9 @@ export function DashboardView({
             <button
               type="button"
               onClick={onOpenAddProduct}
-              className="h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="h-9 px-3 rounded-lg bg-secondary-container/85 border border-secondary/30 text-on-secondary-container hover:bg-secondary-container text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <span className="material-symbols-outlined text-[16px] text-primary">
+              <span className="material-symbols-outlined text-[16px]">
                 add
               </span>
               <span>เพิ่มสินค้า</span>

@@ -20,10 +20,13 @@ import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OrderPaymentQrModal } from "./components/OrderPaymentQrModal";
 import { OrdersView } from "./components/OrdersView";
 import { OwnerAuthView } from "./components/OwnerAuthView";
+import { OwnerPinModal } from "./components/OwnerPinModal";
+import { PublicOrderStatusView } from "./components/PublicOrderStatusView";
 import {
   PWAInstallBanner,
   PWAInstallGuideModal,
 } from "./components/PWAInstallPrompt";
+import { ShareOrderModal } from "./components/ShareOrderModal";
 import { StockInHistoryView } from "./components/StockInHistoryView";
 import { StockInBatchPayload, StockInModal } from "./components/StockInModal";
 import { usePWAInstall } from "./hooks/usePWAInstall";
@@ -83,12 +86,14 @@ import {
   deleteNotificationDoc,
   deleteOrderDoc,
   deleteProductDoc,
+  deletePublicOrderShareDoc,
   deleteStockInRecordDoc,
   ensureUserWorkspace,
   markNotificationReadDoc,
   markOrderReadyToShipDoc,
   packOrderDoc,
   resolveApprovalDoc,
+  saveOrderShareTokenDoc,
   subscribeAccounting,
   subscribeApprovals,
   subscribeCustomers,
@@ -105,6 +110,7 @@ import {
   updateProductDoc,
   updateWorkspaceSettings,
   upsertDeviceSessionDoc,
+  upsertPublicOrderShareDoc,
 } from "./services/firestoreService";
 import {
   AccountingEntry,
@@ -137,6 +143,14 @@ import {
   RemoteLiveAction,
   saveDeviceName,
 } from "./utils/liveSync";
+import {
+  buildPublicOrderSharePayload,
+  deletePublicOrderShareFromServer,
+  generateOrderShareToken,
+  getTrackTokenFromLocation,
+  isValidShareToken,
+  publishPublicOrderShareToServer,
+} from "./utils/orderShare";
 
 const DEFAULT_OWNER_NAME = "คุณธนวัฒน์";
 const DEFAULT_OWNER_PIN = "4145";
@@ -248,6 +262,24 @@ function makeId(prefix: string): string {
 }
 
 export default function App() {
+  const [publicTrackToken, setPublicTrackToken] = useState<string | null>(() =>
+    getTrackTokenFromLocation()
+  );
+
+  useEffect(() => {
+    const syncTrack = () => setPublicTrackToken(getTrackTokenFromLocation());
+    window.addEventListener("popstate", syncTrack);
+    return () => window.removeEventListener("popstate", syncTrack);
+  }, []);
+
+  if (publicTrackToken) {
+    return <PublicOrderStatusView shareToken={publicTrackToken} />;
+  }
+
+  return <DenewStockApp />;
+}
+
+function DenewStockApp() {
   // Device identity & authenticated live multi-device sync
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [deviceType] = useState(() => detectDeviceFormFactor());
@@ -311,16 +343,21 @@ export default function App() {
 
   const [showAddProductModal, setShowAddProductModal] = useState(false);
   const [stockInModalMode, setStockInModalMode] = useState<
-    "single" | "quick_paste" | null
+    "single" | "quick_paste" | "scan" | null
   >(null);
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(
     null
   );
   const [printingOrder, setPrintingOrder] = useState<Order | null>(null);
   const [paymentQrOrder, setPaymentQrOrder] = useState<Order | null>(null);
+  const [sharingOrderId, setSharingOrderId] = useState<string | null>(null);
+  const [syncingShareOrderId, setSyncingShareOrderId] = useState<string | null>(
+    null
+  );
   const [confirmingDeliveryOrder, setConfirmingDeliveryOrder] =
     useState<Order | null>(null);
   const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [showOwnerPinModal, setShowOwnerPinModal] = useState(false);
   const pwa = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [soundPrefs, setSoundPrefs] = useState<SoundAlertPreferences>(() =>
@@ -3127,6 +3164,59 @@ export default function App() {
     }
   };
 
+  const syncPublicOrderShare = async (order: Order, shareToken: string) => {
+    if (!isValidShareToken(shareToken)) return;
+    const publicShare = buildPublicOrderSharePayload(
+      order,
+      ownerName || "DénewStock",
+      shareToken,
+      cloudUser?.uid || "local"
+    );
+    setSyncingShareOrderId(order.id);
+    try {
+      let idToken: string | null = null;
+      if (cloudUser) {
+        try {
+          idToken = await cloudUser.getIdToken();
+        } catch {
+          idToken = null;
+        }
+        try {
+          await upsertPublicOrderShareDoc(cloudUser.uid, publicShare);
+        } catch {
+          // Server fallback below still keeps the customer status link live
+        }
+      }
+      await publishPublicOrderShareToServer(publicShare, idToken);
+    } finally {
+      setSyncingShareOrderId((prev) => (prev === order.id ? null : prev));
+    }
+  };
+
+  const handleOpenShareOrder = (order: Order) => {
+    const existingToken = isValidShareToken(order.shareToken)
+      ? order.shareToken
+      : null;
+    const shareToken = existingToken || generateOrderShareToken();
+    const orderWithToken: Order = existingToken
+      ? order
+      : { ...order, shareToken };
+
+    if (!existingToken) {
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, shareToken } : o))
+      );
+      if (cloudUser) {
+        runCloudWrite(
+          saveOrderShareTokenDoc(cloudUser.uid, order.id, shareToken)
+        );
+      }
+    }
+
+    setSharingOrderId(order.id);
+    void syncPublicOrderShare(orderWithToken, shareToken);
+  };
+
   const handleToggleItemPicked = (orderId: string, itemIndex: number) => {
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder || targetOrder.status === "shipped") return;
@@ -3142,6 +3232,12 @@ export default function App() {
     emitLiveAction("order:toggle_pick", { orderId, itemIndex });
     if (cloudUser) {
       runCloudWrite(updateOrderItemsDoc(cloudUser.uid, orderId, nextItems));
+    }
+    if (isValidShareToken(targetOrder.shareToken)) {
+      void syncPublicOrderShare(
+        { ...targetOrder, items: nextItems },
+        targetOrder.shareToken
+      );
     }
   };
 
@@ -3235,6 +3331,12 @@ export default function App() {
         );
       });
     }
+    if (isValidShareToken(order.shareToken)) {
+      void syncPublicOrderShare(
+        { ...order, status: "packing", items: pickedItems },
+        order.shareToken
+      );
+    }
 
     triggerAlertSound("important_change");
     showToast(`แพ็ค #${orderId} สำเร็จ — ตัดสต็อกอัตโนมัติแล้ว`, "check_circle");
@@ -3261,6 +3363,12 @@ export default function App() {
     emitLiveAction("order:ready_to_ship", { orderId, notification: noti });
     if (cloudUser) {
       runCloudWrite(markOrderReadyToShipDoc(cloudUser.uid, orderId));
+    }
+    if (isValidShareToken(order.shareToken)) {
+      void syncPublicOrderShare(
+        { ...order, status: "ready_to_ship" },
+        order.shareToken
+      );
     }
     triggerAlertSound("ready_to_ship");
     showToast(`ออเดอร์ #${orderId} พร้อมจัดส่งแล้ว (สถานะรอจัดส่ง)`, "outbox");
@@ -3306,6 +3414,9 @@ export default function App() {
         confirmOrderShipDoc(cloudUser.uid, orderId, shipUpdates)
       );
     }
+    if (isValidShareToken(updatedOrder.shareToken)) {
+      void syncPublicOrderShare(updatedOrder, updatedOrder.shareToken);
+    }
 
     const shippingLabel =
       options.shippingOption === "store_delivery"
@@ -3346,6 +3457,7 @@ export default function App() {
       deliveryConfirmedAt: confirmedTime,
     };
 
+    const targetOrder = orders.find((o) => o.id === payload.orderId);
     setOrders((prev) =>
       prev.map((o) =>
         o.id === payload.orderId ? { ...o, ...deliveryUpdates } : o
@@ -3361,6 +3473,12 @@ export default function App() {
           ...payload,
           confirmedAt: confirmedTime,
         })
+      );
+    }
+    if (targetOrder && isValidShareToken(targetOrder.shareToken)) {
+      void syncPublicOrderShare(
+        { ...targetOrder, ...deliveryUpdates },
+        targetOrder.shareToken
       );
     }
 
@@ -3791,13 +3909,30 @@ export default function App() {
 
   const handleDeleteOrder = (orderId: string) => {
     if (role !== "owner") return;
+    const targetOrder = orders.find((o) => o.id === orderId);
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
     setPrintingOrder((prev) => (prev?.id === orderId ? null : prev));
     setPaymentQrOrder((prev) => (prev?.id === orderId ? null : prev));
+    setSharingOrderId((prev) => (prev === orderId ? null : prev));
     setConfirmingDeliveryOrder((prev) => (prev?.id === orderId ? null : prev));
     emitLiveAction("order:delete", { orderId });
     if (cloudUser) {
       runCloudWrite(deleteOrderDoc(cloudUser.uid, orderId));
+    }
+    if (targetOrder && isValidShareToken(targetOrder.shareToken)) {
+      const tokenToDelete = targetOrder.shareToken;
+      void (async () => {
+        let idToken: string | null = null;
+        if (cloudUser) {
+          try {
+            idToken = await cloudUser.getIdToken();
+          } catch {
+            idToken = null;
+          }
+          await deletePublicOrderShareDoc(tokenToDelete);
+        }
+        await deletePublicOrderShareFromServer(tokenToDelete, idToken);
+      })();
     }
     showToast(`ลบออเดอร์ #${orderId} เรียบร้อยแล้ว`, "delete");
   };
@@ -3890,7 +4025,7 @@ export default function App() {
   const handleTriggerInstallApp = async () => {
     const outcome = await pwa.promptInstall();
     if (outcome === "accepted") {
-      showToast("กำลังติดตั้งแอพ DenewStock ลงหน้าจอหลัก", "install_mobile");
+      showToast("กำลังติดตั้งแอพ DénewStock ลงหน้าจอหลัก", "install_mobile");
     } else if (outcome === "manual") {
       setShowInstallGuide(true);
     }
@@ -3901,7 +4036,7 @@ export default function App() {
       <div className="min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center gap-3 px-4 pt-safe pb-safe">
         <img
           src="/icon.svg"
-          alt="DenewStock"
+          alt="DénewStock"
           className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"
         />
         <div className="flex items-center gap-2 text-[13.5px] font-semibold text-on-surface-variant">
@@ -3940,6 +4075,7 @@ export default function App() {
         onEnterStaffMode={() =>
           handleRoleChange("staff", "เข้าสู่ระบบโหมดพนักงานแล้ว", "badge")
         }
+        onOpenOwnerLogin={() => setShowOwnerPinModal(true)}
         onOpenAiChat={() => setAiChatOpen((prev) => !prev)}
         isAiChatOpen={aiChatOpen}
         lowStockProducts={lowStockProducts}
@@ -4150,6 +4286,7 @@ export default function App() {
             onConfirmShip={handleConfirmShip}
             onOpenPrintLabel={(order) => setPrintingOrder(order)}
             onOpenPaymentQr={(order) => setPaymentQrOrder(order)}
+            onOpenShareOrder={handleOpenShareOrder}
             onOpenDeliveryConfirm={(order) => setConfirmingDeliveryOrder(order)}
             onDeleteOrder={handleDeleteOrder}
           />
@@ -4307,7 +4444,10 @@ export default function App() {
       {stockInModalMode && (
         <StockInModal
           role={role}
-          initialMode={stockInModalMode}
+          initialMode={
+            stockInModalMode === "quick_paste" ? "quick_paste" : "single"
+          }
+          autoOpenCameraScanner={stockInModalMode === "scan"}
           products={products}
           categories={categories}
           onSubmitBatch={handleReceiveStockBatch}
@@ -4332,7 +4472,30 @@ export default function App() {
           onUpdateProductDetails={handleUpdateProductDetails}
           onRequestStockChange={handleRequestStockChange}
           onDeleteProduct={handleDeleteProduct}
-          onSwitchToOwnerAuth={() => setActiveTab("owner-auth")}
+          onSwitchToOwnerAuth={() => {
+            if (role === "staff") {
+              setShowOwnerPinModal(true);
+            } else {
+              setActiveTab("owner-auth");
+            }
+          }}
+        />
+      )}
+
+      {showOwnerPinModal && role === "staff" && (
+        <OwnerPinModal
+          ownerPin={ownerPin}
+          ownerName={ownerName}
+          onSuccess={() => {
+            setShowOwnerPinModal(false);
+            handleRoleChange(
+              "owner",
+              "ปลดล็อกโหมดเจ้าของร้านแล้ว",
+              "admin_panel_settings"
+            );
+          }}
+          onClose={() => setShowOwnerPinModal(false)}
+          onNotify={showToast}
         />
       )}
 
@@ -4364,6 +4527,31 @@ export default function App() {
           onClose={() => setPaymentQrOrder(null)}
         />
       )}
+
+      {sharingOrderId &&
+        (() => {
+          const sharingOrder = orders.find((o) => o.id === sharingOrderId);
+          if (!sharingOrder || !isValidShareToken(sharingOrder.shareToken)) {
+            return null;
+          }
+          const shareToken = sharingOrder.shareToken;
+          return (
+            <ShareOrderModal
+              order={sharingOrder}
+              storeName={ownerName || "DénewStock"}
+              shareToken={shareToken}
+              publicShare={buildPublicOrderSharePayload(
+                sharingOrder,
+                ownerName || "DénewStock",
+                shareToken,
+                cloudUser?.uid || "local"
+              )}
+              isSyncing={syncingShareOrderId === sharingOrder.id}
+              onNotify={showToast}
+              onClose={() => setSharingOrderId(null)}
+            />
+          );
+        })()}
 
       {showCreateOrderModal && (
         <CreateOrderModal

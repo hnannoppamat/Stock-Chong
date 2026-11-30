@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -30,14 +31,18 @@ import {
   Order,
   OrderFulfillmentType,
   OrderItem,
+  OrderStatus,
   ProductColorVariant,
   ProductItem,
+  PublicOrderShare,
+  PublicOrderShareItem,
   RoleMode,
   ShippingOption,
   StockApprovalRequest,
   StockInRecord,
   StockInRecordItem,
 } from "../types";
+import { isSafePublicImageUrl, isValidShareToken } from "../utils/orderShare";
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const LIMITS = {
@@ -712,6 +717,9 @@ export function subscribeOrders(
                 typeof data.deliveryConfirmedAt === "string"
                   ? data.deliveryConfirmedAt
                   : undefined,
+              shareToken: isValidShareToken(data.shareToken)
+                ? data.shareToken
+                : undefined,
               items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
             } as Order,
           };
@@ -1166,6 +1174,7 @@ export async function createOrderDoc(uid: string, order: Order) {
     status: order.status,
     totalThb: clampNumber(order.totalThb, 0, 10000000),
     createdAtLabel: clampString(order.createdAt, LIMITS.LABEL_MAX),
+    shareToken: isValidShareToken(order.shareToken) ? order.shareToken : undefined,
     items: sanitizeOrderItems(order.items),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1544,11 +1553,17 @@ export async function updateAccountingDoc(
   const path = `users/${uid}/accounting/${id}`;
   const fullPayload = buildAccountingPayload(uid, updates);
   delete fullPayload.ownerUid;
+
+  const updatePayload: Record<string, unknown> = {
+    ...fullPayload,
+    referenceCode: fullPayload.referenceCode ?? deleteField(),
+    note: fullPayload.note ?? deleteField(),
+    receiptImageUrl: fullPayload.receiptImageUrl ?? deleteField(),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    await updateDoc(doc(db, "users", uid, "accounting", id), {
-      ...fullPayload,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, "users", uid, "accounting", id), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2003,6 +2018,9 @@ export async function syncFullWorkspaceToCloud(
     if (typeof order.deliveryConfirmedAt === "string" && order.deliveryConfirmedAt.trim()) {
       orderDoc.deliveryConfirmedAt = clampString(order.deliveryConfirmedAt, LIMITS.LABEL_MAX);
     }
+    if (isValidShareToken(order.shareToken)) {
+      orderDoc.shareToken = order.shareToken;
+    }
     stage2Ops.push((batch) => batch.set(ref, orderDoc));
     summary.orders += 1;
   }
@@ -2131,3 +2149,236 @@ export async function syncFullWorkspaceToCloud(
 
   return summary;
 }
+
+// --- Public Customer Order Status Shares ---
+
+const VALID_ORDER_STATUSES: OrderStatus[] = [
+  "pending",
+  "packing",
+  "ready_to_ship",
+  "shipped",
+];
+
+function sanitizePublicOrderShareItems(
+  items: PublicOrderShareItem[]
+): PublicOrderShareItem[] {
+  return items.slice(0, LIMITS.ORDER_ITEMS_MAX).map((item) =>
+    stripUndefined({
+      name: clampString(item.name || "สินค้า", LIMITS.PRODUCT_NAME_MAX),
+      sku: clampString(item.sku || "SKU", LIMITS.SKU_MAX),
+      quantity: Math.max(1, clampNumber(Math.round(Number(item.quantity) || 1), 1, 100000)),
+      unitPriceThb: clampNumber(Number(item.unitPriceThb) || 0, 0, 10000000),
+      imageUrl: isSafePublicImageUrl(item.imageUrl) ? item.imageUrl : undefined,
+      picked: Boolean(item.picked),
+      colorName:
+        typeof item.colorName === "string" && item.colorName.trim()
+          ? item.colorName.trim().slice(0, 40)
+          : undefined,
+      colorHex:
+        typeof item.colorHex === "string" && item.colorHex.trim()
+          ? item.colorHex.trim().slice(0, 16)
+          : undefined,
+    })
+  ) as PublicOrderShareItem[];
+}
+
+export async function saveOrderShareTokenDoc(
+  uid: string,
+  orderId: string,
+  shareToken: string
+) {
+  if (!isValidShareToken(shareToken)) return;
+  const id = sanitizeDocId(orderId);
+  const path = `users/${uid}/orders/${id}`;
+  try {
+    await updateDoc(doc(db, "users", uid, "orders", id), {
+      shareToken,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function upsertPublicOrderShareDoc(
+  uid: string,
+  share: PublicOrderShare
+) {
+  if (!isValidShareToken(share.shareToken)) return;
+  const token = share.shareToken;
+  const cleanOrderId = sanitizeDocId(share.orderId);
+  const path = `publicOrderShares/${token}`;
+  const ref = doc(db, "publicOrderShares", token);
+
+  const safeStatus: OrderStatus = VALID_ORDER_STATUSES.includes(share.status)
+    ? share.status
+    : "pending";
+  const safeItems = sanitizePublicOrderShareItems(share.items);
+  if (safeItems.length === 0) return;
+
+  const mutableFields = stripUndefined({
+    storeName: clampString(share.storeName || "DénewStock", LIMITS.OWNER_NAME_MAX),
+    customerName: clampString(share.customerName || "ลูกค้า", LIMITS.CUSTOMER_NAME_MAX),
+    orderType:
+      share.orderType === "walk_in" || share.orderType === "delivery"
+        ? share.orderType
+        : undefined,
+    status: safeStatus,
+    totalThb: clampNumber(share.totalThb, 0, 10000000),
+    updatedAtLabel: clampString(share.updatedAtLabel || "อัปเดตล่าสุด", LIMITS.LABEL_MAX),
+    shippingOption:
+      share.shippingOption === "store_delivery" ||
+      share.shippingOption === "carrier" ||
+      share.shippingOption === "store_pickup"
+        ? share.shippingOption
+        : undefined,
+    carrierName:
+      typeof share.carrierName === "string" && share.carrierName.trim()
+        ? share.carrierName.trim().slice(0, LIMITS.CARRIER_NAME_MAX)
+        : undefined,
+    courier:
+      share.courier && STANDARD_COURIERS.includes(share.courier)
+        ? share.courier
+        : undefined,
+    trackingCode:
+      typeof share.trackingCode === "string" && share.trackingCode.trim()
+        ? share.trackingCode.trim().slice(0, LIMITS.TRACKING_CODE_MAX)
+        : undefined,
+    deliveryMethod:
+      share.deliveryMethod === "photo_proof" || share.deliveryMethod === "cash"
+        ? share.deliveryMethod
+        : undefined,
+    deliveryConfirmedAt:
+      typeof share.deliveryConfirmedAt === "string" &&
+      share.deliveryConfirmedAt.trim()
+        ? share.deliveryConfirmedAt.trim().slice(0, LIMITS.LABEL_MAX)
+        : undefined,
+    items: safeItems,
+  });
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(
+        ref,
+        stripUndefined({
+          shareToken: token,
+          ownerUid: uid,
+          orderId: cleanOrderId,
+          createdAtLabel: clampString(share.createdAtLabel || "วันนี้", LIMITS.LABEL_MAX),
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      await updateDoc(ref, {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePublicOrderShareDoc(shareToken: string) {
+  if (!isValidShareToken(shareToken)) return;
+  try {
+    await deleteDoc(doc(db, "publicOrderShares", shareToken));
+  } catch {
+    // Non-fatal cleanup if share document was never created or already removed
+  }
+}
+
+export function subscribePublicOrderShare(
+  shareToken: string,
+  onData: (share: PublicOrderShare) => void,
+  onMissing: () => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isValidShareToken(shareToken)) {
+    onMissing();
+    return () => {};
+  }
+  const ref = doc(db, "publicOrderShares", shareToken);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onMissing();
+        return;
+      }
+      const data = snap.data();
+      const rawItems = Array.isArray(data.items) ? data.items : [];
+      const mappedItems: PublicOrderShareItem[] = rawItems
+        .slice(0, LIMITS.ORDER_ITEMS_MAX)
+        .map((item: Record<string, unknown>) => ({
+          name: String(item.name || "สินค้า"),
+          sku: String(item.sku || "SKU"),
+          quantity: Math.max(1, Number(item.quantity || 1)),
+          unitPriceThb: Math.max(0, Number(item.unitPriceThb || 0)),
+          imageUrl: isSafePublicImageUrl(item.imageUrl) ? item.imageUrl : undefined,
+          picked: Boolean(item.picked),
+          colorName:
+            typeof item.colorName === "string" && item.colorName.trim()
+              ? item.colorName
+              : undefined,
+          colorHex:
+            typeof item.colorHex === "string" && item.colorHex.trim()
+              ? item.colorHex
+              : undefined,
+        }));
+
+      const rawStatus = String(data.status || "pending") as OrderStatus;
+      const safeStatus: OrderStatus = VALID_ORDER_STATUSES.includes(rawStatus)
+        ? rawStatus
+        : "pending";
+
+      const share: PublicOrderShare = {
+        shareToken,
+        ownerUid: "",
+        orderId: String(data.orderId || ""),
+        storeName: String(data.storeName || "DénewStock"),
+        customerName: String(data.customerName || "ลูกค้า"),
+        orderType:
+          data.orderType === "walk_in" || data.orderType === "delivery"
+            ? (data.orderType as OrderFulfillmentType)
+            : undefined,
+        status: safeStatus,
+        totalThb: Number(data.totalThb || 0),
+        createdAtLabel: String(data.createdAtLabel || ""),
+        updatedAtLabel: String(data.updatedAtLabel || ""),
+        shippingOption:
+          data.shippingOption === "store_delivery" ||
+          data.shippingOption === "carrier" ||
+          data.shippingOption === "store_pickup"
+            ? (data.shippingOption as ShippingOption)
+            : undefined,
+        carrierName:
+          typeof data.carrierName === "string" ? data.carrierName : undefined,
+        courier:
+          typeof data.courier === "string" &&
+          STANDARD_COURIERS.includes(data.courier as CourierName)
+            ? (data.courier as CourierName)
+            : undefined,
+        trackingCode:
+          typeof data.trackingCode === "string" ? data.trackingCode : undefined,
+        deliveryMethod:
+          data.deliveryMethod === "photo_proof" || data.deliveryMethod === "cash"
+            ? (data.deliveryMethod as DeliveryConfirmationMethod)
+            : undefined,
+        deliveryConfirmedAt:
+          typeof data.deliveryConfirmedAt === "string"
+            ? data.deliveryConfirmedAt
+            : undefined,
+        items: mappedItems,
+      };
+      onData(share);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+

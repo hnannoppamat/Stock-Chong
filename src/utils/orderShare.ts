@@ -1,0 +1,317 @@
+import {
+  CourierName,
+  Order,
+  OrderStatus,
+  PublicOrderShare,
+  PublicOrderShareItem,
+  ShippingOption,
+} from "../types";
+
+export const SHARE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{24,64}$/;
+
+export function isValidShareToken(token: string | null | undefined): token is string {
+  return typeof token === "string" && SHARE_TOKEN_REGEX.test(token);
+}
+
+export function generateOrderShareToken(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let token = "ord_";
+  for (let i = 0; i < bytes.length; i++) {
+    token += alphabet[bytes[i] % alphabet.length];
+  }
+  return token;
+}
+
+export function buildOrderShareUrl(shareToken: string): string {
+  if (typeof window === "undefined") {
+    return `/?track=${encodeURIComponent(shareToken)}`;
+  }
+  const origin = window.location.origin.replace(/\/$/, "");
+  return `${origin}/?track=${encodeURIComponent(shareToken)}`;
+}
+
+export function getTrackTokenFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("track")?.trim() || "";
+    return isValidShareToken(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isSafePublicImageUrl(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 45_000) return false;
+  return (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("/api/photos/") ||
+    trimmed.startsWith("data:image/jpeg;base64,") ||
+    trimmed.startsWith("data:image/png;base64,") ||
+    trimmed.startsWith("data:image/webp;base64,")
+  );
+}
+
+export const PUBLIC_STATUS_META: Record<
+  OrderStatus,
+  {
+    stepIndex: number;
+    label: string;
+    shortLabel: string;
+    description: string;
+    icon: string;
+  }
+> = {
+  pending: {
+    stepIndex: 0,
+    label: "รับออเดอร์แล้ว (รอดำเนินการ)",
+    shortLabel: "รับออเดอร์",
+    description: "ทางร้านได้รับรายการสั่งซื้อเรียบร้อยแล้ว กำลังรอจัดเตรียมสินค้า",
+    icon: "receipt_long",
+  },
+  packing: {
+    stepIndex: 1,
+    label: "กำลังจัดเตรียมและแพ็คสินค้า",
+    shortLabel: "กำลังแพ็ค",
+    description: "พนักงานกำลังตรวจเช็กสีและแพ็คสินค้าตามรายการสั่งซื้อ",
+    icon: "inventory_2",
+  },
+  ready_to_ship: {
+    stepIndex: 2,
+    label: "แพ็คเสร็จแล้ว (รอจัดส่ง)",
+    shortLabel: "รอจัดส่ง",
+    description: "แพ็คสินค้าเรียบร้อยแล้ว อยู่ระหว่างรอส่งมอบให้ขนส่งหรือรับสินค้า",
+    icon: "outbox",
+  },
+  shipped: {
+    stepIndex: 3,
+    label: "จัดส่งสินค้าเรียบร้อยแล้ว",
+    shortLabel: "จัดส่งแล้ว",
+    description: "ทางร้านดำเนินการจัดส่งสินค้าตามช่องทางที่เลือกเรียบร้อยแล้ว",
+    icon: "local_shipping",
+  },
+};
+
+export function getPublicShippingLabel(
+  option?: ShippingOption,
+  carrierName?: string,
+  courier?: CourierName
+): string {
+  if (option === "store_delivery") return "ส่งถึงหน้าร้านลูกค้า";
+  if (option === "store_pickup") return "ลูกค้ามารับสินค้าที่หน้าร้าน";
+  if (option === "carrier") {
+    const name = carrierName || courier;
+    return name ? `จัดส่งผ่าน ${name}` : "จัดส่งผ่านบริษัทขนส่ง";
+  }
+  if (carrierName) return `จัดส่งผ่าน ${carrierName}`;
+  if (courier) return `จัดส่งผ่าน ${courier}`;
+  return "";
+}
+
+function formatNowLabel(): string {
+  try {
+    return new Date().toLocaleString("th-TH", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "อัปเดตล่าสุด";
+  }
+}
+
+export function buildPublicOrderSharePayload(
+  order: Order,
+  storeName: string,
+  shareToken: string,
+  ownerUid: string
+): PublicOrderShare {
+  const safeItems: PublicOrderShareItem[] = order.items
+    .slice(0, 50)
+    .map((item) => {
+      const cleanItem: PublicOrderShareItem = {
+        name: String(item.name || "สินค้า").trim().slice(0, 160),
+        sku: String(item.sku || "SKU").trim().slice(0, 64),
+        quantity: Math.max(1, Math.min(100_000, Math.round(Number(item.quantity) || 1))),
+        unitPriceThb: Math.max(0, Math.min(10_000_000, Number(item.unitPriceThb) || 0)),
+        picked: Boolean(item.picked),
+      };
+      if (isSafePublicImageUrl(item.imageUrl)) {
+        cleanItem.imageUrl = item.imageUrl;
+      }
+      if (item.colorName && item.colorName.trim()) {
+        cleanItem.colorName = item.colorName.trim().slice(0, 40);
+      }
+      if (item.colorHex && item.colorHex.trim()) {
+        cleanItem.colorHex = item.colorHex.trim().slice(0, 16);
+      }
+      return cleanItem;
+    });
+
+  const payload: PublicOrderShare = {
+    shareToken,
+    ownerUid,
+    orderId: order.id.trim().slice(0, 128),
+    storeName: (storeName || "DénewStock").trim().slice(0, 80) || "DénewStock",
+    customerName: (order.customerName || "ลูกค้า").trim().slice(0, 120) || "ลูกค้า",
+    status: order.status,
+    totalThb: Math.max(0, Math.min(10_000_000, Number(order.totalThb) || 0)),
+    createdAtLabel: (order.createdAt || "วันนี้").trim().slice(0, 60) || "วันนี้",
+    updatedAtLabel: formatNowLabel().slice(0, 60),
+    items: safeItems,
+  };
+
+  if (order.orderType === "walk_in" || order.orderType === "delivery") {
+    payload.orderType = order.orderType;
+  }
+  if (
+    order.shippingOption === "store_delivery" ||
+    order.shippingOption === "carrier" ||
+    order.shippingOption === "store_pickup"
+  ) {
+    payload.shippingOption = order.shippingOption;
+  }
+  if (order.carrierName && order.carrierName.trim()) {
+    payload.carrierName = order.carrierName.trim().slice(0, 80);
+  }
+  if (order.courier) {
+    payload.courier = order.courier;
+  }
+  if (order.trackingCode && order.trackingCode.trim()) {
+    payload.trackingCode = order.trackingCode.trim().slice(0, 64);
+  }
+  if (order.deliveryMethod === "photo_proof" || order.deliveryMethod === "cash") {
+    payload.deliveryMethod = order.deliveryMethod;
+  }
+  if (order.deliveryConfirmedAt && order.deliveryConfirmedAt.trim()) {
+    payload.deliveryConfirmedAt = order.deliveryConfirmedAt.trim().slice(0, 60);
+  }
+
+  return payload;
+}
+
+export function buildOrderSummaryText(
+  order: Order,
+  storeName: string,
+  shareUrl: string
+): string {
+  const cleanStore = (storeName || "DénewStock").trim() || "DénewStock";
+  const statusInfo = PUBLIC_STATUS_META[order.status];
+  const shippingLine = getPublicShippingLabel(
+    order.shippingOption,
+    order.carrierName,
+    order.courier
+  );
+
+  const itemLines = order.items.map((item, idx) => {
+    const colorPart = item.colorName ? ` (สี${item.colorName})` : "";
+    const lineTotal = item.quantity * item.unitPriceThb;
+    return `${idx + 1}. ${item.name}${colorPart} x${item.quantity} = ฿${lineTotal.toLocaleString()}`;
+  });
+
+  const lines: string[] = [
+    `สรุปรายการสั่งซื้อ #${order.id}`,
+    `ร้าน: ${cleanStore}`,
+    `ลูกค้า: ${order.customerName}`,
+    `สถานะ: ${statusInfo.label}`,
+    `--------------------`,
+    ...itemLines,
+    `--------------------`,
+    `ยอดรวมทั้งหมด: ฿${order.totalThb.toLocaleString()}`,
+  ];
+
+  if (shippingLine) {
+    lines.push(`การจัดส่ง: ${shippingLine}`);
+  }
+  if (order.trackingCode) {
+    lines.push(`เลขพัสดุ: ${order.trackingCode}`);
+  }
+  if (order.deliveryConfirmedAt) {
+    lines.push(`ยืนยันส่งมอบ: ${order.deliveryConfirmedAt}`);
+  }
+
+  lines.push("");
+  lines.push(`เช็กสถานะออเดอร์ออนไลน์:`);
+  lines.push(shareUrl);
+
+  return lines.join("\n");
+}
+
+export async function publishPublicOrderShareToServer(
+  share: PublicOrderShare,
+  idToken?: string | null
+): Promise<boolean> {
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Requested-With": "DenewStock",
+    };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    const res = await fetch("/api/public-orders", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(share),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchPublicOrderShareFromServer(
+  shareToken: string
+): Promise<PublicOrderShare | null> {
+  if (!isValidShareToken(shareToken)) return null;
+  try {
+    const res = await fetch(
+      `/api/public-orders/${encodeURIComponent(shareToken)}`,
+      {
+        method: "GET",
+        cache: "no-store",
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { ok?: boolean; share?: PublicOrderShare };
+    if (json?.ok && json.share && isValidShareToken(json.share.shareToken)) {
+      return json.share;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deletePublicOrderShareFromServer(
+  shareToken: string,
+  idToken?: string | null
+): Promise<void> {
+  if (!isValidShareToken(shareToken)) return;
+  try {
+    const headers: Record<string, string> = {
+      "X-Requested-With": "DenewStock",
+    };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    await fetch(`/api/public-orders/${encodeURIComponent(shareToken)}`, {
+      method: "DELETE",
+      headers,
+    });
+  } catch {
+    // Non-fatal cleanup
+  }
+}

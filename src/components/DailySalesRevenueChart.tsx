@@ -196,16 +196,16 @@ export function DailySalesRevenueChart({
               <CartesianGrid
                 strokeDasharray="4 4"
                 vertical={false}
-                stroke="#e8ddef"
+                stroke="#e2e8f0"
               />
               <XAxis
                 dataKey="dayLabel"
-                tick={{ fill: "#72617d", fontSize: 12 }}
-                axisLine={{ stroke: "#e3d6ea" }}
+                tick={{ fill: "#59677b", fontSize: 12 }}
+                axisLine={{ stroke: "#e2e8f0" }}
                 tickLine={false}
               />
               <YAxis
-                tick={{ fill: "#72617d", fontSize: 11 }}
+                tick={{ fill: "#59677b", fontSize: 11 }}
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v: number) =>
@@ -213,14 +213,14 @@ export function DailySalesRevenueChart({
                 }
               />
               <Tooltip
-                cursor={{ fill: "rgba(174, 84, 130, 0.08)" }}
+                cursor={{ fill: "rgba(255, 227, 122, 0.28)" }}
                 contentStyle={{
                   backgroundColor: "#ffffff",
-                  borderColor: "#e3d6ea",
+                  borderColor: "#e2e8f0",
                   borderRadius: "12px",
-                  boxShadow: "0 10px 25px rgba(63, 49, 71, 0.10)",
+                  boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)",
                   fontSize: "12px",
-                  color: "#3f3147",
+                  color: "#1e293b",
                 }}
                 formatter={(value: unknown, _name: unknown, item) => {
                   const count = Number(
@@ -247,10 +247,10 @@ export function DailySalesRevenueChart({
                     key={entry.dateKey}
                     fill={
                       entry.isToday
-                        ? "#ae5482"
+                        ? "#ffa06b"
                         : peakDay && entry.dateKey === peakDay.dateKey
-                          ? "#68b89e"
-                          : "#dfb0c9"
+                          ? "#63d49b"
+                          : "#87ccff"
                     }
                   />
                 ))}
@@ -264,16 +264,16 @@ export function DailySalesRevenueChart({
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-surface-container text-[11.5px] text-on-surface-variant">
         <div className="flex items-center gap-3.5">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#dfb0c9] inline-block" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#87ccff] inline-block" />
             <span>วันก่อนหน้า</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#ae5482] inline-block" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#ffa06b] inline-block" />
             <span>วันนี้</span>
           </span>
           {peakDay && !peakDay.isToday && (
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#68b89e] inline-block" />
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#63d49b] inline-block" />
               <span>ยอดสูงสุด</span>
             </span>
           )}

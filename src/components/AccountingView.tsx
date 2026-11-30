@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -143,10 +143,24 @@ export function AccountingView({
   const [formNote, setFormNote] = useState("");
   const [formReceiptImageUrl, setFormReceiptImageUrl] = useState<string>("");
   const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{
     url: string;
     title: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!formOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFormOpen(false);
+        setEditingEntryId(null);
+        setFormError(null);
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [formOpen]);
 
   const billCameraInputRef = useRef<HTMLInputElement | null>(null);
   const billFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -367,6 +381,7 @@ export function AccountingView({
     setFormRef("");
     setFormNote("");
     setFormReceiptImageUrl("");
+    setFormError(null);
     setFormOpen(true);
     setSubTab("ledger");
   };
@@ -382,11 +397,13 @@ export function AccountingView({
     setFormRef(entry.referenceCode || "");
     setFormNote(entry.note || "");
     setFormReceiptImageUrl(entry.receiptImageUrl || "");
+    setFormError(null);
     setFormOpen(true);
   };
 
   const handleFormTypeSwitch = (nextType: AccountingEntryType) => {
     setFormType(nextType);
+    setFormError(null);
     const list = nextType === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
     if (!list.includes(formCategory)) {
       setFormCategory(list[0]);
@@ -419,18 +436,33 @@ export function AccountingView({
   const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTitle = formTitle.trim();
-    const numericAmount = Number(formAmount);
-    if (!cleanTitle || !Number.isFinite(numericAmount) || numericAmount <= 0) {
-      onNotify("กรุณาระบุชื่อรายการและจำนวนเงินที่มากกว่า 0", "error");
+    const normalizedAmountStr = formAmount.replace(/,/g, "").trim();
+    const numericAmount = Number(normalizedAmountStr);
+
+    if (!normalizedAmountStr || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+      const msg = "กรุณาระบุจำนวนเงินที่มากกว่า 0 บาท";
+      setFormError(msg);
+      onNotify(msg, "error");
       return;
     }
 
+    if (!cleanTitle) {
+      const msg = "กรุณาระบุรายละเอียดรายการ";
+      setFormError(msg);
+      onNotify(msg, "error");
+      return;
+    }
+
+    const safeAmount = Number(
+      Math.min(100000000, Math.max(0.01, numericAmount)).toFixed(2)
+    );
+
     const payload: Omit<AccountingEntry, "id"> = {
-      date: formDate || getTodayIso(),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(formDate) ? formDate : getTodayIso(),
       type: formType,
-      category: formCategory,
+      category: formCategory || (formType === "income" ? INCOME_CATEGORIES[0] : EXPENSE_CATEGORIES[0]),
       title: cleanTitle,
-      amountThb: Number(numericAmount.toFixed(2)),
+      amountThb: safeAmount,
       paymentMethod: formPayment,
       referenceCode: formRef.trim() || undefined,
       note: formNote.trim() || undefined,
@@ -447,6 +479,7 @@ export function AccountingView({
       onAddEntry(payload);
     }
 
+    setFormError(null);
     setFormOpen(false);
     setFormReceiptImageUrl("");
     setEditingEntryId(null);
@@ -833,318 +866,384 @@ export function AccountingView({
         </div>
       </section>
 
-      {/* Add / Edit Accounting Entry Form */}
+      {/* Add / Edit Accounting Entry Modal */}
       {formOpen && (
-        <form
-          onSubmit={handleSubmitForm}
-          className="bg-surface-container-lowest border border-primary/35 rounded-xl p-4 shadow-sm flex flex-col gap-3"
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            setFormOpen(false);
+            setEditingEntryId(null);
+            setFormError(null);
+          }}
         >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-surface-container">
-            <h2 className="text-[15px] font-bold text-on-surface">
-              {editingEntryId
-                ? "แก้ไขรายการบัญชี"
-                : formType === "income"
-                  ? "บันทึกรายรับใหม่"
-                  : "บันทึกรายจ่ายใหม่"}
-            </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setFormOpen(false);
-                setEditingEntryId(null);
-              }}
-              className="w-8 h-8 rounded-lg hover:bg-surface-container flex items-center justify-center text-on-surface-variant cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                close
-              </span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* Type Segmented Control */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-semibold text-on-surface-variant">
-                ประเภทรายการ
-              </label>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-surface-container h-10">
-                <button
-                  type="button"
-                  onClick={() => handleFormTypeSwitch("income")}
-                  className={`rounded-md text-[12px] font-semibold transition-colors cursor-pointer ${
+          <form
+            noValidate
+            onSubmit={handleSubmitForm}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-surface-container-lowest border border-outline-variant/50 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+          >
+            {/* Modal Header */}
+            <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                     formType === "income"
-                      ? "bg-secondary text-on-secondary shadow-xs"
-                      : "text-on-surface-variant hover:text-on-surface"
+                      ? "bg-secondary-container text-on-secondary-container"
+                      : "bg-error-container text-on-error-container"
                   }`}
                 >
-                  รายรับ (+)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleFormTypeSwitch("expense")}
-                  className={`rounded-md text-[12px] font-semibold transition-colors cursor-pointer ${
-                    formType === "expense"
-                      ? "bg-error text-on-error shadow-xs"
-                      : "text-on-surface-variant hover:text-on-surface"
-                  }`}
-                >
-                  รายจ่าย (-)
-                </button>
-              </div>
-            </div>
-
-            {/* Date */}
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="acc-date"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                วันที่ทำรายการ
-              </label>
-              <input
-                id="acc-date"
-                type="date"
-                required
-                value={formDate}
-                onChange={(e) => setFormDate(e.target.value)}
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface focus:outline-none focus:border-primary"
-              />
-            </div>
-
-            {/* Category */}
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="acc-category"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                หมวดบัญชี
-              </label>
-              <select
-                id="acc-category"
-                value={formCategory}
-                onChange={(e) => setFormCategory(e.target.value)}
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-              >
-                {activeCategoryOptions.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Amount */}
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="acc-amount"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                จำนวนเงิน (บาท) *
-              </label>
-              <input
-                id="acc-amount"
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                placeholder="0.00"
-                value={formAmount}
-                onChange={(e) => setFormAmount(e.target.value)}
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* Title */}
-            <div className="flex flex-col gap-1 sm:col-span-2">
-              <label
-                htmlFor="acc-title"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                รายละเอียดรายการ *
-              </label>
-              <input
-                id="acc-title"
-                type="text"
-                required
-                placeholder={
-                  formType === "income"
-                    ? "เช่น ยอดขายหน้าร้านช่วงบ่าย / โอนยอดขายส่งกระเป๋า"
-                    : "เช่น ซื้อกล่องพัสดุ / ค่าขนส่งจีน-ไทย ล็อตใหม่"
-                }
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface focus:outline-none focus:border-primary"
-              />
-            </div>
-
-            {/* Payment Method */}
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="acc-payment"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                ช่องทางชำระเงิน
-              </label>
-              <select
-                id="acc-payment"
-                value={formPayment}
-                onChange={(e) =>
-                  setFormPayment(e.target.value as AccountingPaymentMethod)
-                }
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-              >
-                {PAYMENT_METHODS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {pm}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Reference Code */}
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="acc-ref"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                เลขอ้างอิง / เลขบิล (ถ้ามี)
-              </label>
-              <input
-                id="acc-ref"
-                type="text"
-                placeholder="เช่น INV-001, ORD-202501"
-                value={formRef}
-                onChange={(e) => setFormRef(e.target.value)}
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface focus:outline-none focus:border-primary"
-              />
-            </div>
-          </div>
-
-          {/* Optional Receipt Photo Attachment Preview inside Form */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2.5 rounded-lg bg-surface-container-low/70 border border-outline-variant/35">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {formReceiptImageUrl ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightboxImage({
-                      url: formReceiptImageUrl,
-                      title: formTitle || "รูปบิลที่แนบ",
-                    })
-                  }
-                  className="w-11 h-11 rounded-lg overflow-hidden border border-outline-variant/50 shrink-0 cursor-pointer hover:opacity-90"
-                  title="คลิกเพื่อดูรูปบิลขนาดใหญ่"
-                >
-                  <img
-                    src={formReceiptImageUrl}
-                    alt="รูปบิลแนบ"
-                    className="w-full h-full object-cover"
-                  />
-                </button>
-              ) : (
-                <div className="w-11 h-11 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant shrink-0">
                   <span className="material-symbols-outlined text-[20px]">
-                    receipt
+                    {formType === "income" ? "add_circle" : "remove_circle"}
                   </span>
                 </div>
+                <div className="min-w-0">
+                  <h2 className="text-[15.5px] font-bold text-on-surface truncate">
+                    {editingEntryId
+                      ? "แก้ไขรายการบัญชี"
+                      : formType === "income"
+                        ? "บันทึกรายรับใหม่"
+                        : "บันทึกรายจ่ายใหม่"}
+                  </h2>
+                  <p className="text-[11px] text-on-surface-variant truncate">
+                    กรอกรายละเอียดและจำนวนเงินเพื่อบันทึกลงสมุดบัญชีร้านค้า
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="ปิดหน้าต่างบันทึกรายรับรายจ่าย"
+                onClick={() => {
+                  setFormOpen(false);
+                  setEditingEntryId(null);
+                  setFormError(null);
+                }}
+                className="w-8 h-8 rounded-lg hover:bg-surface-container flex items-center justify-center text-on-surface-variant cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[19px]">
+                  close
+                </span>
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 overflow-y-auto flex flex-col gap-3.5">
+              {formError && (
+                <div
+                  role="alert"
+                  className="px-3 py-2.5 rounded-xl bg-error-container/75 border border-error/30 text-on-error-container text-[12.5px] font-medium flex items-center gap-2"
+                >
+                  <span className="material-symbols-outlined text-[18px] text-error shrink-0">
+                    error
+                  </span>
+                  <span>{formError}</span>
+                </div>
               )}
-              <div className="min-w-0">
-                <p className="text-[12px] font-semibold text-on-surface truncate">
-                  {formReceiptImageUrl
-                    ? "แนบรูปบิล/ใบเสร็จแล้ว (เก็บเป็นหลักฐานบนคลาวด์)"
-                    : "ยังไม่ได้แนบรูปบิล/ใบเสร็จ"}
-                </p>
-                <p className="text-[11px] text-on-surface-variant truncate">
-                  แนบรูปบิลหรือสลิปเก็บไว้เป็นหลักฐานประกอบรายการเพื่อตรวจสอบย้อนหลัง
-                </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Type Segmented Control */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11.5px] font-semibold text-on-surface-variant">
+                    ประเภทรายการ
+                  </label>
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-surface-container h-10">
+                    <button
+                      type="button"
+                      onClick={() => handleFormTypeSwitch("income")}
+                      className={`rounded-lg text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                        formType === "income"
+                          ? "bg-secondary text-on-secondary shadow-xs"
+                          : "text-on-surface-variant hover:text-on-surface"
+                      }`}
+                    >
+                      รายรับ (+)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFormTypeSwitch("expense")}
+                      className={`rounded-lg text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                        formType === "expense"
+                          ? "bg-error text-on-error shadow-xs"
+                          : "text-on-surface-variant hover:text-on-surface"
+                      }`}
+                    >
+                      รายจ่าย (-)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Amount */}
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="acc-amount"
+                    className="text-[11.5px] font-semibold text-on-surface-variant"
+                  >
+                    จำนวนเงิน (บาท) *
+                  </label>
+                  <input
+                    id="acc-amount"
+                    type="text"
+                    inputMode="decimal"
+                    autoFocus
+                    placeholder="เช่น 1500 หรือ 450.50"
+                    value={formAmount}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9.,]/g, "");
+                      setFormAmount(raw);
+                      if (formError) setFormError(null);
+                    }}
+                    className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[15px] font-bold text-on-surface tabular-nums focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
+                  />
+                </div>
+              </div>
+
+              {/* Title */}
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="acc-title"
+                  className="text-[11.5px] font-semibold text-on-surface-variant"
+                >
+                  รายละเอียดรายการ *
+                </label>
+                <input
+                  id="acc-title"
+                  type="text"
+                  placeholder={
+                    formType === "income"
+                      ? "เช่น ยอดขายหน้าร้านช่วงบ่าย / โอนยอดขายส่งกระเป๋า"
+                      : "เช่น ซื้อกล่องพัสดุ / ค่าขนส่งจีน-ไทย ล็อตใหม่"
+                  }
+                  value={formTitle}
+                  onChange={(e) => {
+                    setFormTitle(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Date */}
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="acc-date"
+                    className="text-[11.5px] font-semibold text-on-surface-variant"
+                  >
+                    วันที่ทำรายการ
+                  </label>
+                  <input
+                    id="acc-date"
+                    type="date"
+                    value={formDate}
+                    onChange={(e) => setFormDate(e.target.value)}
+                    className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+
+                {/* Category */}
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="acc-category"
+                    className="text-[11.5px] font-semibold text-on-surface-variant"
+                  >
+                    หมวดบัญชี
+                  </label>
+                  <select
+                    id="acc-category"
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value)}
+                    className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary cursor-pointer"
+                  >
+                    {!activeCategoryOptions.includes(formCategory) &&
+                      formCategory && (
+                        <option value={formCategory}>{formCategory}</option>
+                      )}
+                    {activeCategoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Payment Method */}
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="acc-payment"
+                    className="text-[11.5px] font-semibold text-on-surface-variant"
+                  >
+                    ช่องทางชำระเงิน
+                  </label>
+                  <select
+                    id="acc-payment"
+                    value={formPayment}
+                    onChange={(e) =>
+                      setFormPayment(e.target.value as AccountingPaymentMethod)
+                    }
+                    className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary cursor-pointer"
+                  >
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Reference Code */}
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="acc-ref"
+                    className="text-[11.5px] font-semibold text-on-surface-variant"
+                  >
+                    เลขอ้างอิง / เลขบิล (ถ้ามี)
+                  </label>
+                  <input
+                    id="acc-ref"
+                    type="text"
+                    placeholder="เช่น INV-001, ORD-202501"
+                    value={formRef}
+                    onChange={(e) => setFormRef(e.target.value)}
+                    className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              {/* Note */}
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="acc-note"
+                  className="text-[11.5px] font-semibold text-on-surface-variant"
+                >
+                  หมายเหตุเพิ่มเติม (ถ้ามี)
+                </label>
+                <input
+                  id="acc-note"
+                  type="text"
+                  placeholder="รายละเอียดเพิ่มเติมสำหรับตรวจสอบย้อนหลัง"
+                  value={formNote}
+                  onChange={(e) => setFormNote(e.target.value)}
+                  className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              {/* Optional Receipt Photo Attachment Preview inside Form */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2.5 rounded-xl bg-surface-container-low/70 border border-outline-variant/35">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {formReceiptImageUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          url: formReceiptImageUrl,
+                          title: formTitle || "รูปบิลที่แนบ",
+                        })
+                      }
+                      className="w-11 h-11 rounded-lg overflow-hidden border border-outline-variant/50 shrink-0 cursor-pointer hover:opacity-90"
+                      title="คลิกเพื่อดูรูปบิลขนาดใหญ่"
+                    >
+                      <img
+                        src={formReceiptImageUrl}
+                        alt="รูปบิลแนบ"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant shrink-0">
+                      <span className="material-symbols-outlined text-[20px]">
+                        receipt
+                      </span>
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[12px] font-semibold text-on-surface truncate">
+                      {formReceiptImageUrl
+                        ? "แนบรูปบิล/ใบเสร็จแล้ว"
+                        : "แนบรูปบิล/สลิป (ไม่บังคับ)"}
+                    </p>
+                    <p className="text-[11px] text-on-surface-variant truncate">
+                      เก็บเป็นหลักฐานประกอบรายการเพื่อตรวจสอบย้อนหลัง
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={isUploadingReceipt}
+                    onClick={() => billCameraInputRef.current?.click()}
+                    className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      photo_camera
+                    </span>
+                    <span>ถ่ายรูปบิล</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUploadingReceipt}
+                    onClick={() => billFileInputRef.current?.click()}
+                    className="h-8 px-2.5 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      {isUploadingReceipt ? "progress_activity" : "attach_file"}
+                    </span>
+                    <span>
+                      {isUploadingReceipt
+                        ? "กำลังอัปโหลด..."
+                        : formReceiptImageUrl
+                          ? "เปลี่ยนรูปบิล"
+                          : "แนบรูปบิล"}
+                    </span>
+                  </button>
+                  {formReceiptImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setFormReceiptImageUrl("")}
+                      className="h-8 px-2 rounded-lg bg-surface-container text-on-surface-variant hover:text-error text-[11.5px] font-medium cursor-pointer"
+                    >
+                      ลบรูป
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-              <button
-                type="button"
-                disabled={isUploadingReceipt}
-                onClick={() => billCameraInputRef.current?.click()}
-                className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <span className="material-symbols-outlined text-[15px]">
-                  photo_camera
-                </span>
-                <span>ถ่ายรูปบิล</span>
-              </button>
-              <button
-                type="button"
-                disabled={isUploadingReceipt}
-                onClick={() => billFileInputRef.current?.click()}
-                className="h-8 px-2.5 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <span className="material-symbols-outlined text-[15px]">
-                  {isUploadingReceipt ? "progress_activity" : "attach_file"}
-                </span>
-                <span>
-                  {isUploadingReceipt
-                    ? "กำลังอัปโหลด..."
-                    : formReceiptImageUrl
-                      ? "เปลี่ยนรูปบิล"
-                      : "แนบรูปบิล"}
-                </span>
-              </button>
-              {formReceiptImageUrl && (
-                <button
-                  type="button"
-                  onClick={() => setFormReceiptImageUrl("")}
-                  className="h-8 px-2 rounded-lg bg-surface-container text-on-surface-variant hover:text-error text-[11.5px] font-medium cursor-pointer"
-                >
-                  ลบรูป
-                </button>
-              )}
-            </div>
-          </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-end justify-between gap-3">
-            <div className="flex-1 flex flex-col gap-1">
-              <label
-                htmlFor="acc-note"
-                className="text-[11px] font-semibold text-on-surface-variant"
-              >
-                หมายเหตุเพิ่มเติม (ถ้ามี)
-              </label>
-              <input
-                id="acc-note"
-                type="text"
-                placeholder="รายละเอียดเพิ่มเติมสำหรับตรวจสอบย้อนหลัง"
-                value={formNote}
-                onChange={(e) => setFormNote(e.target.value)}
-                className="h-10 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface focus:outline-none focus:border-primary"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0 justify-end">
+            {/* Modal Footer */}
+            <div className="px-4 py-3 border-t border-surface-container bg-surface-container-low/50 flex items-center gap-2 justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setFormOpen(false);
                   setEditingEntryId(null);
                   setFormReceiptImageUrl("");
+                  setFormError(null);
                 }}
-                className="h-10 px-4 rounded-lg bg-surface-container text-on-surface-variant text-[13px] font-semibold cursor-pointer"
+                className="h-10 px-4 rounded-xl bg-surface-container text-on-surface-variant hover:text-on-surface text-[13px] font-semibold cursor-pointer"
               >
                 ยกเลิก
               </button>
               <button
                 type="submit"
-                className={`h-10 px-5 rounded-lg text-[13px] font-semibold cursor-pointer shadow-xs ${
+                disabled={isUploadingReceipt}
+                className={`h-10 px-5 rounded-xl text-[13px] font-semibold cursor-pointer shadow-xs flex items-center gap-1.5 disabled:opacity-60 ${
                   formType === "income"
-                    ? "bg-secondary text-on-secondary"
-                    : "bg-primary text-on-primary"
+                    ? "bg-secondary text-on-secondary hover:opacity-90"
+                    : "bg-primary text-on-primary hover:bg-primary-dim"
                 }`}
               >
-                {editingEntryId ? "บันทึกการแก้ไข" : "บันทึกลงสมุดบัญชี"}
+                <span className="material-symbols-outlined text-[18px]">
+                  save
+                </span>
+                <span>
+                  {editingEntryId
+                    ? "บันทึกการแก้ไข"
+                    : formType === "income"
+                      ? "บันทึกรายรับ"
+                      : "บันทึกรายจ่าย"}
+                </span>
               </button>
             </div>
-          </div>
-        </form>
+          </form>
+        </div>
       )}
 
       {/* Sub-Tabs & Date Range Control */}
@@ -1219,11 +1318,11 @@ export function AccountingView({
                 </div>
                 <div className="flex items-center gap-3 text-[11px] font-medium text-on-surface-variant">
                   <span className="flex items-center gap-1">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[#68b89e] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#2ac9a6] inline-block" />
                     รายรับ
                   </span>
                   <span className="flex items-center gap-1">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[#d884af] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#ff7eb0] inline-block" />
                     รายจ่าย
                   </span>
                 </div>
@@ -1243,16 +1342,16 @@ export function AccountingView({
                       <CartesianGrid
                         strokeDasharray="3 3"
                         vertical={false}
-                        stroke="rgba(184,164,194,0.28)"
+                        stroke="rgba(148,163,184,0.28)"
                       />
                       <XAxis
                         dataKey="label"
-                        tick={{ fontSize: 11, fill: "#72617d" }}
+                        tick={{ fontSize: 11, fill: "#59677b" }}
                         axisLine={false}
                         tickLine={false}
                       />
                       <YAxis
-                        tick={{ fontSize: 11, fill: "#72617d" }}
+                        tick={{ fontSize: 11, fill: "#59677b" }}
                         axisLine={false}
                         tickLine={false}
                         tickFormatter={(v) =>
@@ -1266,22 +1365,22 @@ export function AccountingView({
                         ]}
                         contentStyle={{
                           borderRadius: 10,
-                          border: "1px solid #e3d6ea",
+                          border: "1px solid #e2e8f0",
                           fontSize: 12,
-                          color: "#3f3147",
+                          color: "#1e293b",
                         }}
                       />
                       <Bar
                         dataKey="income"
                         name="income"
-                        fill="#68b89e"
+                        fill="#2ac9a6"
                         radius={[4, 4, 0, 0]}
                         maxBarSize={28}
                       />
                       <Bar
                         dataKey="expense"
                         name="expense"
-                        fill="#d884af"
+                        fill="#ff7eb0"
                         radius={[4, 4, 0, 0]}
                         maxBarSize={28}
                       />

@@ -1,6 +1,8 @@
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { auth } from "../firebase";
 import { AccountingPaymentMethod, ProductItem, RoleMode } from "../types";
-import { uploadPhoto } from "../utils/image";
+import { readImageAsDataUrl, uploadPhoto } from "../utils/image";
+import { BillCameraScannerModal } from "./BillCameraScannerModal";
 
 export interface StockInItemInput {
   sku: string;
@@ -26,6 +28,7 @@ export interface StockInBatchPayload {
 interface StockInModalProps {
   role: RoleMode;
   initialMode?: "single" | "quick_paste";
+  autoOpenCameraScanner?: boolean;
   products: ProductItem[];
   categories: string[];
   onSubmitBatch: (payload: StockInBatchPayload) => void;
@@ -303,6 +306,7 @@ interface ParsedPasteRow {
 export function StockInModal({
   role,
   initialMode = "single",
+  autoOpenCameraScanner = false,
   products,
   categories,
   onSubmitBatch,
@@ -323,9 +327,29 @@ export function StockInModal({
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [showPasteBillOptions, setShowPasteBillOptions] = useState(false);
 
+  // AI Bill Scanner state
+  const [showCameraScanner, setShowCameraScanner] = useState<boolean>(
+    autoOpenCameraScanner
+  );
+  const [isScanningBill, setIsScanningBill] = useState(false);
+  const [billScanError, setBillScanError] = useState<string | null>(null);
+  const [billScanSummary, setBillScanSummary] = useState<{
+    itemCount: number;
+    totalUnits: number;
+    totalCost: number;
+    currencyNote?: string;
+  } | null>(null);
+
   const addedByInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const aiScanFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (autoOpenCameraScanner) {
+      setShowCameraScanner(true);
+    }
+  }, [autoOpenCameraScanner]);
 
   // Combined category options (existing + suggested presets)
   const categoryOptions = useMemo(() => {
@@ -1126,6 +1150,212 @@ export function StockInModal({
     }
   };
 
+  const handleScanBillFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setBillScanError("รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG หรือ WebP)");
+      onNotify?.("รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG หรือ WebP)", "error");
+      return;
+    }
+
+    setShowCameraScanner(false);
+    setBillScanError(null);
+    setIsScanningBill(true);
+
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error("กรุณาเข้าสู่ระบบร้านค้าก่อนใช้งานสแกนบิลด้วย AI");
+      }
+
+      const [ocrDataUrl, uploadedPhoto] = await Promise.all([
+        readImageAsDataUrl(file, 1600, 1_500_000),
+        uploadPhoto(file, {
+          folder: "receipts",
+          maxDimension: 1200,
+          maxFallbackChars: 135000,
+        }).catch(() => null),
+      ]);
+
+      if (uploadedPhoto?.url) {
+        setReceiptImageUrl(uploadedPhoto.url);
+      }
+
+      const response = await fetch("/api/scan-stock-bill", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          dataUrl: ocrDataUrl,
+          roleMode: role,
+          categories: categoryOptions.slice(0, 30),
+          existingSkus: products.slice(0, 80).map((p) => ({
+            sku: p.sku,
+            name: p.name,
+            category: p.category,
+          })),
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        billNumber?: string;
+        date?: string;
+        paymentMethod?: string;
+        currencyNote?: string;
+        items?: Array<{
+          sku: string;
+          name: string;
+          category: string;
+          colorName: string;
+          quantity: number;
+          unitCostThb?: number;
+          sellPriceThb: number;
+        }>;
+      };
+
+      if (!response.ok || !data.ok || !Array.isArray(data.items) || data.items.length === 0) {
+        throw new Error(
+          data.error || "ไม่สามารถอ่านรายการสินค้าจากรูปบิลนี้ได้ กรุณาลองถ่ายให้ชัดขึ้น"
+        );
+      }
+
+      if (data.date && /^\d{4}-\d{2}-\d{2}$/.test(data.date)) {
+        setReceiptDate(data.date);
+      }
+      if (data.billNumber && data.billNumber.trim()) {
+        setBillNumber(data.billNumber.trim().slice(0, 64));
+      }
+      if (
+        isOwner &&
+        data.paymentMethod &&
+        PAYMENT_METHODS.includes(data.paymentMethod as AccountingPaymentMethod)
+      ) {
+        setPaymentMethod(data.paymentMethod as AccountingPaymentMethod);
+      }
+
+      const scannedItems = data.items;
+      let totalUnits = 0;
+      let totalCost = 0;
+
+      scannedItems.forEach((it) => {
+        const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+        totalUnits += qty;
+        if (isOwner && typeof it.unitCostThb === "number" && it.unitCostThb > 0) {
+          totalCost += qty * it.unitCostThb;
+        }
+      });
+
+      if (scannedItems.length === 1) {
+        const item = scannedItems[0];
+        const matched = productBySku.get(normalizeSku(item.sku));
+        const resolvedCat =
+          matched?.category || item.category || categoryOptions[0] || "กระเป๋าแฟชั่น";
+
+        setSkuInput(matched?.sku || item.sku);
+        setNameInput(matched?.name || item.name);
+        if (categoryOptions.includes(resolvedCat)) {
+          setCategoryInput(resolvedCat);
+          setCustomCategoryInput("");
+        } else {
+          setCategoryInput("__custom__");
+          setCustomCategoryInput(resolvedCat);
+        }
+        setColorInput(item.colorName || matched?.colors?.[0]?.name || "คละสี");
+        setQuantityInput(String(Math.max(1, Math.round(Number(item.quantity) || 1))));
+
+        if (isOwner) {
+          if (typeof item.unitCostThb === "number" && item.unitCostThb > 0) {
+            setUnitCostInput(String(item.unitCostThb));
+          } else if (matched && matched.landedCostThb > 0) {
+            setUnitCostInput(String(matched.landedCostThb));
+          } else {
+            setUnitCostInput("");
+          }
+        }
+
+        const resolvedSell =
+          item.sellPriceThb > 0
+            ? item.sellPriceThb
+            : matched?.sellPriceThb || 0;
+        setSellPriceInput(resolvedSell > 0 ? String(resolvedSell) : "");
+        setSingleError(null);
+        setMode("single");
+      } else {
+        // Multi-item bill -> populate deterministic 6-7 col format into Quick Paste
+        const sanitizeField = (val: string, fallback: string): string => {
+          const clean = val.replace(/[,\t\r\n]+/g, " ").trim();
+          return clean || fallback;
+        };
+
+        const formattedLines = scannedItems.map((item) => {
+          const matched = productBySku.get(normalizeSku(item.sku));
+          const cat = sanitizeField(
+            matched?.category || item.category,
+            categoryOptions[0] || "กระเป๋าแฟชั่น"
+          );
+          const sku = sanitizeField(matched?.sku || item.sku, "ITEM");
+          const name = sanitizeField(matched?.name || item.name, `${cat} ${sku}`);
+          const color =
+            sanitizeField(item.colorName, "คละสี").replace(/\d+/g, "").trim() ||
+            "คละสี";
+          const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+          const sell =
+            item.sellPriceThb > 0
+              ? item.sellPriceThb
+              : matched?.sellPriceThb || 0;
+          const cost =
+            isOwner && typeof item.unitCostThb === "number" && item.unitCostThb > 0
+              ? item.unitCostThb
+              : isOwner && matched && matched.landedCostThb > 0
+                ? matched.landedCostThb
+                : 0;
+
+          if (isOwner && cost > 0) {
+            return `${cat}, ${sku}, ${name}, ${color}, ${qty}, ${sell}, ${cost}`;
+          }
+          return `${cat}, ${sku}, ${name}, ${color}, ${qty}, ${sell}`;
+        });
+
+        setPasteText(formattedLines.join("\n"));
+        setPasteColorOverrides({});
+        setPasteColorHexOverrides({});
+        setPasteQtyOverrides({});
+        setPasteCostOverrides({});
+        setPasteSellOverrides({});
+        setPasteError(null);
+        if (data.billNumber || data.date || uploadedPhoto?.url) {
+          setShowPasteBillOptions(true);
+        }
+        setMode("quick_paste");
+      }
+
+      setBillScanSummary({
+        itemCount: scannedItems.length,
+        totalUnits,
+        totalCost,
+        currencyNote: data.currencyNote || undefined,
+      });
+
+      onNotify?.(
+        `AI อ่านบิลสำเร็จ พบ ${scannedItems.length} รายการ (${totalUnits} ชิ้น) กรอกข้อมูลให้แล้ว`,
+        "document_scanner"
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "เกิดข้อผิดพลาดในการสแกนบิลด้วย AI กรุณาลองใหม่อีกครั้ง";
+      setBillScanError(msg);
+      onNotify?.(msg, "error");
+    } finally {
+      setIsScanningBill(false);
+    }
+  };
+
   const handleSubmitSingle = (e: FormEvent) => {
     e.preventDefault();
     setSingleError(null);
@@ -1326,9 +1556,153 @@ export function StockInModal({
             void handleImageFile(f);
           }}
         />
+        <input
+          ref={aiScanFileInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.currentTarget.value = "";
+            void handleScanBillFile(f);
+          }}
+        />
 
         {/* Body */}
         <div className="p-5 overflow-y-auto flex flex-col gap-4">
+          {/* AI Camera Bill Scanner Card */}
+          <div className="rounded-2xl bg-gradient-to-r from-primary-fixed/45 via-secondary-container/45 to-surface-container-low border border-primary/30 p-3.5 flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 shadow-xs">
+                  <span
+                    className={`material-symbols-outlined text-[21px] ${
+                      isScanningBill ? "animate-spin" : ""
+                    }`}
+                  >
+                    {isScanningBill ? "progress_activity" : "document_scanner"}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h3 className="text-[13.5px] font-bold text-on-surface">
+                      สแกนบิลรับสินค้าด้วยกล้อง AI
+                    </h3>
+                    <span className="px-1.5 py-0.5 rounded-md bg-primary text-on-primary text-[10px] font-bold">
+                      Gemini AI
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-on-surface-variant mt-0.5 leading-snug">
+                    {isScanningBill
+                      ? "กำลังให้ AI อ่านรายการสินค้า จำนวน และราคาจากรูปบิล กรุณารอสักครู่..."
+                      : isOwner
+                        ? "ถ่ายรูปหรือเลือกรูปบิล เพื่อให้ AI อ่านสินค้า จำนวน และต้นทุนลงฟอร์มให้อัตโนมัติ"
+                        : "ถ่ายรูปหรือเลือกรูปบิล เพื่อให้ AI อ่านสินค้า สี และจำนวนลงฟอร์มให้อัตโนมัติ"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  disabled={isScanningBill}
+                  onClick={() => setShowCameraScanner(true)}
+                  className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[12.5px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <span className="material-symbols-outlined text-[17px]">
+                    photo_camera
+                  </span>
+                  <span>เปิดกล้องสแกนบิล</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isScanningBill}
+                  onClick={() => aiScanFileInputRef.current?.click()}
+                  className="h-9 px-3 rounded-xl bg-surface-container-lowest border border-outline-variant/60 hover:bg-surface-container text-on-surface text-[12.5px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <span className="material-symbols-outlined text-[17px] text-primary">
+                    image_search
+                  </span>
+                  <span>เลือกรูปบิลให้ AI อ่าน</span>
+                </button>
+              </div>
+            </div>
+
+            {billScanError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-error-container text-on-error-container px-3 py-2 text-[12px] font-medium flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="material-symbols-outlined text-[17px] shrink-0">
+                    error
+                  </span>
+                  <span>{billScanError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBillScanError(null)}
+                  className="text-[11px] font-bold underline shrink-0 cursor-pointer"
+                >
+                  ปิด
+                </button>
+              </div>
+            )}
+
+            {billScanSummary && !isScanningBill && (
+              <div className="rounded-xl bg-surface-container-lowest/90 border border-secondary/35 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {receiptImageUrl && (
+                    <img
+                      src={receiptImageUrl}
+                      alt="บิลที่สแกน"
+                      className="w-10 h-10 rounded-lg object-cover border border-outline-variant/45 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[12px] font-bold text-on-surface flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-secondary">
+                        check_circle
+                      </span>
+                      <span>
+                        AI กรอกข้อมูลจากบิลแล้ว: {billScanSummary.itemCount} รายการ (รวม{" "}
+                        {billScanSummary.totalUnits.toLocaleString()} ชิ้น
+                        {isOwner && billScanSummary.totalCost > 0
+                          ? ` · ต้นทุนรวม ฿${billScanSummary.totalCost.toLocaleString("th-TH", { maximumFractionDigits: 2 })}`
+                          : ""}
+                        )
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-on-surface-variant truncate">
+                      {billScanSummary.currencyNote
+                        ? billScanSummary.currencyNote
+                        : "กรุณาตรวจสอบความถูกต้องและระบุชื่อผู้รับของเข้าก่อนกดบันทึก"}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowCameraScanner(true)}
+                    className="h-8 px-2.5 rounded-lg bg-primary-fixed/65 text-on-primary-fixed hover:bg-primary-fixed text-[11.5px] font-semibold cursor-pointer"
+                  >
+                    สแกนใหม่
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillScanSummary(null)}
+                    aria-label="ซ่อนแถบสรุปผลสแกน"
+                    className="h-8 w-8 rounded-lg hover:bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      close
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Mode Switcher Tabs */}
           <div
             role="tablist"
@@ -1518,7 +1892,7 @@ export function StockInModal({
                           : "แนบรูปภาพบิลหรือรูปสินค้า (ไม่บังคับ)"}
                       </p>
                       <p className="text-[11px] text-on-surface-variant truncate">
-                        เก็บไว้เป็นหลักฐานประกอบบิล (บันทึกตรง ไม่มีการอ่านด้วย AI)
+                        เก็บไว้เป็นหลักฐานประกอบบิล (หากต้องการให้ AI อ่านรายการ กดปุ่มสแกนบิลด้านบน)
                       </p>
                     </div>
                   </div>
@@ -2343,6 +2717,13 @@ export function StockInModal({
           )}
         </div>
       </div>
+
+      {showCameraScanner && (
+        <BillCameraScannerModal
+          onCapture={(file) => void handleScanBillFile(file)}
+          onClose={() => setShowCameraScanner(false)}
+        />
+      )}
     </div>
   );
 }

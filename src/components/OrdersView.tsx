@@ -29,6 +29,7 @@ interface OrdersViewProps {
   ) => void;
   onOpenPrintLabel: (order: Order) => void;
   onOpenPaymentQr: (order: Order) => void;
+  onOpenShareOrder: (order: Order) => void;
   onOpenDeliveryConfirm: (order: Order) => void;
   onDeleteOrder: (orderId: string) => void;
 }
@@ -161,11 +162,11 @@ export function OrdersView({
   onConfirmShip,
   onOpenPrintLabel,
   onOpenPaymentQr,
+  onOpenShareOrder,
   onOpenDeliveryConfirm,
   onDeleteOrder,
 }: OrdersViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchAllStatuses, setSearchAllStatuses] = useState(true);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
     null
@@ -211,6 +212,19 @@ export function OrdersView({
   const readyToShipOrders = orders.filter((o) => o.status === "ready_to_ship");
   const shippedOrders = orders.filter((o) => o.status === "shipped");
 
+  const uniqueCustomerNames = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const order of orders) {
+      const clean = (order.customerName || "").trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [orders]);
+
   const hasActiveSearch = searchQuery.trim().length > 0;
 
   const allSearchMatches = useMemo(() => {
@@ -220,7 +234,8 @@ export function OrdersView({
     const normalizedQuery = normalizeCodeText(trimmed);
 
     return orders.filter((order) => {
-      const customerLower = order.customerName.toLowerCase();
+      const customerLower = (order.customerName || "").toLowerCase();
+      const normalizedCustomer = normalizeCodeText(order.customerName || "");
       const idLower = order.id.toLowerCase();
       const idWithHash = `#${idLower}`;
       const normalizedId = normalizeCodeText(order.id);
@@ -234,7 +249,8 @@ export function OrdersView({
 
       if (
         normalizedQuery.length > 0 &&
-        (normalizedId.includes(normalizedQuery) ||
+        (normalizedCustomer.includes(normalizedQuery) ||
+          normalizedId.includes(normalizedQuery) ||
           (normalizedTracking.length > 0 &&
             normalizedTracking.includes(normalizedQuery)))
       ) {
@@ -246,6 +262,8 @@ export function OrdersView({
         const normalizedToken = normalizeCodeText(token);
         return (
           customerLower.includes(token) ||
+          (normalizedToken.length > 0 &&
+            normalizedCustomer.includes(normalizedToken)) ||
           idLower.includes(cleanToken) ||
           idWithHash.includes(token) ||
           (normalizedToken.length > 0 &&
@@ -264,15 +282,13 @@ export function OrdersView({
 
   const visibleOrders = useMemo(() => {
     if (isWeeklyChartTab) return [];
-    if (hasActiveSearch && searchAllStatuses) {
+    if (hasActiveSearch) {
       return allSearchMatches;
     }
-    const base = hasActiveSearch ? allSearchMatches : orders;
-    return base.filter((o) => o.status === activeOrderTab);
+    return orders.filter((o) => o.status === activeOrderTab);
   }, [
     isWeeklyChartTab,
     hasActiveSearch,
-    searchAllStatuses,
     allSearchMatches,
     orders,
     activeOrderTab,
@@ -308,6 +324,8 @@ export function OrdersView({
     return choice;
   };
 
+  const statusSource = hasActiveSearch ? allSearchMatches : orders;
+
   const tabs: {
     id: OrdersTab;
     label: string;
@@ -317,22 +335,22 @@ export function OrdersView({
     {
       id: "pending",
       label: "รอดำเนินการ",
-      count: pendingOrders.length,
+      count: statusSource.filter((o) => o.status === "pending").length,
     },
     {
       id: "packing",
       label: "กำลังแพ็ค",
-      count: packingOrders.length,
+      count: statusSource.filter((o) => o.status === "packing").length,
     },
     {
       id: "ready_to_ship",
       label: "รอจัดส่ง",
-      count: readyToShipOrders.length,
+      count: statusSource.filter((o) => o.status === "ready_to_ship").length,
     },
     {
       id: "shipped",
       label: "จัดส่งแล้ว",
-      count: shippedOrders.length,
+      count: statusSource.filter((o) => o.status === "shipped").length,
     },
     ...(role === "owner"
       ? [
@@ -345,8 +363,81 @@ export function OrdersView({
       : []),
   ];
 
+  const handleSelectStatusCard = (status: OrdersTab) => {
+    if (hasActiveSearch) {
+      setSearchQuery("");
+    }
+    onTabChange(status);
+  };
+
   return (
     <div className="flex flex-col w-full gap-4 pb-6">
+      {/* Top-of-Page Real-Time Customer & Order Search Bar */}
+      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
+        <div
+          role="search"
+          aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
+          className="relative flex items-center w-full bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+        >
+          <span
+            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
+              hasActiveSearch ? "text-primary" : "text-on-surface-variant"
+            }`}
+          >
+            search
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="searchbox"
+            list="orders-customer-suggestions"
+            aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                setSearchQuery("");
+              }
+            }}
+            placeholder="ค้นหาชื่อลูกค้าแบบเรียลไทม์, เลขออเดอร์ หรือเลขพัสดุ..."
+            className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13.5px] focus:outline-none"
+          />
+          <datalist id="orders-customer-suggestions">
+            {uniqueCustomerNames.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+          {hasActiveSearch ? (
+            <div className="flex items-center gap-1.5 shrink-0 ml-2">
+              <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
+                พบ {visibleOrders.length}
+              </span>
+              <button
+                type="button"
+                aria-label="ล้างคำค้นหาออเดอร์"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[17px]">
+                  close
+                </span>
+              </button>
+            </div>
+          ) : (
+            <kbd
+              title="กดปุ่ม / เพื่อค้นหาทันที"
+              className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
+            >
+              /
+            </kbd>
+          )}
+        </div>
+      </div>
+
       {/* Top Quick Order CTA */}
       <button
         type="button"
@@ -384,7 +475,7 @@ export function OrdersView({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 type="button"
-                onClick={() => onTabChange("pending")}
+                onClick={() => handleSelectStatusCard("pending")}
                 className="bg-tertiary-fixed/55 rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-tertiary-fixed/85 transition-colors"
               >
                 <div className="flex items-center gap-1">
@@ -405,7 +496,7 @@ export function OrdersView({
 
               <button
                 type="button"
-                onClick={() => onTabChange("packing")}
+                onClick={() => handleSelectStatusCard("packing")}
                 className="bg-surface-container-low rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-surface-container transition-colors"
               >
                 <div className="flex items-center gap-1">
@@ -426,7 +517,7 @@ export function OrdersView({
 
               <button
                 type="button"
-                onClick={() => onTabChange("ready_to_ship")}
+                onClick={() => handleSelectStatusCard("ready_to_ship")}
                 className="bg-primary-fixed/55 rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-primary-fixed/85 transition-colors"
               >
                 <div className="flex items-center gap-1">
@@ -447,7 +538,7 @@ export function OrdersView({
 
               <button
                 type="button"
-                onClick={() => onTabChange("shipped")}
+                onClick={() => handleSelectStatusCard("shipped")}
                 className="bg-secondary-container/55 rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-secondary-container/85 transition-colors"
               >
                 <div className="flex items-center gap-1">
@@ -511,96 +602,6 @@ export function OrdersView({
         </div>
       </div>
 
-      {/* Order Search Bar (Customer Name, Order ID, Tracking Code) */}
-      <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shadow-xs">
-        <div
-          role="search"
-          aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
-          className="relative flex items-center flex-1 bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
-        >
-          <span
-            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
-              hasActiveSearch ? "text-primary" : "text-on-surface-variant"
-            }`}
-          >
-            search
-          </span>
-          <input
-            ref={searchInputRef}
-            type="text"
-            role="searchbox"
-            aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && searchQuery) {
-                e.preventDefault();
-                setSearchQuery("");
-              }
-            }}
-            placeholder="ค้นหาชื่อลูกค้า, เลขออเดอร์ (#ORD...) หรือเลขพัสดุ..."
-            className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13px] focus:outline-none"
-          />
-          {hasActiveSearch ? (
-            <div className="flex items-center gap-1.5 shrink-0 ml-2">
-              <span className="text-[11px] font-semibold text-primary bg-primary-fixed/65 px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
-                พบ {visibleOrders.length}
-              </span>
-              <button
-                type="button"
-                aria-label="ล้างคำค้นหาออเดอร์"
-                onClick={() => {
-                  setSearchQuery("");
-                  searchInputRef.current?.focus();
-                }}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[17px]">
-                  close
-                </span>
-              </button>
-            </div>
-          ) : (
-            <kbd
-              title="กดปุ่ม / เพื่อค้นหาทันที"
-              className="hidden sm:inline-flex items-center justify-center h-6 min-w-6 px-1.5 ml-2 rounded-md border border-outline-variant/50 bg-surface-container-lowest text-[11px] font-semibold text-on-surface-variant shrink-0"
-            >
-              /
-            </kbd>
-          )}
-        </div>
-
-        {/* Search Scope Toggle */}
-        <div
-          role="group"
-          aria-label="ขอบเขตการค้นหาออเดอร์"
-          className="inline-flex items-center rounded-xl bg-surface-container p-1 h-11 shrink-0"
-        >
-          <button
-            type="button"
-            onClick={() => setSearchAllStatuses(true)}
-            className={`flex-1 sm:flex-initial h-9 px-3 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              searchAllStatuses
-                ? "bg-surface-container-lowest text-primary shadow-xs"
-                : "text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            ทุกสถานะ
-          </button>
-          <button
-            type="button"
-            onClick={() => setSearchAllStatuses(false)}
-            className={`flex-1 sm:flex-initial h-9 px-3 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              !searchAllStatuses
-                ? "bg-surface-container-lowest text-primary shadow-xs"
-                : "text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            เฉพาะแท็บนี้
-          </button>
-        </div>
-      </div>
-
       {/* Status + Weekly Chart Tabs */}
       <div
         className={`bg-surface-container rounded-xl p-1 grid gap-1 ${
@@ -611,21 +612,14 @@ export function OrdersView({
         role="tablist"
       >
         {tabs.map((tab) => {
-          const isActive =
-            activeOrderTab === tab.id &&
-            !(hasActiveSearch && searchAllStatuses);
+          const isActive = activeOrderTab === tab.id && !hasActiveSearch;
           return (
             <button
               key={tab.id}
               type="button"
               role="tab"
               aria-selected={isActive}
-              onClick={() => {
-                if (hasActiveSearch && searchAllStatuses) {
-                  setSearchAllStatuses(false);
-                }
-                onTabChange(tab.id);
-              }}
+              onClick={() => handleSelectStatusCard(tab.id)}
               className={`py-2.5 px-2 rounded-lg text-[12px] font-medium transition-all flex items-center justify-center gap-1.5 min-h-[44px] cursor-pointer ${
                 isActive
                   ? "bg-surface-container-lowest text-primary shadow-sm font-semibold"
@@ -660,10 +654,7 @@ export function OrdersView({
       {hasActiveSearch && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-on-surface-variant tabular-nums">
           <span>
-            แสดง {visibleOrders.length} ออเดอร์
-            {searchAllStatuses
-              ? ` จากทุกสถานะ (${orders.length} ออเดอร์)`
-              : ` ในสถานะที่เลือก`}
+            แสดง {visibleOrders.length} ออเดอร์ จากทั้งหมด {orders.length} ออเดอร์
             {` · ค้นหา: "${searchQuery.trim()}"`}
           </span>
           <button
@@ -701,15 +692,6 @@ export function OrdersView({
           </p>
           {hasActiveSearch && (
             <div className="flex items-center justify-center gap-2 flex-wrap mt-2">
-              {!searchAllStatuses && allSearchMatches.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSearchAllStatuses(true)}
-                  className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold cursor-pointer"
-                >
-                  พบ {allSearchMatches.length} ออเดอร์ในสถานะอื่น · แสดงทั้งหมด
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
@@ -743,7 +725,7 @@ export function OrdersView({
                       <span className="text-[16px] font-semibold text-on-surface">
                         #{renderHighlightedText(order.id, searchQuery)}
                       </span>
-                      {hasActiveSearch && searchAllStatuses && (
+                      {hasActiveSearch && (
                         <span
                           className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusMeta.badgeClass}`}
                         >
@@ -1155,57 +1137,71 @@ export function OrdersView({
                 )}
 
                 {/* Actions Footer */}
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onOpenPaymentQr(order)}
-                    className="min-h-[46px] px-3 rounded-lg bg-[#113566] hover:bg-[#0d2a52] text-white font-semibold text-[12.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer shrink-0"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">
-                      qr_code_2
-                    </span>
-                    <span className="whitespace-nowrap">QR ชำระเงิน</span>
-                  </button>
+                <div className="flex flex-col gap-2 pt-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenShareOrder(order)}
+                      className="col-span-2 sm:col-span-1 min-h-[42px] px-3 rounded-lg bg-primary-fixed/75 hover:bg-primary-fixed text-on-primary-fixed border border-primary/25 font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        share
+                      </span>
+                      <span className="whitespace-nowrap">แชร์สรุปออเดอร์</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (order.status === "ready_to_ship") {
-                        const selectedOption = getSelectedShippingOption(order);
-                        const carrierName =
-                          selectedOption === "carrier"
-                            ? getResolvedCarrierName(order) || "Flash Express"
-                            : undefined;
-                        const trackingVal =
-                          trackingByOrder[order.id] ?? order.trackingCode;
-                        onOpenPrintLabel({
-                          ...order,
-                          shippingOption: selectedOption,
-                          carrierName,
-                          courier:
-                            carrierName &&
-                            COURIERS.includes(carrierName as CourierName)
-                              ? (carrierName as CourierName)
-                              : order.courier,
-                          trackingCode: trackingVal || undefined,
-                        });
-                      } else {
-                        onOpenPrintLabel(order);
-                      }
-                    }}
-                    className="flex-1 min-h-[46px] px-3 rounded-lg bg-surface-container text-on-surface font-semibold text-[13px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer hover:bg-surface-container-high"
-                  >
-                    <span className="material-symbols-outlined text-[19px]">
-                      print
-                    </span>
-                    <span className="truncate">พิมพ์ใบปะหน้า</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPaymentQr(order)}
+                      className="min-h-[42px] px-3 rounded-lg bg-[#113566] hover:bg-[#0d2a52] text-white font-semibold text-[12.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        qr_code_2
+                      </span>
+                      <span className="whitespace-nowrap">QR ชำระเงิน</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (order.status === "ready_to_ship") {
+                          const selectedOption =
+                            getSelectedShippingOption(order);
+                          const carrierName =
+                            selectedOption === "carrier"
+                              ? getResolvedCarrierName(order) || "Flash Express"
+                              : undefined;
+                          const trackingVal =
+                            trackingByOrder[order.id] ?? order.trackingCode;
+                          onOpenPrintLabel({
+                            ...order,
+                            shippingOption: selectedOption,
+                            carrierName,
+                            courier:
+                              carrierName &&
+                              COURIERS.includes(carrierName as CourierName)
+                                ? (carrierName as CourierName)
+                                : order.courier,
+                            trackingCode: trackingVal || undefined,
+                          });
+                        } else {
+                          onOpenPrintLabel(order);
+                        }
+                      }}
+                      className="min-h-[42px] px-3 rounded-lg bg-surface-container text-on-surface font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer hover:bg-surface-container-high"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        print
+                      </span>
+                      <span className="truncate">พิมพ์ใบปะหน้า</span>
+                    </button>
+                  </div>
 
                   {order.status === "pending" && (
                     <button
                       type="button"
                       onClick={() => onConfirmPack(order.id)}
-                      className="flex-[1.3] min-h-[46px] px-3 rounded-lg bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
+                      className="w-full min-h-[46px] px-3 rounded-lg bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
                     >
                       <span className="material-symbols-outlined text-[19px]">
                         inventory
@@ -1218,7 +1214,7 @@ export function OrdersView({
                     <button
                       type="button"
                       onClick={() => onMarkReadyToShip(order.id)}
-                      className="flex-[1.3] min-h-[46px] px-3 rounded-lg bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
+                      className="w-full min-h-[46px] px-3 rounded-lg bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
                     >
                       <span className="material-symbols-outlined text-[19px]">
                         outbox
@@ -1271,7 +1267,7 @@ export function OrdersView({
                               });
                             }
                           }}
-                          className="flex-[1.3] min-h-[46px] px-3 rounded-lg bg-secondary text-on-secondary hover:bg-secondary-dim font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer"
+                          className="w-full min-h-[46px] px-3 rounded-lg bg-secondary text-on-secondary hover:bg-secondary-dim font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer"
                         >
                           <span className="material-symbols-outlined text-[19px]">
                             {selectedOption === "store_delivery"
@@ -1289,7 +1285,7 @@ export function OrdersView({
                     <button
                       type="button"
                       onClick={() => onOpenDeliveryConfirm(order)}
-                      className="flex-[1.3] min-h-[46px] px-3 rounded-lg bg-secondary-container/70 hover:bg-secondary-container text-on-secondary-container text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      className="w-full min-h-[46px] px-3 rounded-lg bg-secondary-container/70 hover:bg-secondary-container text-on-secondary-container text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <span className="material-symbols-outlined text-[18px] shrink-0">
                         {order.deliveryMethod === "cash"

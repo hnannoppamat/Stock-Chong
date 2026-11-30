@@ -847,7 +847,7 @@ export function OwnerAuthView({
                           onClick={() => {
                             setPromptPayIdDraft(promptPayId);
                             setPromptPayNameDraft(
-                              promptPayName || `DenewStock (${ownerName})`
+                              promptPayName || `DénewStock (${ownerName})`
                             );
                             setPromptPayError("");
                             setIsEditingPromptPay((prev) => !prev);
@@ -863,7 +863,7 @@ export function OwnerAuthView({
                       </div>
                       <p className="text-[11px] text-on-surface-variant leading-relaxed">
                         {parsedPp.valid
-                          ? `ชื่อบัญชี: ${promptPayName || `DenewStock (${ownerName})`} · ใช้สร้าง Dynamic QR ล็อกยอดชำระอัตโนมัติในหน้าออเดอร์ทุกเครื่อง`
+                          ? `ชื่อบัญชี: ${promptPayName || `DénewStock (${ownerName})`} · ใช้สร้าง Dynamic QR ล็อกยอดชำระอัตโนมัติในหน้าออเดอร์ทุกเครื่อง`
                           : "ระบุเบอร์มือถือ 10 หลัก หรือเลขผู้เสียภาษี 13 หลัก เพื่อสร้าง Dynamic QR ให้ลูกค้าสแกนจ่ายเงินได้ทันที"}
                       </p>
                       {isEditingPromptPay && (
@@ -883,7 +883,7 @@ export function OwnerAuthView({
                               promptPayId: check.digits,
                               promptPayName:
                                 promptPayNameDraft.trim().slice(0, 80) ||
-                                `DenewStock (${ownerName})`,
+                                `DénewStock (${ownerName})`,
                             });
                             setPromptPayError("");
                             setIsEditingPromptPay(false);
@@ -909,7 +909,7 @@ export function OwnerAuthView({
                               onChange={(e) =>
                                 setPromptPayNameDraft(e.target.value)
                               }
-                              placeholder={`DenewStock (${ownerName})`}
+                              placeholder={`DénewStock (${ownerName})`}
                               className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[13px] font-medium text-on-surface focus:outline-none focus:border-primary"
                             />
                           </div>
@@ -1257,7 +1257,7 @@ export function OwnerAuthView({
             <div className="flex items-center gap-3 min-w-0">
               <img
                 src="/icon.svg"
-                alt="DenewStock"
+                alt="DénewStock"
                 className="w-11 h-11 rounded-xl border border-outline-variant/40 shadow-xs shrink-0"
               />
               <div className="min-w-0">
@@ -1267,7 +1267,7 @@ export function OwnerAuthView({
                 <p className="text-[12px] text-on-surface-variant mt-0.5">
                   {isStandalone
                     ? "กำลังเปิดใช้งานในโหมดแอพเต็มจอบนเครื่องนี้แล้ว"
-                    : "เพิ่มไอคอน DenewStock ลงหน้าจอหลัก (iPhone / Android) เปิดเต็มจอทันที"}
+                    : "เพิ่มไอคอน DénewStock ลงหน้าจอหลัก (iPhone / Android) เปิดเต็มจอทันที"}
                 </p>
               </div>
             </div>

@@ -1949,7 +1949,7 @@ export function PrintLabelModal({
           <div className="flex items-center justify-between border-b border-surface-container pb-2">
             <div>
               <p className="text-[11px] text-on-surface-variant">ผู้ส่ง</p>
-              <p className="text-[13px] font-bold">DenewStock Hub</p>
+              <p className="text-[13px] font-bold">DénewStock Hub</p>
             </div>
             <div className="flex flex-col items-end gap-1">
               {(order.orderType || order.channel) && (
@@ -2003,7 +2003,7 @@ export function PrintLabelModal({
           </div>
 
           <div className="pt-1 text-center">
-            <div className="h-10 bg-[repeating-linear-gradient(90deg,#3f3147,#3f3147_2px,transparent_2px,transparent_5px,#3f3147_5px,#3f3147_8px,transparent_8px,transparent_10px)] rounded-sm opacity-85" />
+            <div className="h-10 bg-[repeating-linear-gradient(90deg,#1e293b,#1e293b_2px,transparent_2px,transparent_5px,#1e293b_5px,#1e293b_8px,transparent_8px,transparent_10px)] rounded-sm opacity-85" />
             <p className="text-[11px] font-mono tracking-widest mt-1 text-on-surface-variant">
               {order.trackingCode || `TH-${order.id}`}
             </p>
