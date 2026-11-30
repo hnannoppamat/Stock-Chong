@@ -1096,6 +1096,56 @@ export function EditProductModal({
 
   const [submittedRequest, setSubmittedRequest] =
     useState<StockApprovalRequest | null>(null);
+  const [fullscreenImageIndex, setFullscreenImageIndex] = useState<
+    number | null
+  >(null);
+
+  const lightboxImages = (() => {
+    const items: Array<{ url: string; label: string }> = [];
+    const seen = new Set<string>();
+    const baseName = name.trim() || product.name;
+    if (imageUrl) {
+      seen.add(imageUrl);
+      items.push({ url: imageUrl, label: `${baseName} (${sku.trim() || product.sku})` });
+    }
+    editableColors.forEach((col) => {
+      if (col.imageUrl && !seen.has(col.imageUrl)) {
+        seen.add(col.imageUrl);
+        items.push({
+          url: col.imageUrl,
+          label: `${baseName} · สี${col.name}`,
+        });
+      }
+    });
+    return items;
+  })();
+
+  const openFullscreenImage = (targetUrl: string) => {
+    const idx = lightboxImages.findIndex((item) => item.url === targetUrl);
+    setFullscreenImageIndex(idx >= 0 ? idx : 0);
+  };
+
+  useEffect(() => {
+    if (fullscreenImageIndex === null) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setFullscreenImageIndex(null);
+      } else if (e.key === "ArrowRight" && lightboxImages.length > 1) {
+        setFullscreenImageIndex((prev) =>
+          prev === null ? null : (prev + 1) % lightboxImages.length
+        );
+      } else if (e.key === "ArrowLeft" && lightboxImages.length > 1) {
+        setFullscreenImageIndex((prev) =>
+          prev === null
+            ? null
+            : (prev - 1 + lightboxImages.length) % lightboxImages.length
+        );
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [fullscreenImageIndex, lightboxImages.length]);
 
   const parsedStock = Math.max(0, parseInt(stock, 10) || 0);
   const stockDelta = parsedStock - product.stock;
@@ -1316,22 +1366,39 @@ export function EditProductModal({
 
             {/* Product Photo Upload Row */}
             <div className="flex items-center gap-3 p-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/35">
-              <div className="w-14 h-14 rounded-lg bg-surface-container overflow-hidden flex items-center justify-center shrink-0 border border-outline-variant/30">
-                {imageUrl ? (
+              {imageUrl ? (
+                <button
+                  type="button"
+                  onClick={() => openFullscreenImage(imageUrl)}
+                  aria-label="ดูรูปสินค้าเต็มหน้าจอ"
+                  title="แตะเพื่อดูรูปเต็มหน้าจอ"
+                  className="group relative w-16 h-16 rounded-lg bg-surface-container overflow-hidden flex items-center justify-center shrink-0 border border-outline-variant/35 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
                   <ResilientImage
                     src={imageUrl}
                     alt={name}
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                   />
-                ) : (
+                  <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center pointer-events-none">
+                    <span className="material-symbols-outlined text-[13px]">
+                      open_in_full
+                    </span>
+                  </span>
+                </button>
+              ) : (
+                <div className="w-16 h-16 rounded-lg bg-surface-container overflow-hidden flex items-center justify-center shrink-0 border border-outline-variant/30">
                   <span className="material-symbols-outlined text-[24px] text-on-surface-variant">
                     image
                   </span>
-                )}
-              </div>
+                </div>
+              )}
               <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                 <span className="text-[11.5px] font-semibold text-on-surface">
-                  {isUploadingPhoto ? "กำลังอัปโหลดรูปภาพ..." : "รูปภาพสินค้า"}
+                  {isUploadingPhoto
+                    ? "กำลังอัปโหลดรูปภาพ..."
+                    : imageUrl
+                      ? "รูปภาพสินค้า (แตะที่รูปเพื่อขยายเต็มจอ)"
+                      : "รูปภาพสินค้า"}
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
@@ -1567,20 +1634,33 @@ export function EditProductModal({
                         <div className="flex items-center justify-between gap-2">
                           {/* Color Thumbnail or Swatch */}
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
-                              {col.imageUrl ? (
+                            {col.imageUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => openFullscreenImage(col.imageUrl!)}
+                                aria-label={`ดูรูปสี${col.name}เต็มหน้าจอ`}
+                                title="แตะเพื่อดูรูปเต็มหน้าจอ"
+                                className="group relative w-11 h-11 rounded-lg bg-surface-container border border-outline-variant/35 overflow-hidden flex items-center justify-center shrink-0 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                              >
                                 <ResilientImage
                                   src={col.imageUrl}
                                   alt={`สี${col.name}`}
-                                  className="w-full h-full object-cover"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                                 />
-                              ) : (
+                                <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/60 text-white flex items-center justify-center pointer-events-none">
+                                  <span className="material-symbols-outlined text-[11px]">
+                                    open_in_full
+                                  </span>
+                                </span>
+                              </button>
+                            ) : (
+                              <div className="w-11 h-11 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
                                 <span
                                   className="w-5 h-5 rounded-full border border-black/15"
                                   style={{ backgroundColor: col.hex || "#94A3B8" }}
                                 />
-                              )}
-                            </div>
+                              </div>
+                            )}
 
                             <div className="min-w-0 flex-1">
                               {isEditingThisColor ? (
@@ -2074,6 +2154,128 @@ export function EditProductModal({
           )}
         </form>
       </div>
+
+      {/* Fullscreen Product Image Lightbox */}
+      {fullscreenImageIndex !== null && lightboxImages[fullscreenImageIndex] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ดูรูปสินค้าเต็มหน้าจอ"
+          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5"
+          onClick={(e) => {
+            e.stopPropagation();
+            setFullscreenImageIndex(null);
+          }}
+        >
+          {/* Top Bar */}
+          <div
+            className="flex items-center justify-between gap-3 text-white z-10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              <p className="text-[14px] font-semibold truncate">
+                {lightboxImages[fullscreenImageIndex].label}
+              </p>
+              {lightboxImages.length > 1 && (
+                <span className="text-[12px] text-white/70 tabular-nums shrink-0">
+                  {fullscreenImageIndex + 1} / {lightboxImages.length}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullscreenImageIndex(null)}
+              aria-label="ปิดรูปเต็มหน้าจอ"
+              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[22px]">
+                close
+              </span>
+            </button>
+          </div>
+
+          {/* Center Fullscreen Image */}
+          <div className="relative flex-1 min-h-0 flex items-center justify-center my-2">
+            {lightboxImages.length > 1 && (
+              <button
+                type="button"
+                aria-label="รูปก่อนหน้า"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFullscreenImageIndex(
+                    (fullscreenImageIndex - 1 + lightboxImages.length) %
+                      lightboxImages.length
+                  );
+                }}
+                className="absolute left-1 sm:left-3 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <span className="material-symbols-outlined text-[24px]">
+                  chevron_left
+                </span>
+              </button>
+            )}
+
+            <img
+              src={lightboxImages[fullscreenImageIndex].url}
+              alt={lightboxImages[fullscreenImageIndex].label}
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[82vh] max-w-[94vw] object-contain rounded-lg select-none shadow-2xl"
+            />
+
+            {lightboxImages.length > 1 && (
+              <button
+                type="button"
+                aria-label="รูปถัดไป"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFullscreenImageIndex(
+                    (fullscreenImageIndex + 1) % lightboxImages.length
+                  );
+                }}
+                className="absolute right-1 sm:right-3 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <span className="material-symbols-outlined text-[24px]">
+                  chevron_right
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Bottom Thumbnail Strip (when multiple images exist) */}
+          {lightboxImages.length > 1 ? (
+            <div
+              className="flex items-center justify-center gap-2 overflow-x-auto pb-1 z-10"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {lightboxImages.map((img, idx) => (
+                <button
+                  key={`${img.url}-${idx}`}
+                  type="button"
+                  onClick={() => setFullscreenImageIndex(idx)}
+                  aria-label={img.label}
+                  className={`w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
+                    idx === fullscreenImageIndex
+                      ? "border-white scale-105 opacity-100"
+                      : "border-transparent opacity-55 hover:opacity-90"
+                  }`}
+                >
+                  <img
+                    src={img.url}
+                    alt={img.label}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-center text-[11.5px] text-white/60">
+              แตะพื้นที่ว่างหรือกดปุ่มปิดด้านบนเพื่อกลับหน้าสินค้า
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

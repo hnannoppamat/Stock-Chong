@@ -543,12 +543,13 @@ export function InventoryView({
             <button
               type="button"
               onClick={onOpenShareShopLink}
-              className="h-10 px-3.5 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] text-[13px] font-semibold flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              aria-label="ลิงก์ให้ลูกค้าสั่งซื้อ"
+              title="ลิงก์ให้ลูกค้าสั่งซื้อ"
+              className="h-10 w-10 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] flex items-center justify-center shadow-2xs active:scale-95 transition-all cursor-pointer shrink-0"
             >
-              <span className="material-symbols-outlined text-[18px]">
+              <span className="material-symbols-outlined text-[20px]">
                 storefront
               </span>
-              <span>ลิงก์ให้ลูกค้าสั่งซื้อ</span>
             </button>
           )}
           {onOpenStockIn && (
@@ -556,23 +557,13 @@ export function InventoryView({
               <button
                 type="button"
                 onClick={() => onOpenStockIn("scan")}
-                className="h-10 px-4 rounded-xl bg-secondary text-on-secondary hover:brightness-105 text-[13px] font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                aria-label="สแกนบิล AI"
+                title="สแกนบิล AI"
+                className="h-10 w-10 rounded-xl bg-secondary text-on-secondary hover:brightness-105 flex items-center justify-center shadow-sm active:scale-95 transition-all cursor-pointer shrink-0"
               >
-                <span className="material-symbols-outlined text-[18px]">
+                <span className="material-symbols-outlined text-[20px]">
                   document_scanner
                 </span>
-                <span>สแกนบิล AI</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenStockIn("single")}
-                className="h-10 px-4 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[13px] font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[18px]">
-                  move_to_inbox
-                </span>
-                <span>รับของเข้าคลัง</span>
               </button>
 
               <button
