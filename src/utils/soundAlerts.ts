@@ -27,7 +27,11 @@ function getAudioContext(): AudioContext | null {
       .webkitAudioContext;
   if (!AudioCtx) return null;
   if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
-    sharedAudioCtx = new AudioCtx();
+    try {
+      sharedAudioCtx = new AudioCtx();
+    } catch {
+      return null;
+    }
   }
   return sharedAudioCtx;
 }
@@ -68,7 +72,8 @@ export function saveSoundPreferences(prefs: SoundAlertPreferences): void {
  */
 export function unlockAudioContext(): void {
   const ctx = getAudioContext();
-  if (ctx && ctx.state === "suspended") {
+  // On iOS Safari, AudioContext state can be "suspended" or iOS-specific "interrupted"
+  if (ctx && ctx.state !== "running") {
     void ctx.resume().catch(() => {});
   }
 }
@@ -165,7 +170,7 @@ export function playAlertSound(
     }
   };
 
-  if (ctx.state === "suspended") {
+  if (ctx.state !== "running") {
     void ctx
       .resume()
       .then(playNow)

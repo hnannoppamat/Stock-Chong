@@ -24,6 +24,8 @@ export function BillCameraScannerModal({
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [isCapturing, setIsCapturing] = useState(false);
 
+  const mountedRef = useRef(true);
+
   const stopStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
@@ -58,16 +60,59 @@ export function BillCameraScannerModal({
         return;
       }
 
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+      const constraintCandidates: MediaStreamConstraints[] = [
+        {
           video: {
             facingMode: { ideal: mode },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
           },
           audio: false,
-        });
+        },
+        {
+          video: { facingMode: mode },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      ];
 
+      let stream: MediaStream | null = null;
+      let lastErr: unknown = null;
+
+      for (const constraints of constraintCandidates) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
+          const name = err instanceof DOMException ? err.name : "";
+          // Don't retry if user explicitly denied permission or no camera exists
+          if (
+            name === "NotAllowedError" ||
+            name === "PermissionDeniedError" ||
+            name === "NotFoundError" ||
+            name === "DevicesNotFoundError"
+          ) {
+            break;
+          }
+        }
+      }
+
+      if (!mountedRef.current) {
+        stream?.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            // ignore
+          }
+        });
+        return;
+      }
+
+      if (stream) {
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -76,10 +121,10 @@ export function BillCameraScannerModal({
           });
         }
         setCameraState("ready");
-      } catch (err) {
+      } else {
         stopStream();
         setCameraState("error");
-        const name = err instanceof DOMException ? err.name : "";
+        const name = lastErr instanceof DOMException ? lastErr.name : "";
         if (name === "NotAllowedError" || name === "PermissionDeniedError") {
           setErrorMessage(
             "ยังไม่ได้อนุญาตสิทธิ์เข้าถึงกล้อง กรุณากดอนุญาตสิทธิ์กล้อง หรือใช้ปุ่มถ่ายรูป / เลือกรูปบิลด้านล่างแทน"
@@ -99,9 +144,31 @@ export function BillCameraScannerModal({
   );
 
   useEffect(() => {
+    mountedRef.current = true;
     void startCamera(facingMode);
     return () => {
+      mountedRef.current = false;
       stopStream();
+    };
+  }, [facingMode, startCamera, stopStream]);
+
+  // Release camera hardware when iOS suspends/backgrounds the page to avoid hardware locks
+  useEffect(() => {
+    const handlePageHide = () => {
+      stopStream();
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopStream();
+      } else if (mountedRef.current && !streamRef.current) {
+        void startCamera(facingMode);
+      }
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [facingMode, startCamera, stopStream]);
 
@@ -136,24 +203,57 @@ export function BillCameraScannerModal({
     canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
       setIsCapturing(false);
       return;
     }
 
-    ctx.drawImage(video, 0, 0, width, height);
-    canvas.toBlob(
-      (blob) => {
-        setIsCapturing(false);
-        if (!blob) return;
-        const file = new File([blob], `stock-bill-${Date.now()}.jpg`, {
-          type: "image/jpeg",
-        });
-        stopStream();
-        onCapture(file);
-      },
-      "image/jpeg",
-      0.9
-    );
+    const finalizeBlob = (blob: Blob | null) => {
+      // Free WebKit canvas backing store immediately after capture
+      canvas.width = 0;
+      canvas.height = 0;
+      setIsCapturing(false);
+      if (!blob) return;
+      const file = new File([blob], `stock-bill-${Date.now()}.jpg`, {
+        type: "image/jpeg",
+      });
+      stopStream();
+      onCapture(file);
+    };
+
+    try {
+      ctx.drawImage(video, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            finalizeBlob(blob);
+            return;
+          }
+          // iOS WebKit fallback when canvas.toBlob returns null under memory pressure
+          try {
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+            const base64 = dataUrl.split(",")[1];
+            if (!base64) {
+              finalizeBlob(null);
+              return;
+            }
+            const binary = atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            finalizeBlob(new Blob([bytes], { type: "image/jpeg" }));
+          } catch {
+            finalizeBlob(null);
+          }
+        },
+        "image/jpeg",
+        0.9
+      );
+    } catch {
+      finalizeBlob(null);
+    }
   };
 
   const handlePickedFile = (file: File | undefined) => {

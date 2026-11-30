@@ -188,6 +188,22 @@ export class LiveSyncClient {
     this.connect();
   }
 
+  private safeSend(data: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(data);
+      return true;
+    } catch {
+      // iOS Safari may silently terminate sockets on backgrounding; trigger clean reconnect
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      return false;
+    }
+  }
+
   private handleOnline = () => {
     if (this.closed) return;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -219,9 +235,46 @@ export class LiveSyncClient {
     }
   };
 
+  private handlePageHide = () => {
+    if (this.closed) return;
+    // On iOS Safari, cleanly pause timers & close half-open socket when entering BFCache/background
+    this.clearPingTimers();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const oldWs = this.ws;
+      this.ws = null;
+      this.authenticated = false;
+      try {
+        oldWs.onclose = null;
+        oldWs.onerror = null;
+        oldWs.onmessage = null;
+        oldWs.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  private handlePageShow = (event: PageTransitionEvent) => {
+    if (this.closed) return;
+    if (event.persisted || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.reconnectAttempts = 0;
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.connect();
+    }
+  };
+
   private attachLifecycleListeners() {
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.handleOnline);
+      window.addEventListener("pagehide", this.handlePageHide);
+      window.addEventListener("pageshow", this.handlePageShow);
     }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", this.handleVisibilityChange);
@@ -231,6 +284,8 @@ export class LiveSyncClient {
   private detachLifecycleListeners() {
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.handleOnline);
+      window.removeEventListener("pagehide", this.handlePageHide);
+      window.removeEventListener("pageshow", this.handlePageShow);
     }
     if (typeof document !== "undefined") {
       document.removeEventListener(
@@ -254,9 +309,7 @@ export class LiveSyncClient {
   private sendPing() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const sentAt = Date.now();
-    try {
-      this.ws.send(JSON.stringify({ type: "ping", clientSentAt: sentAt }));
-    } catch {
+    if (!this.safeSend(JSON.stringify({ type: "ping", clientSentAt: sentAt }))) {
       return;
     }
     if (this.pongTimeout !== null) {
@@ -295,6 +348,22 @@ export class LiveSyncClient {
     if (this.closed) return;
     this.clearPingTimers();
     this.authenticated = false;
+
+    // Cleanly close any existing stale/connecting socket before opening a new one
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      try {
+        prev.onopen = null;
+        prev.onmessage = null;
+        prev.onerror = null;
+        prev.onclose = null;
+        prev.close();
+      } catch {
+        // ignore
+      }
+    }
+
     this.opts.onStatusChange(
       this.reconnectAttempts === 0 ? "connecting" : "reconnecting"
     );
@@ -310,15 +379,19 @@ export class LiveSyncClient {
     this.ws = ws;
 
     ws.onopen = async () => {
-      if (this.closed) {
-        ws.close();
+      if (this.closed || this.ws !== ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
         return;
       }
 
       const forceRefresh = this.forceTokenRefreshNext;
       this.forceTokenRefreshNext = false;
       const idToken = await this.opts.getIdToken(forceRefresh).catch(() => null);
-      if (this.closed || ws.readyState !== WebSocket.OPEN) {
+      if (this.closed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
         return;
       }
       if (!idToken) {
@@ -326,7 +399,7 @@ export class LiveSyncClient {
         return;
       }
 
-      ws.send(
+      this.safeSend(
         JSON.stringify({
           type: "presence:hello",
           idToken,
@@ -374,7 +447,9 @@ export class LiveSyncClient {
             const queued = [...this.pendingQueue];
             this.pendingQueue = [];
             for (const item of queued) {
-              ws.send(JSON.stringify(item));
+              if (!this.safeSend(JSON.stringify(item))) {
+                this.pendingQueue.push(item);
+              }
             }
           }
         }
@@ -462,46 +537,40 @@ export class LiveSyncClient {
     if (updates.roleMode !== undefined) {
       this.opts.roleMode = updates.roleMode;
     }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: "presence:update",
-          deviceName: this.opts.deviceName,
-          roleMode: this.opts.roleMode,
-        })
-      );
-    }
+    this.safeSend(
+      JSON.stringify({
+        type: "presence:update",
+        deviceName: this.opts.deviceName,
+        roleMode: this.opts.roleMode,
+      })
+    );
   }
 
   public hydrateRoom(
     snapshot: Omit<LiveStoreSnapshot, "version">,
     forceCloud = false
   ) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: "room:hydrate",
-          state: snapshot,
-          forceCloud,
-        })
-      );
-    }
+    this.safeSend(
+      JSON.stringify({
+        type: "room:hydrate",
+        state: snapshot,
+        forceCloud,
+      })
+    );
   }
 
   public pushCloudSnapshot(snapshot: Omit<LiveStoreSnapshot, "version">) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: "cloud:push",
-          state: snapshot,
-        })
-      );
-    }
+    this.safeSend(
+      JSON.stringify({
+        type: "cloud:push",
+        state: snapshot,
+      })
+    );
   }
 
   public requestResync() {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: "room:resync" }));
+      this.safeSend(JSON.stringify({ type: "room:resync" }));
     } else if (!this.closed) {
       this.reconnectAttempts = 0;
       this.connect();
@@ -522,11 +591,13 @@ export class LiveSyncClient {
       syncedToCloud,
     };
 
-    if (this.authenticated && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(packet));
-    } else {
-      this.pendingQueue = [...this.pendingQueue.slice(-49), packet];
+    if (
+      this.authenticated &&
+      this.safeSend(JSON.stringify(packet))
+    ) {
+      return eventId;
     }
+    this.pendingQueue = [...this.pendingQueue.slice(-49), packet];
     return eventId;
   }
 

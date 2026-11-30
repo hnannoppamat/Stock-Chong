@@ -1571,33 +1571,46 @@ function DenewStockApp() {
   }, [role, deviceName, accountRoomId, cloudUser, cloudStatus, deviceId, deviceType]);
 
   // Auto-persist store state strictly to the signed-in account's local cache
+  // Debounced & strips oversized inline data URLs so iOS Safari doesn't freeze or hit 5MB quota
   useEffect(() => {
     if (!cloudUser) return;
-    try {
-      const payload: PersistedStore = {
-        ownerName,
-        ownerPin,
-        promptPayId,
-        promptPayName,
-        shopToken,
-        shopEnabled,
-        categories,
-        products,
-        orders,
-        customers,
-        approvals,
-        notifications,
-        accountingEntries,
-        stockInRecords,
-      };
-      window.localStorage.setItem(
-        getAccountStorageKey(cloudUser.uid),
-        JSON.stringify(payload)
-      );
-      stampSynced();
-    } catch {
-      // Ignore storage quota errors gracefully
-    }
+    const uid = cloudUser.uid;
+    const timer = window.setTimeout(() => {
+      try {
+        const payload: PersistedStore = {
+          ownerName,
+          ownerPin,
+          promptPayId,
+          promptPayName,
+          shopToken,
+          shopEnabled,
+          categories,
+          products,
+          orders,
+          customers,
+          approvals,
+          notifications,
+          accountingEntries,
+          stockInRecords,
+        };
+        const serialized = JSON.stringify(payload, (_key, value) => {
+          if (
+            typeof value === "string" &&
+            value.startsWith("data:image/") &&
+            value.length > 20000
+          ) {
+            return "";
+          }
+          return value;
+        });
+        window.localStorage.setItem(getAccountStorageKey(uid), serialized);
+      } catch {
+        // Ignore storage quota errors gracefully (iOS private mode / 5MB cap)
+      }
+    }, 1000);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [
     cloudUser,
     ownerName,

@@ -12,12 +12,57 @@ import {
   updateProfile,
   User,
 } from "firebase/auth";
-import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
+import {
+  doc,
+  enableNetwork,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createStableFirestore(): Firestore {
+  try {
+    // Auto-detect long polling prevents hanging WebChannel streams on iOS Safari & standalone PWAs
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createStableFirestore();
 export const auth = getAuth(app);
+
+// Recover Firestore network cleanly when iOS Safari/PWA resumes from background or screen lock
+if (typeof window !== "undefined") {
+  let lastResumeAt = 0;
+  const recoverFirestoreNetwork = () => {
+    const now = Date.now();
+    if (now - lastResumeAt < 3000) return;
+    lastResumeAt = now;
+    void enableNetwork(db).catch(() => {});
+  };
+  window.addEventListener("online", recoverFirestoreNetwork);
+  window.addEventListener("pageshow", (event) => {
+    if ((event as PageTransitionEvent).persisted) {
+      recoverFirestoreNetwork();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      recoverFirestoreNetwork();
+    }
+  });
+}
 
 export const USERNAME_EMAIL_DOMAIN = "denewstock.app";
 export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;

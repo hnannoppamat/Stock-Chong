@@ -159,3 +159,22 @@
 .material-symbols-filled {
   font-variation-settings: "FILL" 1, "wght" 400, "GRAD" 0, "opsz" 24;
 }
+
+/* iOS Safari & standalone PWA dynamic viewport and modal scroll stability */
+@supports (height: 100dvh) {
+  .min-h-screen {
+    min-height: 100dvh;
+  }
+  [class*="max-h-[92vh]"] {
+    max-height: 92dvh;
+  }
+  [class*="max-h-[90vh]"] {
+    max-height: 90dvh;
+  }
+}
+
+[role="dialog"] [class*="overflow-y-auto"],
+[role="dialog"][class*="overflow-y-auto"] {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}

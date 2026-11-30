@@ -41,7 +41,7 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
+        <div className="min-h-[100dvh] bg-surface text-on-surface flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-surface-container-lowest rounded-2xl p-6 shadow-lg border border-outline-variant/40 flex flex-col gap-4 text-center">
             <div className="w-12 h-12 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[26px]">error</span>
@@ -58,13 +58,24 @@ export class ErrorBoundary extends React.Component<
                   : this.state.message}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] cursor-pointer"
-            >
-              โหลดหน้าใหม่
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  this.setState({ hasError: false, message: "", isQuotaError: false })
+                }
+                className="flex-1 h-11 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-semibold text-[14px] cursor-pointer"
+              >
+                ลองใหม่อีกครั้ง
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex-1 h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] cursor-pointer"
+              >
+                โหลดหน้าใหม่
+              </button>
+            </div>
           </div>
         </div>
       );
