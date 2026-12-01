@@ -1594,17 +1594,28 @@ function DenewStockApp() {
           accountingEntries,
           stockInRecords,
         };
-        const serialized = JSON.stringify(payload, (_key, value) => {
+        const storageKey = getAccountStorageKey(uid);
+        const stripOversizedImages = (_key: string, value: unknown) => {
           if (
             typeof value === "string" &&
             value.startsWith("data:image/") &&
-            value.length > 20000
+            value.length > 20_000
           ) {
             return "";
           }
           return value;
-        });
-        window.localStorage.setItem(getAccountStorageKey(uid), serialized);
+        };
+        const rawSerialized = JSON.stringify(payload);
+        if (rawSerialized.length <= 3_500_000) {
+          try {
+            window.localStorage.setItem(storageKey, rawSerialized);
+            return;
+          } catch {
+            // Fall through to compact write without large inline data URLs
+          }
+        }
+        const compactSerialized = JSON.stringify(payload, stripOversizedImages);
+        window.localStorage.setItem(storageKey, compactSerialized);
       } catch {
         // Ignore storage quota errors gracefully (iOS private mode / 5MB cap)
       }
@@ -1658,13 +1669,25 @@ function DenewStockApp() {
       }
       cloudPushTimer = window.setTimeout(() => {
         cloudPushTimer = null;
-        if (!cancelled) {
+        if (
+          !cancelled &&
+          document.visibilityState === "visible" &&
+          (typeof navigator === "undefined" || navigator.onLine !== false)
+        ) {
           liveClientRef.current?.pushCloudSnapshot(localSnapshotRef.current);
         }
-      }, 380);
+      }, 1500);
     };
 
+    // Safety fallback: never stay trapped on loading screen if iOS WebKit delays auth initialization
+    const authReadyFallbackTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setAuthReady(true);
+      }
+    }, 4500);
+
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      window.clearTimeout(authReadyFallbackTimer);
       cleanupSubs();
       hasHydratedOrdersRef.current = false;
       seenOrderStatusesRef.current = new Map();
@@ -1738,9 +1761,15 @@ function DenewStockApp() {
         console.error("Firestore realtime listener error:", err);
       };
 
-      // Periodically refresh this device in Firestore presence every 90s
+      // Periodically refresh this device in Firestore presence every 90s while visible & online
       // (Initial write is performed automatically when cloudStatus transitions to "connected")
       heartbeatTimer = window.setInterval(() => {
+        if (
+          document.visibilityState !== "visible" ||
+          (typeof navigator !== "undefined" && navigator.onLine === false)
+        ) {
+          return;
+        }
         runCloudWrite(
           upsertDeviceSessionDoc(user.uid, deviceId, {
             deviceName: deviceNameRef.current,
@@ -1916,6 +1945,7 @@ function DenewStockApp() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(authReadyFallbackTimer);
       cleanupSubs();
       unsubAuth();
     };

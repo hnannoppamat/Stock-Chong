@@ -1,9 +1,13 @@
 import { initializeApp } from "firebase/app";
 import {
+  Auth,
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  inMemoryPersistence,
   reauthenticateWithCredential,
   setPersistence,
   signInWithEmailAndPassword,
@@ -24,14 +28,26 @@ import firebaseConfig from "../firebase-applet-config.json";
 
 const app = initializeApp(firebaseConfig);
 
+export function isIOSWebKit(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return (
+    /iP(ad|hone|od)/i.test(ua) ||
+    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1)
+  );
+}
+
+const IS_IOS = isIOSWebKit();
+
 function createStableFirestore(): Firestore {
   try {
-    // Auto-detect long polling prevents hanging WebChannel streams on iOS Safari & standalone PWAs
+    // On iOS Safari & standalone PWAs, WebChannel HTTP/2 streams frequently stall on
+    // cellular/Wi-Fi handoff or background wake; forced long-polling avoids 15-30s hangs.
     return initializeFirestore(
       app,
-      {
-        experimentalAutoDetectLongPolling: true,
-      },
+      IS_IOS
+        ? { experimentalForceLongPolling: true }
+        : { experimentalAutoDetectLongPolling: true },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -39,15 +55,34 @@ function createStableFirestore(): Firestore {
   }
 }
 
+function createStableAuth(): Auth {
+  try {
+    // On iOS WebKit, IndexedDB can hang indefinitely after background suspension,
+    // freezing onAuthStateChanged. Prefer localStorage + in-memory persistence on iOS.
+    return initializeAuth(app, {
+      persistence: IS_IOS
+        ? [browserLocalPersistence, inMemoryPersistence]
+        : [
+            indexedDBLocalPersistence,
+            browserLocalPersistence,
+            inMemoryPersistence,
+          ],
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
 export const db = createStableFirestore();
-export const auth = getAuth(app);
+export const auth = createStableAuth();
 
 // Recover Firestore network cleanly when iOS Safari/PWA resumes from background or screen lock
 if (typeof window !== "undefined") {
   let lastResumeAt = 0;
   const recoverFirestoreNetwork = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const now = Date.now();
-    if (now - lastResumeAt < 3000) return;
+    if (now - lastResumeAt < 3500) return;
     lastResumeAt = now;
     void enableNetwork(db).catch(() => {});
   };
@@ -71,7 +106,9 @@ const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 const BASIC_EMAIL_REGEX = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 
 // Keep session signed in across mobile browser & installed PWA restarts
-void setPersistence(auth, browserLocalPersistence).catch(() => {});
+if (!IS_IOS) {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
 
 export function resolveUsernameToAuthEmail(
   rawInput: string
@@ -307,6 +344,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {
@@ -319,4 +357,4 @@ async function testConnection() {
   }
 }
 
-testConnection();
+void testConnection();

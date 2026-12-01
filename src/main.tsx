@@ -5,20 +5,63 @@ import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import "./index.css";
 
 if (typeof window !== "undefined") {
-  registerSW({
-    immediate: true,
-    onRegisterError() {
-      // Ignore SW registration errors on restricted iOS WebViews or Private Browsing
-    },
+  const PRELOAD_RELOAD_KEY = "denewstock_preload_reloaded";
+
+  // Only register the Service Worker in production builds so dev/preview iOS sessions
+  // never get stuck behind a stale dev SW cache or broken WebSocket interception.
+  if (import.meta.env.PROD) {
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError() {
+          // Ignore SW registration errors on restricted iOS WebViews or Private Browsing
+        },
+      });
+    } catch {
+      // ignore restricted WebKit environments
+    }
+  } else if ("serviceWorker" in navigator) {
+    // Clean up any stale dev SW previously registered on iOS Safari
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((reg) => {
+          void reg.unregister().catch(() => {});
+        });
+      })
+      .catch(() => {});
+  }
+
+  // Clear the chunk-reload guard once the app boots cleanly so future deploys can recover too
+  window.setTimeout(() => {
+    try {
+      window.sessionStorage.removeItem(PRELOAD_RELOAD_KEY);
+    } catch {
+      // ignore
+    }
+  }, 4000);
+
+  // Prevent benign iOS WebKit AbortError / suspended network rejections from stalling UI
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason as { name?: string; message?: string } | undefined;
+    const name = reason?.name || "";
+    const msg = String(reason?.message || reason || "");
+    if (
+      name === "AbortError" ||
+      msg.includes("Load failed") ||
+      msg.includes("Failed to fetch") ||
+      msg.includes("The operation was aborted")
+    ) {
+      event.preventDefault();
+    }
   });
 
   // Recover cleanly if a suspended iOS PWA/Safari tab requests an outdated JS chunk after deploy
   window.addEventListener("vite:preloadError", (event) => {
     event.preventDefault();
     try {
-      const key = "denewstock_preload_reloaded";
-      if (!window.sessionStorage.getItem(key)) {
-        window.sessionStorage.setItem(key, "1");
+      if (!window.sessionStorage.getItem(PRELOAD_RELOAD_KEY)) {
+        window.sessionStorage.setItem(PRELOAD_RELOAD_KEY, "1");
         window.location.reload();
       }
     } catch {

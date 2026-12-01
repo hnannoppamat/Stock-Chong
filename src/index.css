@@ -171,6 +171,26 @@
   [class*="max-h-[90vh]"] {
     max-height: 90dvh;
   }
+  [class*="max-h-[88vh]"] {
+    max-height: 88dvh;
+  }
+  [class*="max-h-[85vh]"] {
+    max-height: 85dvh;
+  }
+  [class*="max-h-[82vh]"] {
+    max-height: 82dvh;
+  }
+  [class*="max-h-[75vh]"] {
+    max-height: 75dvh;
+  }
+}
+
+/* Prevent iOS WebKit GPU memory spikes, fixed-bar flicker, and Jetsam tab reloads caused by stacked backdrop-filter layers */
+@supports (-webkit-touch-callout: none) {
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }
 
 [role="dialog"] [class*="overflow-y-auto"],

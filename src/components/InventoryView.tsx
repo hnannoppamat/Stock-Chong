@@ -1790,6 +1790,7 @@ export function InventoryView({
                 <div className="relative aspect-square w-full bg-surface-container overflow-hidden">
                   <ResilientImage
                     src={product.imageUrl}
+                    fallbackSrc={product.colors?.find((c) => c.imageUrl)?.imageUrl}
                     alt={product.name}
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
@@ -1800,7 +1801,7 @@ export function InventoryView({
                       className={`absolute top-2 left-2 w-6 h-6 rounded-lg border-2 flex items-center justify-center shadow-xs transition-colors ${
                         isSelectedMove
                           ? "bg-primary border-primary text-on-primary"
-                          : "bg-surface-container-lowest/90 border-outline-variant text-transparent"
+                          : "bg-surface-container-lowest/95 border-outline-variant text-transparent"
                       }`}
                     >
                       <span className="material-symbols-outlined text-[15px]">
@@ -1809,7 +1810,7 @@ export function InventoryView({
                     </span>
                   ) : isOut || showLowStockNumber ? (
                     <span
-                      className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs backdrop-blur-md tabular-nums ${
+                      className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs tabular-nums ${
                         isOut
                           ? "bg-error text-on-error"
                           : "bg-primary text-on-primary"
@@ -1831,7 +1832,7 @@ export function InventoryView({
                           isConfirmingDel ? null : product.id
                         );
                       }}
-                      className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-surface-container-lowest/85 hover:bg-error text-on-surface-variant hover:text-on-error backdrop-blur-md flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+                      className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-surface-container-lowest/95 hover:bg-error text-on-surface-variant hover:text-on-error flex items-center justify-center shadow-xs transition-colors cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[15px]">
                         delete
@@ -1841,7 +1842,7 @@ export function InventoryView({
 
                   {/* Bottom-Left Category Tag (only when viewing all categories) */}
                   {selectedCategory === "ทั้งหมด" && (
-                    <span className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate px-2 py-0.5 rounded-md bg-black/55 text-white text-[10px] font-medium backdrop-blur-xs">
+                    <span className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-medium">
                       {product.category}
                     </span>
                   )}

@@ -188,8 +188,43 @@ export class LiveSyncClient {
     this.connect();
   }
 
+  private static readonly MAX_WS_PAYLOAD_CHARS = 3_400_000;
+
+  private serializeWithinLimit(payload: unknown): string | null {
+    try {
+      const raw = JSON.stringify(payload);
+      if (raw.length <= LiveSyncClient.MAX_WS_PAYLOAD_CHARS) {
+        return raw;
+      }
+      // Strip oversized inline base64 images so WebSocket sync never exceeds server maxPayload (4MB)
+      // or stalls iOS Safari memory; Firestore holds the full authoritative images.
+      const compact = JSON.stringify(payload, (_key, value) => {
+        if (
+          typeof value === "string" &&
+          value.startsWith("data:image/") &&
+          value.length > 24_000
+        ) {
+          return "";
+        }
+        return value;
+      });
+      if (compact.length <= LiveSyncClient.MAX_WS_PAYLOAD_CHARS) {
+        return compact;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   private safeSend(data: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return false;
+    }
+    if (data.length > LiveSyncClient.MAX_WS_PAYLOAD_CHARS) {
+      return false;
+    }
     try {
       this.ws.send(data);
       return true;
@@ -204,31 +239,50 @@ export class LiveSyncClient {
     }
   }
 
+  private isSocketConnectingOrOpen(): boolean {
+    return Boolean(
+      this.ws &&
+        (this.ws.readyState === WebSocket.OPEN ||
+          this.ws.readyState === WebSocket.CONNECTING)
+    );
+  }
+
   private handleOnline = () => {
     if (this.closed) return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.isSocketConnectingOrOpen()) {
       this.reconnectAttempts = 0;
       if (this.reconnectTimer !== null) {
         window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
       this.connect();
-    } else {
+    } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.requestResync();
       this.sendPing();
     }
   };
 
+  private handleOffline = () => {
+    if (this.closed) return;
+    this.clearPingTimers();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.opts.onStatusChange("offline");
+  };
+
   private handleVisibilityChange = () => {
     if (this.closed || document.visibilityState !== "visible") return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (!this.isSocketConnectingOrOpen()) {
       this.reconnectAttempts = 0;
       if (this.reconnectTimer !== null) {
         window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
       this.connect();
-    } else {
+    } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       // Immediately resync & verify socket health when user returns to tab
       this.requestResync();
       this.sendPing();
@@ -248,6 +302,7 @@ export class LiveSyncClient {
       this.ws = null;
       this.authenticated = false;
       try {
+        oldWs.onopen = null;
         oldWs.onclose = null;
         oldWs.onerror = null;
         oldWs.onmessage = null;
@@ -260,7 +315,8 @@ export class LiveSyncClient {
 
   private handlePageShow = (event: PageTransitionEvent) => {
     if (this.closed) return;
-    if (event.persisted || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (event.persisted || !this.isSocketConnectingOrOpen()) {
       this.reconnectAttempts = 0;
       if (this.reconnectTimer !== null) {
         window.clearTimeout(this.reconnectTimer);
@@ -273,6 +329,7 @@ export class LiveSyncClient {
   private attachLifecycleListeners() {
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.handleOnline);
+      window.addEventListener("offline", this.handleOffline);
       window.addEventListener("pagehide", this.handlePageHide);
       window.addEventListener("pageshow", this.handlePageShow);
     }
@@ -284,6 +341,7 @@ export class LiveSyncClient {
   private detachLifecycleListeners() {
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.handleOnline);
+      window.removeEventListener("offline", this.handleOffline);
       window.removeEventListener("pagehide", this.handlePageHide);
       window.removeEventListener("pageshow", this.handlePageShow);
     }
@@ -346,6 +404,10 @@ export class LiveSyncClient {
 
   private connect() {
     if (this.closed) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this.opts.onStatusChange("offline");
+      return;
+    }
     this.clearPingTimers();
     this.authenticated = false;
 
@@ -516,8 +578,12 @@ export class LiveSyncClient {
 
   private scheduleReconnect() {
     if (this.closed) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this.opts.onStatusChange("offline");
+      return;
+    }
     this.reconnectAttempts += 1;
-    const delayMs = Math.min(10000, 1000 * Math.pow(1.7, this.reconnectAttempts - 1));
+    const delayMs = Math.min(12000, 1200 * Math.pow(1.7, this.reconnectAttempts - 1));
     this.opts.onStatusChange(
       this.reconnectAttempts > 4 ? "offline" : "reconnecting"
     );
@@ -526,7 +592,12 @@ export class LiveSyncClient {
     }
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect();
+      if (
+        !this.closed &&
+        (typeof document === "undefined" || document.visibilityState === "visible")
+      ) {
+        this.connect();
+      }
     }, delayMs);
   }
 
@@ -550,28 +621,30 @@ export class LiveSyncClient {
     snapshot: Omit<LiveStoreSnapshot, "version">,
     forceCloud = false
   ) {
-    this.safeSend(
-      JSON.stringify({
-        type: "room:hydrate",
-        state: snapshot,
-        forceCloud,
-      })
-    );
+    const serialized = this.serializeWithinLimit({
+      type: "room:hydrate",
+      state: snapshot,
+      forceCloud,
+    });
+    if (serialized) {
+      this.safeSend(serialized);
+    }
   }
 
   public pushCloudSnapshot(snapshot: Omit<LiveStoreSnapshot, "version">) {
-    this.safeSend(
-      JSON.stringify({
-        type: "cloud:push",
-        state: snapshot,
-      })
-    );
+    const serialized = this.serializeWithinLimit({
+      type: "cloud:push",
+      state: snapshot,
+    });
+    if (serialized) {
+      this.safeSend(serialized);
+    }
   }
 
   public requestResync() {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.safeSend(JSON.stringify({ type: "room:resync" }));
-    } else if (!this.closed) {
+    } else if (!this.closed && !this.isSocketConnectingOrOpen()) {
       this.reconnectAttempts = 0;
       this.connect();
     }
