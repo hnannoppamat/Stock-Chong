@@ -122,10 +122,12 @@ export function MultiDeviceModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-surface-container hover:bg-surface-container-high flex items-center justify-center text-on-surface-variant transition-colors shrink-0"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high flex items-center justify-center gap-1 text-[12px] font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer transition-colors shrink-0"
             aria-label="ปิดหน้าต่าง"
+            title="ปิดหน้าต่าง"
           >
-            <span className="material-symbols-outlined text-[20px]">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 

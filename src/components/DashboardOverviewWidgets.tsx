@@ -601,10 +601,12 @@ export function DashboardOverviewWidgets({
               <button
                 type="button"
                 aria-label="ปิดหน้าต่าง"
+                title="ปิดหน้าต่าง"
                 onClick={() => setSelectedOrderStatus(null)}
-                className="w-10 h-10 rounded-full hover:bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer shrink-0"
+                className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
               >
-                <span className="material-symbols-outlined text-[22px]">close</span>
+                <span className="material-symbols-outlined text-[18px]">close</span>
+                <span>ปิด</span>
               </button>
             </div>
 
@@ -810,14 +812,7 @@ export function DashboardOverviewWidgets({
             </div>
 
             {/* Modal Footer */}
-            <div className="px-5 py-3.5 border-t border-surface-container bg-surface-container-low/50 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedOrderStatus(null)}
-                className="h-10 px-4 rounded-lg text-[12px] font-semibold text-on-surface-variant hover:bg-surface-container cursor-pointer whitespace-nowrap"
-              >
-                ปิดหน้าต่าง
-              </button>
+            <div className="px-5 py-3.5 border-t border-surface-container bg-surface-container-low/50 flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -889,12 +884,14 @@ export function DashboardOverviewWidgets({
                   <button
                     type="button"
                     aria-label="ปิดหน้าต่าง"
+                    title="ปิดหน้าต่าง"
                     onClick={() => setSelectedAlertProductId(null)}
-                    className="w-10 h-10 rounded-full hover:bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer shrink-0"
+                    className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
                   >
-                    <span className="material-symbols-outlined text-[22px]">
+                    <span className="material-symbols-outlined text-[18px]">
                       close
                     </span>
+                    <span>ปิด</span>
                   </button>
                 </div>
 

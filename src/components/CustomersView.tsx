@@ -91,38 +91,42 @@ function CustomerFormModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
+        <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
+          <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
 
-        <div className="flex items-center justify-between gap-2 mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[20px]">
-                {initial ? "edit" : "person_add"}
-              </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">
+                  {initial ? "edit" : "person_add"}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-[16px] font-semibold text-on-surface truncate">
+                  {initial ? "แก้ไขข้อมูลลูกค้า" : "เพิ่มลูกค้าใหม่"}
+                </h3>
+                <p className="text-[11px] text-on-surface-variant truncate">
+                  บันทึกข้อมูลติดต่อเพื่อเลือกใช้งานเร็วตอนสร้างออเดอร์
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-[16px] font-semibold text-on-surface">
-                {initial ? "แก้ไขข้อมูลลูกค้า" : "เพิ่มลูกค้าใหม่"}
-              </h3>
-              <p className="text-[11px] text-on-surface-variant">
-                บันทึกข้อมูลติดต่อเพื่อเลือกใช้งานเร็วตอนสร้างออเดอร์
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="ปิดหน้าต่าง"
+              title="ปิดหน้าต่าง"
+              className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+              <span>ปิด</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="ปิดหน้าต่าง"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
           <div>
             <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
               ชื่อลูกค้า / ชื่อร้าน *

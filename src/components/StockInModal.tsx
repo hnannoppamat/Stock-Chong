@@ -1369,9 +1369,11 @@ export function StockInModal({
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่างรับสินค้าเข้าสต็อก"
-            className="w-9 h-9 rounded-xl bg-surface-container hover:bg-surface-container-high flex items-center justify-center text-on-surface-variant cursor-pointer shrink-0"
+            title="ปิดหน้าต่าง"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high flex items-center justify-center gap-1 text-[12px] font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer shrink-0 transition-colors"
           >
-            <span className="material-symbols-outlined text-[20px]">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 

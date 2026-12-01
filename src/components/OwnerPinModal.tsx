@@ -163,9 +163,11 @@ export function OwnerPinModal({
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่างกรอกรหัสผ่าน"
-            className="w-8 h-8 rounded-full hover:bg-surface-container text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            title="ปิดหน้าต่าง"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold transition-colors cursor-pointer shrink-0"
           >
-            <span className="material-symbols-outlined text-[20px]">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 

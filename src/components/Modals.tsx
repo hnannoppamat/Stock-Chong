@@ -227,35 +227,39 @@ export function AddProductModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-lg bg-primary-fixed text-on-primary-fixed flex items-center justify-center">
-              <span className="material-symbols-outlined text-[20px]">add_box</span>
+        <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
+          <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">add_box</span>
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-[16px] font-semibold text-on-surface truncate">
+                  เพิ่มสินค้าใหม่เข้าคลัง
+                </h3>
+                <p className="text-[11px] text-on-surface-variant truncate">
+                  บันทึกข้อมูลสินค้าอัตโนมัติทันที
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-[16px] font-semibold text-on-surface">
-                เพิ่มสินค้าใหม่เข้าคลัง
-              </h3>
-              <p className="text-[11px] text-on-surface-variant">
-                บันทึกข้อมูลสินค้าอัตโนมัติทันที
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="ปิดหน้าต่าง"
+              title="ปิดหน้าต่าง"
+              className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+              <span>ปิด</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="ปิดหน้าต่าง"
-            className="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
           {/* Product Image Upload */}
           <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
             <div className="w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
@@ -979,9 +983,12 @@ export function AddCategoryModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer"
+            aria-label="ปิดหน้าต่าง"
+            title="ปิดหน้าต่าง"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
           >
-            <span className="material-symbols-outlined">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 
@@ -1417,34 +1424,39 @@ export function EditProductModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto"
+        className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
-        <div className="flex items-start justify-between gap-2 mb-4">
-          <div className="min-w-0">
-            <h3 className="text-[16px] font-semibold text-on-surface truncate">
-              แก้ไขสินค้า: {product.name}
-            </h3>
-            <p className="text-[12px] text-on-surface-variant">
-              {product.sku} · สต็อกปัจจุบัน{" "}
-              <span className="font-semibold text-on-surface tabular-nums">
-                {product.stock} ชิ้น
-              </span>
-              {product.addedBy ? ` · เพิ่มโดย ${product.addedBy}` : ""}
-            </p>
+        <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
+          <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-[16px] font-semibold text-on-surface truncate">
+                แก้ไขสินค้า: {product.name}
+              </h3>
+              <p className="text-[12px] text-on-surface-variant">
+                {product.sku} · สต็อกปัจจุบัน{" "}
+                <span className="font-semibold text-on-surface tabular-nums">
+                  {product.stock} ชิ้น
+                </span>
+                {product.addedBy ? ` · เพิ่มโดย ${product.addedBy}` : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="ปิดหน้าต่าง"
+              title="ปิดหน้าต่าง"
+              className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+              <span>ปิด</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer shrink-0"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
         </div>
 
         {/* Section 1: Editable Product Details (Available for BOTH Staff and Owner) */}
-        <form onSubmit={handleSaveDetailsOrOwner} className="flex flex-col gap-3">
+        <form onSubmit={handleSaveDetailsOrOwner} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
           <div className="bg-surface-container-low/70 border border-outline-variant/30 rounded-xl p-3.5 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-semibold text-on-surface flex items-center gap-1.5">
@@ -2387,7 +2399,7 @@ export function EditProductModal({
               )}
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="flex items-center justify-start gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => {
@@ -2397,13 +2409,6 @@ export function EditProductModal({
                 className="text-[12px] font-semibold text-primary hover:underline cursor-pointer"
               >
                 ปลดล็อกโหมดเจ้าของร้าน
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-10 px-5 rounded-xl bg-surface-container text-on-surface font-semibold text-[13px] cursor-pointer"
-              >
-                ปิดหน้าต่าง
               </button>
             </div>
           )}
@@ -2416,7 +2421,7 @@ export function EditProductModal({
           role="dialog"
           aria-modal="true"
           aria-label="ดูรูปสินค้าเต็มหน้าจอ"
-          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5"
+          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-sm flex flex-col justify-between p-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:p-5"
           onClick={(e) => {
             e.stopPropagation();
             setFullscreenImageIndex(null);
@@ -2441,11 +2446,13 @@ export function EditProductModal({
               type="button"
               onClick={() => setFullscreenImageIndex(null)}
               aria-label="ปิดรูปเต็มหน้าจอ"
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+              title="ปิดหน้าต่าง"
+              className="h-10 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center gap-1 text-[13px] font-semibold cursor-pointer shrink-0 transition-colors"
             >
-              <span className="material-symbols-outlined text-[22px]">
+              <span className="material-symbols-outlined text-[20px]">
                 close
               </span>
+              <span>ปิด</span>
             </button>
           </div>
 
@@ -2565,9 +2572,12 @@ export function PrintLabelModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer"
+            aria-label="ปิดหน้าต่าง"
+            title="ปิดหน้าต่าง"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
           >
-            <span className="material-symbols-outlined text-[20px]">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 
@@ -2639,18 +2649,11 @@ export function PrintLabelModal({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={onClose}
-            className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[14px] cursor-pointer"
-          >
-            ปิด
-          </button>
-          <button
-            type="button"
             onClick={() => {
               onPrinted(order.id);
               onClose();
             }}
-            className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+            className="w-full h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
           >
             <span className="material-symbols-outlined text-[18px]">print</span>
             <span>สั่งพิมพ์ใบปะหน้า</span>
@@ -2758,38 +2761,43 @@ export function DeliveryConfirmModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
+        <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
+          <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
 
-        <div className="flex items-start justify-between gap-2 pb-3 border-b border-surface-container">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[22px]">
-                verified
-              </span>
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[22px]">
+                  verified
+                </span>
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-[16px] font-semibold text-on-surface truncate">
+                  ยืนยันการจัดส่ง / ชำระเงินสด
+                </h3>
+                <p className="text-[12px] text-on-surface-variant truncate">
+                  #{order.id} · {order.customerName} · ฿
+                  {order.totalThb.toLocaleString()}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h3 className="text-[16px] font-semibold text-on-surface truncate">
-                ยืนยันการจัดส่ง / ชำระเงินสด
-              </h3>
-              <p className="text-[12px] text-on-surface-variant truncate">
-                #{order.id} · {order.customerName} · ฿
-                {order.totalThb.toLocaleString()}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="ปิดหน้าต่าง"
+              title="ปิดหน้าต่าง"
+              className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+              <span>ปิด</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="ปิดหน้าต่าง"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer shrink-0"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
         </div>
 
+        <div className="flex-1 overflow-y-auto px-5 pb-5">
         {/* Mode Switcher */}
         <div className="grid grid-cols-2 gap-1.5 bg-surface-container p-1 rounded-xl mt-4">
           <button
@@ -3062,15 +3070,15 @@ export function DeliveryConfirmModal({
             </p>
           )}
 
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[13px] cursor-pointer"
-            >
-              {isLocked ? "ปิด" : "ทำภายหลัง"}
-            </button>
-            {!isLocked && (
+          {!isLocked && (
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[13px] cursor-pointer"
+              >
+                ทำภายหลัง
+              </button>
               <button
                 type="submit"
                 className={`flex-[1.6] h-11 rounded-xl font-semibold text-[14px] flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] transition-transform cursor-pointer ${
@@ -3088,9 +3096,10 @@ export function DeliveryConfirmModal({
                     : "ยืนยันการจัดส่งสินค้า"}
                 </span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </form>
+        </div>
       </div>
     </div>
   );
@@ -3319,9 +3328,11 @@ export function CreateOrderModal({
               type="button"
               onClick={onClose}
               aria-label="ปิดหน้าต่าง"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container cursor-pointer"
+              title="ปิดหน้าต่าง"
+              className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
             >
-              <span className="material-symbols-outlined">close</span>
+              <span className="material-symbols-outlined text-[18px]">close</span>
+              <span>ปิด</span>
             </button>
           </div>
         </div>

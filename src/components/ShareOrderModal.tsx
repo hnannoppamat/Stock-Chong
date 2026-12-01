@@ -212,10 +212,12 @@ export function ShareOrderModal({
           <button
             type="button"
             aria-label="ปิดหน้าต่างแชร์ออเดอร์"
+            title="ปิดหน้าต่าง"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg text-on-surface-variant hover:bg-surface-container flex items-center justify-center cursor-pointer shrink-0"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
           >
-            <span className="material-symbols-outlined text-[19px]">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 

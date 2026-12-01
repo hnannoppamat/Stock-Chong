@@ -303,9 +303,11 @@ export function OrderPaymentQrModal({
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่าง QR ชำระเงิน"
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            title="ปิดหน้าต่าง"
+            className="h-9 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
           >
-            <span className="material-symbols-outlined text-[20px]">close</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
           </button>
         </div>
 
