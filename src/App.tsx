@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
-import { AccountingView } from "./components/AccountingView";
 import { AiChatWidget } from "./components/AiChatWidget";
 import { BottomNav } from "./components/BottomNav";
 import { CustomersView } from "./components/CustomersView";
@@ -17,11 +16,6 @@ import {
 } from "./components/Modals";
 import { MultiDeviceModal } from "./components/MultiDeviceModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
-import {
-  HelpModalTab,
-  ONBOARDING_STORAGE_KEY,
-  OnboardingHelpModal,
-} from "./components/OnboardingHelpModal";
 import { OrderPaymentQrModal } from "./components/OrderPaymentQrModal";
 import { OrdersView } from "./components/OrdersView";
 import { OwnerAuthView } from "./components/OwnerAuthView";
@@ -102,7 +96,6 @@ import {
   packOrderDoc,
   resolveApprovalDoc,
   saveOrderShareTokenDoc,
-  subscribeAccounting,
   subscribeApprovals,
   subscribeCustomers,
   subscribeDevices,
@@ -388,7 +381,7 @@ function DenewStockApp() {
 
   const [showAddProductModal, setShowAddProductModal] = useState(false);
   const [stockInModalMode, setStockInModalMode] = useState<
-    "single" | "quick_paste" | "scan" | null
+    "single" | "quick_paste" | null
   >(null);
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(
     null
@@ -402,10 +395,6 @@ function DenewStockApp() {
   const [confirmingDeliveryOrder, setConfirmingDeliveryOrder] =
     useState<Order | null>(null);
   const [aiChatOpen, setAiChatOpen] = useState(false);
-  const [helpModalOpen, setHelpModalOpen] = useState(false);
-  const [helpModalTab, setHelpModalTab] = useState<HelpModalTab>("guide");
-  const [helpIsFirstVisit, setHelpIsFirstVisit] = useState(false);
-  const hasCheckedOnboardingRef = useRef(false);
   const [showOwnerPinModal, setShowOwnerPinModal] = useState(false);
   const pwa = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -440,23 +429,6 @@ function DenewStockApp() {
   useEffect(() => {
     saveSoundPreferences(soundPrefs);
   }, [soundPrefs]);
-
-  useEffect(() => {
-    if (!authReady || !cloudUser || hasCheckedOnboardingRef.current) return;
-    hasCheckedOnboardingRef.current = true;
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("shop") || params.get("order")) return;
-      const seen = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
-      if (seen !== "1") {
-        setHelpModalTab("guide");
-        setHelpIsFirstVisit(true);
-        setHelpModalOpen(true);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [authReady, cloudUser]);
 
   useEffect(() => {
     savePushEnabledPreference(pushEnabled);
@@ -1906,15 +1878,6 @@ function DenewStockApp() {
           },
           handleSnapshotError
         ),
-        subscribeAccounting(
-          user.uid,
-          (cloudAccounting) => {
-            setAccountingEntries(cloudAccounting);
-            stampSynced();
-            scheduleCloudPushToLiveRoom();
-          },
-          handleSnapshotError
-        ),
         subscribeStockInRecords(
           user.uid,
           (cloudStockInRecords) => {
@@ -2448,7 +2411,7 @@ function DenewStockApp() {
   };
 
   const handleTabChange = (nextTab: TabId) => {
-    if (nextTab === "accounting" && role !== "owner") {
+    if (nextTab === "accounting") {
       setActiveTab("dashboard");
       return;
     }
@@ -4592,12 +4555,6 @@ function DenewStockApp() {
         onOpenOwnerLogin={() => setShowOwnerPinModal(true)}
         onOpenAiChat={() => setAiChatOpen((prev) => !prev)}
         isAiChatOpen={aiChatOpen}
-        onOpenHelpGuide={() => {
-          setHelpIsFirstVisit(false);
-          setHelpModalTab("guide");
-          setHelpModalOpen((prev) => !prev);
-        }}
-        isHelpGuideOpen={helpModalOpen}
         lowStockProducts={lowStockProducts}
         onSelectLowStockProduct={(prod) => {
           setActiveTab("inventory");
@@ -4691,28 +4648,6 @@ function DenewStockApp() {
           pwa={pwa}
           onTriggerInstall={() => void handleTriggerInstallApp()}
         />
-        {role === "owner" && activeTab === "accounting" && (
-          <AccountingView
-            role={role}
-            entries={accountingEntries}
-            orders={orders}
-            products={products}
-            onAddEntry={handleAddAccountingEntry}
-            onUpdateEntry={handleUpdateAccountingEntry}
-            onDeleteEntry={handleDeleteAccountingEntry}
-            onClearAllEntries={handleClearAllAccountingEntries}
-            onSyncOrdersToAccounting={handleSyncOrdersToAccounting}
-            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
-            onNotify={showToast}
-            cloudStatus={cloudStatus}
-            cloudUserEmail={accountIdentifier}
-            isSyncingCloudAll={isSyncingCloudAll}
-            onSyncAllToCloud={() => void handleSyncAllToCloud()}
-            liveCnyRate={liveCnyRate}
-            isRefreshingRate={isRefreshingRate}
-            onRefreshRate={() => void fetchLiveCnyRate(true)}
-          />
-        )}
 
         {activeTab === "dashboard" && (
           <DashboardView
@@ -4725,7 +4660,6 @@ function DenewStockApp() {
             cloudStatus={cloudStatus}
             onlineDevicesCount={mergedDevices.length}
             liveLatencyMs={liveLatencyMs}
-            liveEvents={liveEvents}
             onOpenMultiDevice={() => setShowMultiDeviceModal(true)}
             onSyncNow={handleSyncNow}
             onQuickCreateOrder={handleQuickCreateOrder}
@@ -4735,9 +4669,7 @@ function DenewStockApp() {
               setActiveOrderTab(tab);
               setActiveTab("orders");
             }}
-            onNavigateAccounting={() => setActiveTab("accounting")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
-            onOpenAddProduct={() => setShowAddProductModal(true)}
             onSelectProductForEdit={(prod) => setEditingProduct(prod)}
             onConfirmPack={handleConfirmPack}
             onMarkReadyToShip={handleMarkReadyToShip}
@@ -4765,7 +4697,6 @@ function DenewStockApp() {
             onSyncNow={handleSyncNow}
             onNotify={showToast}
             onQuickCreateOrderForProduct={handleQuickCreateOrderForProduct}
-            onNavigateAccounting={() => setActiveTab("accounting")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onOpenStockHistory={() => setActiveTab("stock-history")}
             onOpenShareShopLink={handleOpenShareShopLink}
@@ -4784,7 +4715,7 @@ function DenewStockApp() {
           <StockInHistoryView
             role={role}
             records={stockInRecords}
-            accountingEntries={accountingEntries}
+            accountingEntries={[]}
             onBackToInventory={() => setActiveTab("inventory")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onDeleteRecord={handleDeleteStockInRecord}
@@ -4893,7 +4824,6 @@ function DenewStockApp() {
               products: products.length,
               orders: orders.length,
               customers: customers.length,
-              accounting: accountingEntries.length,
               stockInRecords: stockInRecords.length,
             }}
             lastJsonBackupLabel={lastJsonBackupLabel}
@@ -4946,7 +4876,6 @@ function DenewStockApp() {
             products: products.length,
             orders: orders.length,
             customers: customers.length,
-            accounting: accountingEntries.length,
           }}
           onRenameDevice={handleRenameDevice}
           onDisconnectCloud={() => void handleDisconnectCloud()}
@@ -4972,7 +4901,6 @@ function DenewStockApp() {
           initialMode={
             stockInModalMode === "quick_paste" ? "quick_paste" : "single"
           }
-          autoOpenCameraScanner={stockInModalMode === "scan"}
           products={products}
           categories={categories}
           onSubmitBatch={handleReceiveStockBatch}
@@ -5041,13 +4969,7 @@ function DenewStockApp() {
           ownerName={ownerName}
           promptPayId={promptPayId}
           promptPayName={promptPayName}
-          isAlreadyRecordedInAccounting={accountingEntries.some(
-            (e) =>
-              e.sourceOrderId === paymentQrOrder.id &&
-              e.paymentMethod === "พร้อมเพย์"
-          )}
           onSavePromptPayConfig={handleUpdatePromptPayConfig}
-          onRecordPromptPayPayment={handleRecordPromptPayPayment}
           onNotify={showToast}
           onClose={() => setPaymentQrOrder(null)}
         />
@@ -5148,37 +5070,6 @@ function DenewStockApp() {
         ownerName={ownerName}
         lowStockCount={lowStockProducts.length}
         storeContext={aiStoreContext}
-        onOpenHelpGuide={() => {
-          setHelpIsFirstVisit(false);
-          setHelpModalTab("guide");
-          setHelpModalOpen(true);
-        }}
-      />
-
-      <OnboardingHelpModal
-        open={helpModalOpen}
-        initialTab={helpModalTab}
-        isFirstVisit={helpIsFirstVisit}
-        role={role}
-        ownerName={ownerName}
-        storeContext={aiStoreContext}
-        onClose={() => {
-          setHelpModalOpen(false);
-          setHelpIsFirstVisit(false);
-        }}
-        onCompleteOnboarding={() => {
-          try {
-            window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
-          } catch {
-            // ignore storage errors
-          }
-          setHelpModalOpen(false);
-          setHelpIsFirstVisit(false);
-        }}
-        onNavigateTab={(tab) => handleTabChange(tab)}
-        onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
-        onOpenShareShopLink={handleOpenShareShopLink}
-        onOpenOwnerPin={() => setShowOwnerPinModal(true)}
       />
     </div>
   );

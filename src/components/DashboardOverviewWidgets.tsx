@@ -14,7 +14,6 @@ interface DashboardOverviewWidgetsProps {
   onMarkReadyToShip: (orderId: string) => void;
   onOpenPaymentQr: (order: Order) => void;
   onOpenShareOrder: (order: Order) => void;
-  onNavigateAccounting: () => void;
   onQuickCreateOrder: () => void;
   onFilterLowStockInInventory: () => void;
   onDeleteOrder: (orderId: string) => void;
@@ -159,7 +158,6 @@ export function DashboardOverviewWidgets({
   onMarkReadyToShip,
   onOpenPaymentQr,
   onOpenShareOrder,
-  onNavigateAccounting,
   onQuickCreateOrder,
   onFilterLowStockInInventory,
   onDeleteOrder,
@@ -467,15 +465,6 @@ export function DashboardOverviewWidgets({
                 </p>
               </div>
             </div>
-            {role === "owner" && (
-              <button
-                type="button"
-                onClick={onNavigateAccounting}
-                className="h-10 px-4 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-primary-dim transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                เปิดระบบบัญชี
-              </button>
-            )}
           </div>
         ) : visibleAlertProducts.length === 0 ? (
           <div className="bg-surface-container-lowest rounded-xl p-5 border border-outline-variant/40 flex items-center justify-between gap-3">
@@ -1124,21 +1113,6 @@ export function DashboardOverviewWidgets({
                       <span>สร้างคำสั่งซื้อ</span>
                     </button>
 
-                    {role === "owner" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedAlertProductId(null);
-                          onNavigateAccounting();
-                        }}
-                        className="h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:text-primary text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">
-                          account_balance_wallet
-                        </span>
-                        <span className="hidden sm:inline">ระบบบัญชี</span>
-                      </button>
-                    )}
                     {role === "owner" && (
                       confirmDeleteAlertProduct ? (
                         <div className="flex items-center gap-1">

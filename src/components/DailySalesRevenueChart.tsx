@@ -15,7 +15,6 @@ interface DailySalesRevenueChartProps {
   orders: Order[];
   role: RoleMode;
   onQuickCreateOrder: () => void;
-  onNavigateAccounting?: () => void;
 }
 
 interface DailyRevenuePoint {
@@ -38,9 +37,7 @@ function toLocalDateKey(d: Date): string {
 
 export function DailySalesRevenueChart({
   orders,
-  role,
   onQuickCreateOrder,
-  onNavigateAccounting,
 }: DailySalesRevenueChartProps) {
   const { dailyData, total7d, dailyAverage, todayRevenue, totalOrders7d, peakDay } =
     useMemo(() => {
@@ -147,18 +144,6 @@ export function DailySalesRevenueChart({
               ฿{todayRevenue.toLocaleString()}
             </p>
           </div>
-          {role === "owner" && onNavigateAccounting && (
-            <button
-              type="button"
-              onClick={onNavigateAccounting}
-              className="h-9 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container text-primary text-[12px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>ดูบัญชีเต็ม</span>
-              <span className="material-symbols-outlined text-[15px]">
-                arrow_forward
-              </span>
-            </button>
-          )}
         </div>
       </div>
 

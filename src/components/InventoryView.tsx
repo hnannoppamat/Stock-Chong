@@ -46,8 +46,7 @@ interface InventoryViewProps {
   onSyncNow: () => void;
   onNotify?: (msg: string, icon?: string) => void;
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
-  onNavigateAccounting: () => void;
-  onOpenStockIn?: (mode?: "single" | "quick_paste" | "scan") => void;
+  onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
   onOpenStockHistory?: () => void;
   onOpenShareShopLink?: () => void;
   stockInCount?: number;
@@ -104,7 +103,6 @@ export function InventoryView({
   onSyncNow,
   onNotify,
   onQuickCreateOrderForProduct,
-  onNavigateAccounting,
   onOpenStockIn,
   onOpenStockHistory,
   onOpenShareShopLink,
@@ -553,30 +551,16 @@ export function InventoryView({
             </button>
           )}
           {onOpenStockIn && (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenStockIn("scan")}
-                aria-label="สแกนบิล AI"
-                title="สแกนบิล AI"
-                className="h-10 w-10 rounded-xl bg-secondary text-on-secondary hover:brightness-105 flex items-center justify-center shadow-sm active:scale-95 transition-all cursor-pointer shrink-0"
-              >
-                <span className="material-symbols-outlined text-[20px]">
-                  document_scanner
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenStockIn("quick_paste")}
-                className="h-10 px-3.5 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[18px]">
-                  content_paste_go
-                </span>
-                <span>วางรายการสินค้าด่วน</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => onOpenStockIn("quick_paste")}
+              className="h-10 px-3.5 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                content_paste_go
+              </span>
+              <span>วางรายการสินค้าด่วน</span>
+            </button>
           )}
 
           <button
@@ -591,29 +575,16 @@ export function InventoryView({
           </button>
 
           {role === "owner" && (
-            <>
-              <button
-                type="button"
-                onClick={handleExportStockReportCsv}
-                className="h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[18px] text-secondary">
-                  download
-                </span>
-                <span>ดาวน์โหลดรายงานสต็อก (CSV)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onNavigateAccounting}
-                className="h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-primary hover:bg-surface-container-low text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[18px]">
-                  account_balance_wallet
-                </span>
-                <span>ระบบบัญชี</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={handleExportStockReportCsv}
+              className="h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span className="material-symbols-outlined text-[18px] text-secondary">
+                download
+              </span>
+              <span>ดาวน์โหลดรายงานสต็อก (CSV)</span>
+            </button>
           )}
 
           <button

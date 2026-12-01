@@ -41,9 +41,6 @@ export function BottomNav({
       badgeTitle:
         lowStockCount > 0 ? `สินค้าใกล้หมด ${lowStockCount} รายการ` : undefined,
     },
-    ...(role === "owner"
-      ? [{ id: "accounting" as const, label: "บัญชี", icon: "account_balance_wallet" }]
-      : []),
     {
       id: "orders",
       label: "ออเดอร์",
@@ -77,11 +74,7 @@ export function BottomNav({
       aria-label="แถบนำทางล่าง"
       className="md:hidden fixed bottom-0 left-0 right-0 z-50 pb-safe bg-white/96 backdrop-blur-xl shadow-[0_-2px_14px_rgba(15,23,42,0.06)] border-t border-outline-variant/80 select-none"
     >
-      <div
-        className={`grid items-center h-[64px] px-1 ${
-          role === "owner" ? "grid-cols-6" : "grid-cols-5"
-        }`}
-      >
+      <div className="grid grid-cols-5 items-center h-[64px] px-1">
         {tabs.map((tab) => {
           const isActive =
             activeTab === tab.id ||
@@ -91,11 +84,9 @@ export function BottomNav({
               ? { text: "text-[#1a5fb4]", pill: "bg-[#dff0ff]" }
               : tab.id === "orders"
                 ? { text: "text-[#a34400]", pill: "bg-[#ffe6cc]" }
-                : tab.id === "accounting"
-                  ? { text: "text-[#146e48]", pill: "bg-[#d8f7e6]" }
-                  : tab.id === "customers"
-                    ? { text: "text-[#855500]", pill: "bg-[#fff3b8]" }
-                    : { text: "text-primary", pill: "bg-primary-fixed" };
+                : tab.id === "customers"
+                  ? { text: "text-[#855500]", pill: "bg-[#fff3b8]" }
+                  : { text: "text-primary", pill: "bg-primary-fixed" };
           return (
             <button
               key={tab.id}

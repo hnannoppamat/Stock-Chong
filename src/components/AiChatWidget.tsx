@@ -24,7 +24,6 @@ interface AiChatWidgetProps {
   ownerName: string;
   lowStockCount: number;
   storeContext: string;
-  onOpenHelpGuide?: () => void;
 }
 
 function getHostname(uri: string): string {
@@ -114,7 +113,6 @@ export function AiChatWidget({
   ownerName,
   lowStockCount,
   storeContext,
-  onOpenHelpGuide,
 }: AiChatWidgetProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -373,22 +371,6 @@ export function AiChatWidget({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {onOpenHelpGuide && (
-                <button
-                  type="button"
-                  title="เปิดคู่มือเริ่มต้นใช้งานแอพ"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenHelpGuide();
-                  }}
-                  className="h-8 px-2.5 rounded-lg bg-white/50 hover:bg-white/75 text-on-primary text-[11.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <span className="material-symbols-outlined text-[16px]">
-                    menu_book
-                  </span>
-                  <span>คู่มือ</span>
-                </button>
-              )}
               {messages.length > 0 && (
                 <button
                   type="button"

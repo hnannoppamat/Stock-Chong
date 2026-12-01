@@ -13,7 +13,7 @@ interface OrderPaymentQrModalProps {
   ownerName: string;
   promptPayId: string;
   promptPayName: string;
-  isAlreadyRecordedInAccounting: boolean;
+  isAlreadyRecordedInAccounting?: boolean;
   onSavePromptPayConfig: (config: {
     promptPayId: string;
     promptPayName: string;
@@ -29,7 +29,7 @@ export function OrderPaymentQrModal({
   ownerName,
   promptPayId,
   promptPayName,
-  isAlreadyRecordedInAccounting,
+  isAlreadyRecordedInAccounting = false,
   onSavePromptPayConfig,
   onRecordPromptPayPayment,
   onNotify,

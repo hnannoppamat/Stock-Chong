@@ -17,7 +17,6 @@ interface MultiDeviceModalProps {
     products: number;
     orders: number;
     customers: number;
-    accounting: number;
   };
   onRenameDevice: (nextName: string) => void;
   onDisconnectCloud: () => void;
@@ -294,7 +293,7 @@ export function MultiDeviceModal({
             </div>
 
             {cloudRecordCounts && (
-              <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
+              <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
                 <div className="rounded-lg bg-surface-container-lowest py-1.5 px-1 border border-outline-variant/25">
                   <p className="font-bold text-on-surface tabular-nums">
                     {cloudRecordCounts.products}
@@ -312,12 +311,6 @@ export function MultiDeviceModal({
                     {cloudRecordCounts.customers}
                   </p>
                   <p className="text-[10px] text-on-surface-variant">ลูกค้า</p>
-                </div>
-                <div className="rounded-lg bg-surface-container-lowest py-1.5 px-1 border border-outline-variant/25">
-                  <p className="font-bold text-on-surface tabular-nums">
-                    {cloudRecordCounts.accounting}
-                  </p>
-                  <p className="text-[10px] text-on-surface-variant">บัญชี</p>
                 </div>
               </div>
             )}

@@ -57,7 +57,6 @@ interface OwnerAuthViewProps {
     products: number;
     orders: number;
     customers: number;
-    accounting: number;
     stockInRecords: number;
   };
   lastJsonBackupLabel?: string | null;
@@ -405,17 +404,13 @@ export function OwnerAuthView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          <span
-            className={`px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
-              role === "staff"
-                ? "bg-secondary-container text-on-secondary-container"
-                : "bg-primary-fixed text-on-primary-fixed"
-            }`}
-          >
-            {role === "staff" ? "สิทธิ์พนักงาน" : "สิทธิ์เจ้าของร้าน"}
-          </span>
-        </div>
+        {role === "owner" && (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <span className="px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 bg-primary-fixed text-on-primary-fixed">
+              เจ้าของร้าน
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Top Quick Buttons & Live Status Strip */}
@@ -1462,7 +1457,7 @@ export function OwnerAuthView({
               </div>
 
               {backupCounts && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <div className="rounded-lg bg-surface-container-low px-2.5 py-2 border border-outline-variant/30">
                     <p className="text-[10.5px] text-on-surface-variant">
                       สินค้า (products)
@@ -1487,19 +1482,11 @@ export function OwnerAuthView({
                       {backupCounts.customers.toLocaleString()}
                     </p>
                   </div>
-                  <div className="rounded-lg bg-surface-container-low px-2.5 py-2 border border-outline-variant/30">
-                    <p className="text-[10.5px] text-on-surface-variant">
-                      บัญชี (accounting)
-                    </p>
-                    <p className="text-[15px] font-bold text-on-surface tabular-nums">
-                      {backupCounts.accounting.toLocaleString()}
-                    </p>
-                  </div>
                 </div>
               )}
 
               <p className="text-[11.5px] text-on-surface-variant leading-relaxed">
-                ไฟล์สำรองรูปแบบ <span className="font-mono font-semibold text-on-surface">.json</span> รวมข้อมูลสินค้า ออเดอร์ ลูกค้า บัญชี
+                ไฟล์สำรองรูปแบบ <span className="font-mono font-semibold text-on-surface">.json</span> รวมข้อมูลสินค้า ออเดอร์ ลูกค้า
                 {backupCounts && backupCounts.stockInRecords > 0
                   ? ` และประวัติรับเข้าสต็อก (${backupCounts.stockInRecords.toLocaleString()} รายการ)`
                   : " และประวัติรับเข้าสต็อก"}{" "}
@@ -1528,74 +1515,6 @@ export function OwnerAuthView({
               </div>
             </div>
           )}
-
-          {/* Permission Summary Card */}
-          <div className="bg-surface-container-low rounded-xl p-4 flex flex-col gap-3">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[18px] text-primary">
-                verified_user
-              </span>
-              <h3 className="text-[16px] font-semibold text-on-surface">
-                สรุปสิทธิ์การใช้งาน
-              </h3>
-            </div>
-
-            <div className="flex flex-col gap-2.5">
-              <div
-                className={`bg-surface-container-lowest rounded-lg p-3.5 flex items-start gap-3 shadow-sm border ${
-                  role === "staff" ? "border-secondary/40" : "border-transparent"
-                }`}
-              >
-                <div className="w-8 h-8 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0 mt-0.5">
-                  <span className="material-symbols-outlined text-[18px]">
-                    qr_code_scanner
-                  </span>
-                </div>
-                <div className="flex flex-col min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[14px] font-semibold text-on-surface">
-                      สิทธิ์พนักงาน
-                    </span>
-                    {role === "staff" && (
-                      <span className="px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container text-[10px] font-semibold">
-                        กำลังใช้งาน
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[13px] text-on-surface-variant mt-0.5">
-                    เปิดใช้งานได้ทันทีโดยไม่ต้องใส่รหัส: เพิ่มสินค้า, จัดการออเดอร์, ถ่ายรูปยืนยันจัดส่ง (ซ่อนต้นทุนและเรทเงิน)
-                  </p>
-                </div>
-              </div>
-
-              <div
-                className={`bg-surface-container-lowest rounded-lg p-3.5 flex items-start gap-3 shadow-sm border ${
-                  role === "owner" ? "border-primary/40" : "border-transparent"
-                }`}
-              >
-                <div className="w-8 h-8 rounded-full bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0 mt-0.5">
-                  <span className="material-symbols-outlined text-[18px]">
-                    key
-                  </span>
-                </div>
-                <div className="flex flex-col min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[14px] font-semibold text-on-surface">
-                      สิทธิ์เจ้าของร้าน ({ownerName})
-                    </span>
-                    {role === "owner" && (
-                      <span className="px-2 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed text-[10px] font-semibold">
-                        กำลังใช้งาน
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[13px] text-on-surface-variant mt-0.5">
-                    ปลดล็อกด้วยรหัสผ่าน 4 หลัก: ตั้งค่าการเข้าสู่ระบบและเปลี่ยนรหัสผ่านร้าน, จัดการระบบบัญชีรายรับ-รายจ่าย, วิเคราะห์กำไรและต้นทุนจริง, อนุมัติ/แก้ไขจำนวนสต็อก และลบข้อมูลได้เต็มรูปแบบ
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </div>

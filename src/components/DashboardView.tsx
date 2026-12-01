@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  LiveActivityEvent,
   Order,
   OrderStatus,
   ProductItem,
@@ -23,16 +22,13 @@ interface DashboardViewProps {
   cloudStatus: "connected" | "connecting" | "local";
   onlineDevicesCount: number;
   liveLatencyMs: number | null;
-  liveEvents: LiveActivityEvent[];
   onOpenMultiDevice: () => void;
   onSyncNow: () => void;
   onQuickCreateOrder: () => void;
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
   onNavigateInventory: (filter?: "all" | "low") => void;
   onNavigateOrdersWithTab: (tab: OrderStatus) => void;
-  onNavigateAccounting: () => void;
   onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
-  onOpenAddProduct: () => void;
   onSelectProductForEdit: (product: ProductItem) => void;
   onConfirmPack: (orderId: string) => void;
   onMarkReadyToShip: (orderId: string) => void;
@@ -47,63 +43,6 @@ interface DashboardViewProps {
   onSendLowStockPushNow: () => void;
 }
 
-function formatRelativeTimeTh(ts: number, nowMs: number): string {
-  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
-  if (diffSec < 15) return "เมื่อสักครู่";
-  if (diffSec < 60) return `${diffSec} วิที่แล้ว`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} นาทีที่แล้ว`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} ชม.ที่แล้ว`;
-  return new Date(ts).toLocaleTimeString("th-TH", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function getActivityIcon(cat: LiveActivityEvent["category"]): {
-  icon: string;
-  boxClass: string;
-} {
-  switch (cat) {
-    case "order":
-      return {
-        icon: "shopping_bag",
-        boxClass: "bg-primary-fixed text-primary",
-      };
-    case "stock":
-      return {
-        icon: "inventory_2",
-        boxClass: "bg-secondary-container text-on-secondary-container",
-      };
-    case "accounting":
-      return {
-        icon: "account_balance_wallet",
-        boxClass: "bg-tertiary-fixed text-on-tertiary-fixed",
-      };
-    case "approval":
-      return {
-        icon: "verified_user",
-        boxClass: "bg-error-container text-error",
-      };
-    case "cloud":
-      return {
-        icon: "cloud_done",
-        boxClass: "bg-primary-fixed text-primary",
-      };
-    case "customer":
-      return {
-        icon: "person",
-        boxClass: "bg-surface-container text-on-surface-variant",
-      };
-    default:
-      return {
-        icon: "bolt",
-        boxClass: "bg-surface-container text-on-surface-variant",
-      };
-  }
-}
-
 export function DashboardView({
   role,
   products,
@@ -114,16 +53,13 @@ export function DashboardView({
   cloudStatus,
   onlineDevicesCount,
   liveLatencyMs,
-  liveEvents,
   onOpenMultiDevice,
   onSyncNow,
   onQuickCreateOrder,
   onQuickCreateOrderForProduct,
   onNavigateInventory,
   onNavigateOrdersWithTab,
-  onNavigateAccounting,
   onOpenStockIn,
-  onOpenAddProduct,
   onSelectProductForEdit,
   onConfirmPack,
   onMarkReadyToShip,
@@ -141,11 +77,13 @@ export function DashboardView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expandLowStockBanner, setExpandLowStockBanner] = useState(false);
 
-  // Update relative timestamps smoothly while viewing real-time feed
+  // Update overdue order timers periodically while visible
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 15_000);
+      if (document.visibilityState === "visible") {
+        setNowMs(Date.now());
+      }
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -157,12 +95,6 @@ export function DashboardView({
       const ratioB = b.lowThreshold > 0 ? b.stock / b.lowThreshold : 0;
       return ratioA - ratioB;
     });
-
-  // Show priority items (low stock first, then top inventory items) as a quick snapshot
-  const previewProducts = [
-    ...lowStockItems,
-    ...products.filter((p) => p.stock >= p.lowThreshold),
-  ].slice(0, 4);
 
   const handleSyncClick = () => {
     setSyncing(true);
@@ -487,7 +419,6 @@ export function DashboardView({
         onMarkReadyToShip={onMarkReadyToShip}
         onOpenPaymentQr={onOpenPaymentQr}
         onOpenShareOrder={onOpenShareOrder}
-        onNavigateAccounting={onNavigateAccounting}
         onQuickCreateOrder={onQuickCreateOrder}
         onFilterLowStockInInventory={() => onNavigateInventory("low")}
         onDeleteOrder={onDeleteOrder}
@@ -499,212 +430,9 @@ export function DashboardView({
         orders={orders}
         role={role}
         onQuickCreateOrder={onQuickCreateOrder}
-        onNavigateAccounting={onNavigateAccounting}
       />
 
-      {/* Real-Time Multi-Device Activity Feed */}
-      <section
-        aria-label="ความเคลื่อนไหวเรียลไทม์ทุกเครื่อง"
-        className="w-full"
-      >
-        {/* Live Activity Feed (Real WebSocket & Google Cloud Events) */}
-        <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 flex items-center gap-2">
-              <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                  isRealtimeActive
-                    ? "bg-[#16a34a] animate-pulse"
-                    : "bg-outline-variant"
-                }`}
-              />
-              <div className="min-w-0">
-                <h2 className="text-[15px] font-bold text-on-surface tracking-tight truncate">
-                  ความเคลื่อนไหวสดทุกเครื่อง (Real-Time)
-                </h2>
-                <p className="text-[11px] text-on-surface-variant tabular-nums">
-                  เชื่อมต่อ {onlineDevicesCount} เครื่อง
-                  {cloudStatus === "connected"
-                    ? " · ซิงก์คลาวด์อัตโนมัติ"
-                    : " · อัปเดตทันทีผ่าน WebSocket"}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenMultiDevice}
-              className="h-8 px-2.5 rounded-lg bg-[#ffe6cc] hover:bg-[#ffd9b3] border border-[#f5b37a] text-[#8f3b00] text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            >
-              <span className="material-symbols-outlined text-[15px]">
-                devices
-              </span>
-              <span>จัดการเครื่อง</span>
-            </button>
-          </div>
-
-          {liveEvents.length === 0 ? (
-            <div className="rounded-lg bg-surface-container-low/65 px-4 py-5 text-center flex flex-col items-center gap-1">
-              <span className="material-symbols-outlined text-[22px] text-primary">
-                sensors
-              </span>
-              <p className="text-[13px] font-semibold text-on-surface">
-                พร้อมรับข้อมูลเรียลไทม์แล้ว
-              </p>
-              <p className="text-[11px] text-on-surface-variant">
-                เมื่อมีการสร้างออเดอร์ แพ็คของ ปรับสต็อก หรือบันทึกบัญชีจากเครื่องใดก็ตาม รายการจะเด้งขึ้นที่นี่ทันที
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-col divide-y divide-surface-container max-h-[210px] overflow-y-auto pr-1">
-              {liveEvents.slice(0, 8).map((ev) => {
-                const meta = getActivityIcon(ev.category);
-                return (
-                  <div
-                    key={ev.id}
-                    className="py-2 first:pt-0.5 last:pb-0.5 flex items-center gap-2.5"
-                  >
-                    <div
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${meta.boxClass}`}
-                    >
-                      <span className="material-symbols-outlined text-[16px]">
-                        {meta.icon}
-                      </span>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[12px] font-medium text-on-surface truncate">
-                        {ev.summary}
-                      </p>
-                      <p className="text-[10px] text-on-surface-variant truncate">
-                        {ev.deviceName}
-                        {ev.source === "cloud" ? " · Cloud" : " · Live"}
-                      </p>
-                    </div>
-                    <span className="text-[10px] font-semibold text-on-surface-variant tabular-nums whitespace-nowrap shrink-0">
-                      {formatRelativeTimeTh(ev.timestamp, nowMs)}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Quick Warehouse Preview Section with Direct Link to Dedicated Inventory Page */}
-      <section className="flex flex-col gap-3 pt-2 border-t border-outline-variant/35">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div>
-            <h2 className="text-[16px] font-bold text-on-surface tracking-tight">
-              ภาพรวมสินค้าในคลังล่าสุด
-            </h2>
-            <p className="text-[12px] text-on-surface-variant tabular-nums">
-              ทั้งหมด {products.length} รายการ ({totalUnits.toLocaleString()}{" "}
-              ชิ้น)
-              {lowStockItems.length > 0
-                ? ` · ต้องสั่งเติม ${lowStockItems.length} รายการ`
-                : " · สต็อกทุกรายการอยู่ในเกณฑ์ปกติ"}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenAddProduct}
-              className="h-9 px-3 rounded-lg bg-secondary-container/85 border border-secondary/30 text-on-secondary-container hover:bg-secondary-container text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <span className="material-symbols-outlined text-[16px]">
-                add
-              </span>
-              <span>เพิ่มสินค้า</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateInventory("all")}
-              className="h-9 px-3.5 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <span>ไปหน้าคลังสินค้าทั้งหมด</span>
-              <span className="material-symbols-outlined text-[16px]">
-                arrow_forward
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {previewProducts.length === 0 ? (
-          <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl p-8 text-center flex flex-col items-center gap-2">
-            <span className="material-symbols-outlined text-[32px] text-on-surface-variant">
-              inventory_2
-            </span>
-            <p className="text-[14px] font-semibold text-on-surface">
-              ยังไม่มีสินค้าในคลัง
-            </p>
-            <button
-              type="button"
-              onClick={onOpenAddProduct}
-              className="mt-1 h-9 px-4 rounded-lg bg-primary text-on-primary text-[12px] font-semibold cursor-pointer"
-            >
-              + เพิ่มสินค้าชิ้นแรก
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {previewProducts.map((product) => {
-              const isLow = product.stock < product.lowThreshold;
-              const isOut = product.stock <= 0;
-              return (
-                <article
-                  key={product.id}
-                  onClick={() => onSelectProductForEdit(product)}
-                  className={`bg-surface-container-lowest rounded-xl p-3.5 flex items-center gap-3 transition-all cursor-pointer ${
-                    isLow
-                      ? "border border-primary/60 hover:shadow-md"
-                      : "border border-outline-variant/40 hover:shadow-sm"
-                  }`}
-                >
-                  <ResilientImage
-                    src={product.imageUrl}
-                    alt={product.name}
-                    className="w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[14px] font-semibold text-on-surface truncate">
-                      {product.name}
-                    </p>
-                    <p className="text-[11px] text-on-surface-variant tabular-nums truncate mt-0.5">
-                      {product.sku} · {product.category}
-                    </p>
-                    <div className="flex items-center gap-2 mt-1 text-[12px] tabular-nums">
-                      <span
-                        className={`font-bold ${
-                          isOut
-                            ? "text-error"
-                            : isLow
-                              ? "text-primary"
-                              : "text-secondary"
-                        }`}
-                      >
-                        คงเหลือ {product.stock} ชิ้น
-                      </span>
-                      <span className="text-on-surface-variant text-[11px]">
-                        / ขั้นต่ำ {product.lowThreshold}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-[14px] font-bold text-primary tabular-nums">
-                      ฿{product.sellPriceThb.toLocaleString()}
-                    </p>
-                    <span className="text-[11px] text-on-surface-variant">
-                      แตะแก้ไข
-                    </span>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Floating Quick Action Buttons */}
+      {/* Floating Quick Action Button */}
       <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 flex items-center gap-1.5">
         <button
           type="button"
@@ -716,19 +444,6 @@ export function DashboardView({
           </span>
           <span>คลังสินค้า</span>
         </button>
-
-        {role === "owner" && (
-          <button
-            type="button"
-            onClick={onNavigateAccounting}
-            className="h-11 px-4 rounded-full bg-primary text-on-primary shadow-xl flex items-center gap-1.5 text-[12px] font-semibold transition-transform active:scale-95 hover:bg-primary-dim cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[18px]">
-              account_balance_wallet
-            </span>
-            <span>ระบบบัญชี</span>
-          </button>
-        )}
       </div>
     </div>
   );
