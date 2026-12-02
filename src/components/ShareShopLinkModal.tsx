@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import QRCode from "qrcode";
 import { PublicShopCatalog, RoleMode } from "../types";
 import {
   buildShopOrderUrl,
@@ -46,11 +45,14 @@ export function ShareShopLinkModal({
 
   useEffect(() => {
     let active = true;
-    void QRCode.toDataURL(shopUrl, {
-      width: 280,
-      margin: 2,
-      color: { dark: "#1e293b", light: "#ffffff" },
-    })
+    void import("qrcode")
+      .then(({ default: QRCode }) =>
+        QRCode.toDataURL(shopUrl, {
+          width: 280,
+          margin: 2,
+          color: { dark: "#1e293b", light: "#ffffff" },
+        })
+      )
       .then((url) => {
         if (active) setQrDataUrl(url);
       })
@@ -143,12 +145,12 @@ export function ShareShopLinkModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-white border border-outline-variant/50 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-lg bg-white border border-outline-variant/50 rounded-t-2xl sm:rounded-2xl shadow-md overflow-hidden flex flex-col max-h-[92vh]"
       >
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2">
@@ -274,6 +276,8 @@ export function ShareShopLinkModal({
               <img
                 src={qrDataUrl}
                 alt="QR Code สั่งซื้อสินค้า"
+                loading="lazy"
+                decoding="async"
                 className="w-24 h-24 rounded-xl border border-outline-variant/40 bg-white p-1 shrink-0"
               />
               <div className="min-w-0 flex-1 flex flex-col gap-1.5">

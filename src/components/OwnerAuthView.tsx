@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { FIREBASE_AUTH_PROVIDERS_URL } from "../firebase";
 import {
   RoleMode,
@@ -48,9 +48,7 @@ interface OwnerAuthViewProps {
     newPassword: string
   ) => Promise<PasswordActionResult>;
   isSyncingCloudAll?: boolean;
-  liveStatus: "connected" | "connecting" | "reconnecting" | "offline";
-  onlineDevicesCount: number;
-  onOpenMultiDevice: () => void;
+  onRefreshCloudData: () => void;
   onDisconnectCloud: () => void;
   onSyncAllToCloud?: () => void;
   backupCounts?: {
@@ -65,7 +63,7 @@ interface OwnerAuthViewProps {
   onInstallApp?: () => void;
 }
 
-export function OwnerAuthView({
+export const OwnerAuthView = memo(function OwnerAuthView({
   role,
   ownerName,
   onUpdateOwnerName,
@@ -92,9 +90,7 @@ export function OwnerAuthView({
   cloudUserName,
   onChangeLoginPassword,
   isSyncingCloudAll = false,
-  liveStatus,
-  onlineDevicesCount,
-  onOpenMultiDevice,
+  onRefreshCloudData,
   onDisconnectCloud,
   onSyncAllToCloud,
   backupCounts,
@@ -1297,6 +1293,8 @@ export function OwnerAuthView({
               <img
                 src="/icon.svg"
                 alt="DénewStock"
+                loading="lazy"
+                decoding="async"
                 className="w-11 h-11 rounded-xl border border-outline-variant/40 shadow-xs shrink-0"
               />
               <div className="min-w-0">
@@ -1351,46 +1349,46 @@ export function OwnerAuthView({
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-[15px] font-bold text-on-surface">
-                    ใช้งานพร้อมกันหลายเครื่อง &amp; ซิงก์คลาวด์
+                    ซิงก์คลาวด์ Firebase หลายเครื่อง
                   </h3>
                   <p className="text-[12px] text-on-surface-variant truncate">
-                    {liveStatus === "connected"
-                      ? `ออนไลน์สด ${onlineDevicesCount} เครื่อง · บัญชี ${cloudUserEmail || "ร้านค้า"}`
-                      : cloudStatus === "connected"
-                        ? `เชื่อมต่อคลาวด์แล้ว (${cloudUserEmail || "Firebase Cloud"})`
-                        : "กำลังเชื่อมต่อซิงก์เรียลไทม์หลายเครื่อง..."}
+                    {cloudStatus === "connected"
+                      ? `เชื่อมต่อคลาวด์แล้ว (${cloudUserEmail || "Firebase Cloud"})`
+                      : cloudStatus === "connecting"
+                        ? "กำลังเชื่อมต่อ Firebase..."
+                        : "โหมดออฟไลน์ชั่วคราว (ซิงก์อัตโนมัติเมื่อต่อเน็ต)"}
                   </p>
                 </div>
               </div>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0 ${
-                  liveStatus === "connected" || cloudStatus === "connected"
+                  cloudStatus === "connected"
                     ? "bg-secondary-container text-on-secondary-container"
                     : "bg-surface-container text-on-surface-variant"
                 }`}
               >
-                {liveStatus === "connected"
-                  ? `สด · ${onlineDevicesCount} เครื่อง`
-                  : cloudStatus === "connected"
-                    ? "คลาวด์"
-                    : "กำลังเชื่อม"}
+                {cloudStatus === "connected"
+                  ? "คลาวด์สด"
+                  : cloudStatus === "connecting"
+                    ? "กำลังเชื่อม"
+                    : "ออฟไลน์"}
               </span>
             </div>
 
             <p className="text-[12px] text-on-surface-variant leading-relaxed">
-              ข้อมูลชุดนี้ถูกล็อกเฉพาะบัญชีเดียวกัน ({cloudUserEmail || "บัญชีร้าน"}) เมื่อเปิดบนเครื่องอื่นให้เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่านเดียวกัน จะเห็นข้อมูลสต็อก ออเดอร์ การแพ็ค และบัญชีชุดเดียวกันแบบเรียลไทม์ทันที
+              ข้อมูลชุดนี้ถูกล็อกเฉพาะบัญชีเดียวกัน ({cloudUserEmail || "บัญชีร้าน"}) เมื่อเปิดบนเครื่องอื่นให้เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่านเดียวกัน สต็อกและออเดอร์จะซิงก์ผ่าน Firebase อัตโนมัติทันที
             </p>
 
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={onOpenMultiDevice}
+                onClick={onRefreshCloudData}
                 className="h-10 px-4 rounded-xl bg-secondary text-on-secondary hover:opacity-90 text-[13px] font-semibold flex items-center gap-1.5 shadow-sm transition-opacity cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">
-                  devices
+                  sync
                 </span>
-                <span>ดูเครื่องที่ออนไลน์ / คัดลอกลิงก์เชิญ</span>
+                <span>ดึงข้อมูลล่าสุดจาก Firebase</span>
               </button>
 
               {cloudStatus === "connected" && (
@@ -1518,4 +1516,4 @@ export function OwnerAuthView({
       </div>
     </div>
   );
-}
+});

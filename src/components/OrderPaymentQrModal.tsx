@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import QRCode from "qrcode";
 import { Order, ProductItem, RoleMode } from "../types";
 import { resolveOrderItemImage } from "../utils/orderItemImage";
 import {
@@ -88,15 +87,18 @@ export function OrderPaymentQrModal({
       return;
     }
     setQrError("");
-    QRCode.toDataURL(qrPayload, {
-      errorCorrectionLevel: "M",
-      margin: 2,
-      width: 320,
-      color: {
-        dark: "#0f172a",
-        light: "#ffffff",
-      },
-    })
+    import("qrcode")
+      .then(({ default: QRCode }) =>
+        QRCode.toDataURL(qrPayload, {
+          errorCorrectionLevel: "M",
+          margin: 2,
+          width: 320,
+          color: {
+            dark: "#0f172a",
+            light: "#ffffff",
+          },
+        })
+      )
       .then((url) => {
         if (active) setQrDataUrl(url);
       })
@@ -279,11 +281,11 @@ export function OrderPaymentQrModal({
       role="dialog"
       aria-modal="true"
       aria-label={`QR ชำระเงินออเดอร์ ${order.id}`}
-      className="fixed inset-0 z-50 bg-inverse-surface/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md max-h-[92vh] bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl border border-outline-variant/50 flex flex-col overflow-hidden"
+        className="w-full sm:max-w-md max-h-[92vh] bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md border border-outline-variant/50 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Thai QR Brand Header */}
@@ -487,6 +489,8 @@ export function OrderPaymentQrModal({
                     <img
                       src={qrDataUrl}
                       alt={`PromptPay QR สำหรับออเดอร์ ${order.id}`}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-contain"
                     />
                   ) : (

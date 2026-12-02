@@ -42,7 +42,7 @@ export class ErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="min-h-[100dvh] bg-surface text-on-surface flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-surface-container-lowest rounded-2xl p-6 shadow-lg border border-outline-variant/40 flex flex-col gap-4 text-center">
+          <div className="max-w-md w-full bg-surface-container-lowest rounded-2xl p-6 shadow-md border border-outline-variant/40 flex flex-col gap-4 text-center">
             <div className="w-12 h-12 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[26px]">error</span>
             </div>

@@ -1,11 +1,21 @@
-import { ReactNode, useMemo, useState } from "react";
+import {
+  memo,
+  ReactNode,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   AccountingEntry,
   RoleMode,
   StockInRecord,
   StockInRecordItem,
 } from "../types";
+import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
+
+const HISTORY_PER_PAGE = 20;
 
 interface StockInHistoryViewProps {
   role: RoleMode;
@@ -136,7 +146,7 @@ function csvCell(val: string | number | undefined): string {
   return s;
 }
 
-export function StockInHistoryView({
+export const StockInHistoryView = memo(function StockInHistoryView({
   role,
   records,
   accountingEntries,
@@ -147,6 +157,9 @@ export function StockInHistoryView({
 }: StockInHistoryViewProps) {
   const isOwner = role === "owner";
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [billPage, setBillPage] = useState(1);
+  const [rowPage, setRowPage] = useState(1);
   const [datePreset, setDatePreset] = useState<DateRangePreset>("all");
   const [customStartDate, setCustomStartDate] = useState<string>(() =>
     getOffsetIso(30)
@@ -217,7 +230,7 @@ export function StockInHistoryView({
     const today = getTodayIso();
     const sevenDaysAgo = getOffsetIso(6);
     const thirtyDaysAgo = getOffsetIso(29);
-    const tokens = searchQuery
+    const tokens = deferredSearchQuery
       .trim()
       .toLowerCase()
       .split(/\s+/)
@@ -272,14 +285,14 @@ export function StockInHistoryView({
     datePreset,
     customStartDate,
     customEndDate,
-    searchQuery,
+    deferredSearchQuery,
     sortOrder,
     isOwner,
   ]);
 
   // Flat rows for "ตามรายการสินค้า" lookup view
   const flatItemRows = useMemo(() => {
-    const tokens = searchQuery
+    const tokens = deferredSearchQuery
       .trim()
       .toLowerCase()
       .split(/\s+/)
@@ -313,7 +326,30 @@ export function StockInHistoryView({
     }
 
     return rows;
-  }, [filteredRecords, searchQuery]);
+  }, [filteredRecords, deferredSearchQuery]);
+
+  useEffect(() => {
+    setBillPage(1);
+    setRowPage(1);
+  }, [deferredSearchQuery, datePreset, customStartDate, customEndDate, sortOrder, viewMode]);
+
+  const safeBillPage = Math.min(
+    billPage,
+    Math.max(1, Math.ceil(filteredRecords.length / HISTORY_PER_PAGE))
+  );
+  const pagedRecords = useMemo(() => {
+    const start = (safeBillPage - 1) * HISTORY_PER_PAGE;
+    return filteredRecords.slice(start, start + HISTORY_PER_PAGE);
+  }, [filteredRecords, safeBillPage]);
+
+  const safeRowPage = Math.min(
+    rowPage,
+    Math.max(1, Math.ceil(flatItemRows.length / HISTORY_PER_PAGE))
+  );
+  const pagedFlatItemRows = useMemo(() => {
+    const start = (safeRowPage - 1) * HISTORY_PER_PAGE;
+    return flatItemRows.slice(start, start + HISTORY_PER_PAGE);
+  }, [flatItemRows, safeRowPage]);
 
   const totalFilteredUnits = useMemo(
     () => filteredRecords.reduce((sum, r) => sum + r.totalUnits, 0),
@@ -801,9 +837,16 @@ export function StockInHistoryView({
           )}
         </div>
       ) : viewMode === "by_bill" ? (
-        /* Bill-by-Bill Cards View */
+        /* Bill-by-Bill Cards View (Paginated 20/page) */
         <div className="flex flex-col gap-3">
-          {filteredRecords.map((rec) => {
+          <PaginationBar
+            currentPage={safeBillPage}
+            totalItems={filteredRecords.length}
+            pageSize={HISTORY_PER_PAGE}
+            itemLabel="บิล"
+            onPageChange={setBillPage}
+          />
+          {pagedRecords.map((rec) => {
             const isCollapsed = collapsedBillIds.has(rec.id);
             return (
               <article
@@ -1118,9 +1161,24 @@ export function StockInHistoryView({
               </article>
             );
           })}
+          <PaginationBar
+            currentPage={safeBillPage}
+            totalItems={filteredRecords.length}
+            pageSize={HISTORY_PER_PAGE}
+            itemLabel="บิล"
+            onPageChange={setBillPage}
+          />
         </div>
       ) : (
-        /* Flat Item Lookup Table View ("ตามรายการสินค้า") */
+        /* Flat Item Lookup Table View ("ตามรายการสินค้า", Paginated 20/page) */
+        <div className="flex flex-col gap-3">
+        <PaginationBar
+          currentPage={safeRowPage}
+          totalItems={flatItemRows.length}
+          pageSize={HISTORY_PER_PAGE}
+          itemLabel="รายการ"
+          onPageChange={setRowPage}
+        />
         <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-2xl overflow-hidden shadow-xs">
           <div className="px-4 py-3 bg-surface-container-low/50 border-b border-outline-variant/30 flex items-center justify-between gap-2 flex-wrap">
             <span className="text-[13px] font-bold text-on-surface flex items-center gap-1.5">
@@ -1166,7 +1224,7 @@ export function StockInHistoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant/20 text-[12.5px]">
-                {flatItemRows.map(({ rowKey, record, item }) => {
+                {pagedFlatItemRows.map(({ rowKey, record, item }) => {
                   const lineCost =
                     item.unitCostThb !== undefined
                       ? item.unitCostThb * item.quantity
@@ -1273,16 +1331,24 @@ export function StockInHistoryView({
             </table>
           </div>
         </div>
+        <PaginationBar
+          currentPage={safeRowPage}
+          totalItems={flatItemRows.length}
+          pageSize={HISTORY_PER_PAGE}
+          itemLabel="รายการ"
+          onPageChange={setRowPage}
+        />
+        </div>
       )}
 
       {/* Receipt Image Lightbox Modal */}
       {previewReceipt && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
           onClick={() => setPreviewReceipt(null)}
         >
           <div
-            className="bg-surface-container-lowest rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl border border-outline-variant/50"
+            className="bg-surface-container-lowest rounded-2xl max-w-2xl w-full overflow-hidden shadow-md border border-outline-variant/50"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b border-outline-variant/35 flex items-center justify-between gap-2">
@@ -1319,4 +1385,4 @@ export function StockInHistoryView({
       )}
     </div>
   );
-}
+});

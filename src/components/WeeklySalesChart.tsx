@@ -1,17 +1,4 @@
-import { useMemo, useState } from "react";
-import {
-  Area,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ComposedChart,
-  Legend,
-  Line,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { memo, useMemo, useState } from "react";
 import { Order } from "../types";
 
 interface WeeklySalesChartProps {
@@ -42,6 +29,13 @@ function toDateKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+function formatCompactBaht(value: number): string {
+  if (value <= 0) return "฿0";
+  if (value >= 1_000_000) return `฿${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1000) return `฿${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}k`;
+  return `฿${Math.round(value).toLocaleString()}`;
+}
+
 function isWalkInOrder(order: Order): boolean {
   if (order.orderType === "walk_in") return true;
   if (order.orderType === "delivery") return false;
@@ -50,13 +44,14 @@ function isWalkInOrder(order: Order): boolean {
   return false;
 }
 
-export function WeeklySalesChart({
+export const WeeklySalesChart = memo(function WeeklySalesChart({
   orders,
   onOpenCreateOrder,
 }: WeeklySalesChartProps) {
   const [chartMode, setChartMode] = useState<ChartMode>("revenue");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
-  const { dailyData, summary } = useMemo(() => {
+  const { dailyData, summary, maxTotalSales, maxOrderCount } = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -101,7 +96,9 @@ export function WeeklySalesChart({
         ? new Date(order.createdAtMillis)
         : today;
       const key = toDateKey(orderDate);
-      const target = bucketByKey.get(key) ?? (order.createdAtMillis ? undefined : bucketByKey.get(todayKey));
+      const target =
+        bucketByKey.get(key) ??
+        (order.createdAtMillis ? undefined : bucketByKey.get(todayKey));
       if (!target) return;
 
       const amount = Number(order.totalThb || 0);
@@ -130,11 +127,18 @@ export function WeeklySalesChart({
       null
     );
 
+    const highestOrders = buckets.reduce(
+      (max, cur) => (cur.orderCount > max ? cur.orderCount : max),
+      0
+    );
+
     const avgOrderValue =
       totalOrders7d > 0 ? Math.round(totalRevenue7d / totalOrders7d) : 0;
 
     return {
       dailyData: buckets,
+      maxTotalSales: peakDay && peakDay.totalSales > 0 ? peakDay.totalSales : 1,
+      maxOrderCount: highestOrders > 0 ? highestOrders : 1,
       summary: {
         totalRevenue7d,
         totalOrders7d,
@@ -147,6 +151,14 @@ export function WeeklySalesChart({
       },
     };
   }, [orders]);
+
+  const activeBucket = useMemo(() => {
+    if (selectedKey) {
+      const found = dailyData.find((d) => d.dateKey === selectedKey);
+      if (found) return found;
+    }
+    return dailyData[dailyData.length - 1] ?? null;
+  }, [dailyData, selectedKey]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -201,7 +213,7 @@ export function WeeklySalesChart({
         </div>
       </div>
 
-      {/* Main Recharts Card */}
+      {/* Main Lightweight HTML/CSS Chart Card */}
       <div className="bg-surface-container-lowest rounded-2xl p-4 sm:p-5 border border-outline-variant/40 flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -274,163 +286,204 @@ export function WeeklySalesChart({
             </button>
           </div>
         ) : (
-          <div className="w-full h-[300px] sm:h-[340px]">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="flex flex-col gap-3">
+            {/* Selected Day Inspector */}
+            {activeBucket && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-container-low border border-outline-variant/35 px-3 py-2 text-[12px] tabular-nums">
+                <span className="font-bold text-on-surface">
+                  {activeBucket.fullDateLabel}
+                </span>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-on-surface-variant">
+                  <span>
+                    รวม{" "}
+                    <strong className="text-on-surface font-bold">
+                      ฿{activeBucket.totalSales.toLocaleString()}
+                    </strong>
+                  </span>
+                  <span>
+                    Walk-in{" "}
+                    <strong className="text-secondary font-bold">
+                      ฿{activeBucket.walkInSales.toLocaleString()}
+                    </strong>
+                  </span>
+                  <span>
+                    ส่งของ{" "}
+                    <strong className="text-primary font-bold">
+                      ฿{activeBucket.deliverySales.toLocaleString()}
+                    </strong>
+                  </span>
+                  <span>
+                    <strong className="text-[#0c8276] font-bold">
+                      {activeBucket.orderCount}
+                    </strong>{" "}
+                    ออเดอร์
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Bar Chart Area */}
+            <div className="relative pt-4 pb-1">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-4 bottom-8 flex flex-col justify-between"
+              >
+                <div className="border-t border-dashed border-outline-variant/45 w-full" />
+                <div className="border-t border-dashed border-outline-variant/35 w-full" />
+                <div className="border-t border-outline-variant/55 w-full" />
+              </div>
+
               {chartMode === "revenue" ? (
-                <BarChart
-                  data={dailyData}
-                  margin={{ top: 12, right: 12, left: 0, bottom: 4 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="4 4"
-                    vertical={false}
-                    stroke="#e2e8f0"
-                  />
-                  <XAxis
-                    dataKey="dayLabel"
-                    tick={{ fill: "#59677b", fontSize: 12 }}
-                    axisLine={{ stroke: "#e2e8f0" }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fill: "#59677b", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v: number) =>
-                      v >= 1000 ? `฿${(v / 1000).toFixed(1)}k` : `฿${v}`
-                    }
-                  />
-                  <Tooltip
-                    cursor={{ fill: "rgba(255, 227, 122, 0.28)" }}
-                    contentStyle={{
-                      backgroundColor: "#ffffff",
-                      borderColor: "#e2e8f0",
-                      borderRadius: "12px",
-                      boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)",
-                      fontSize: "12px",
-                      color: "#1e293b",
-                    }}
-                    formatter={(value: unknown, name: unknown) => [
-                      `฿${Number(value || 0).toLocaleString()}`,
-                      String(name),
-                    ]}
-                    labelFormatter={(_, payload) =>
-                      payload?.[0]?.payload?.fullDateLabel || ""
-                    }
-                  />
-                  <Legend
-                    wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }}
-                  />
-                  <Bar
-                    dataKey="deliverySales"
-                    name="ส่งของ (จัดส่ง)"
-                    stackId="sales"
-                    fill="#ffa06b"
-                    radius={[0, 0, 0, 0]}
-                    maxBarSize={42}
-                  />
-                  <Bar
-                    dataKey="walkInSales"
-                    name="Walk-in (หน้าร้าน)"
-                    stackId="sales"
-                    fill="#82caff"
-                    stroke="#286fd1"
-                    strokeWidth={1}
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={42}
-                  />
-                </BarChart>
+                <div className="relative grid grid-cols-7 gap-1.5 sm:gap-3 items-end h-[220px] sm:h-[250px]">
+                  {dailyData.map((row) => {
+                    const totalPct =
+                      row.totalSales > 0
+                        ? Math.max(8, Math.round((row.totalSales / maxTotalSales) * 100))
+                        : 0;
+                    const walkInSharePct =
+                      row.totalSales > 0
+                        ? Math.round((row.walkInSales / row.totalSales) * 100)
+                        : 0;
+                    const deliverySharePct = Math.max(0, 100 - walkInSharePct);
+                    const isSelected = activeBucket?.dateKey === row.dateKey;
+
+                    return (
+                      <button
+                        key={row.dateKey}
+                        type="button"
+                        onClick={() => setSelectedKey(row.dateKey)}
+                        className={`group flex flex-col items-center justify-end h-full rounded-lg px-0.5 pt-1 pb-0.5 transition-colors cursor-pointer ${
+                          isSelected
+                            ? "bg-primary-fixed/30"
+                            : "hover:bg-surface-container-low/70"
+                        }`}
+                      >
+                        <span className="text-[10px] sm:text-[11px] font-semibold text-on-surface-variant tabular-nums mb-1 truncate max-w-full">
+                          {row.totalSales > 0 ? formatCompactBaht(row.totalSales) : "–"}
+                        </span>
+                        <div className="w-full flex-1 flex items-end justify-center">
+                          {row.totalSales > 0 ? (
+                            <div
+                              className={`w-full max-w-[40px] rounded-t-md overflow-hidden flex flex-col justify-end ${
+                                isSelected ? "ring-2 ring-primary/50" : ""
+                              }`}
+                              style={{ height: `${totalPct}%` }}
+                            >
+                              {row.walkInSales > 0 && (
+                                <div
+                                  className="w-full bg-[#82caff] border-b border-[#286fd1]/30"
+                                  style={{ height: `${walkInSharePct}%` }}
+                                />
+                              )}
+                              {row.deliverySales > 0 && (
+                                <div
+                                  className="w-full bg-[#ffa06b]"
+                                  style={{ height: `${deliverySharePct}%` }}
+                                />
+                              )}
+                            </div>
+                          ) : (
+                            <div className="w-full max-w-[40px] h-1 rounded-t bg-outline-variant/35" />
+                          )}
+                        </div>
+                        <span
+                          className={`mt-1.5 text-[10px] sm:text-[11.5px] truncate max-w-full ${
+                            isSelected
+                              ? "font-bold text-on-surface"
+                              : "font-medium text-on-surface-variant"
+                          }`}
+                        >
+                          {row.dayLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               ) : (
-                <ComposedChart
-                  data={dailyData}
-                  margin={{ top: 12, right: 12, left: 0, bottom: 4 }}
-                >
-                  <defs>
-                    <linearGradient
-                      id="pastelRoseMintArea"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop offset="5%" stopColor="#ff9e66" stopOpacity={0.36} />
-                      <stop offset="50%" stopColor="#ffe37a" stopOpacity={0.24} />
-                      <stop offset="95%" stopColor="#d4f7e4" stopOpacity={0.14} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid
-                    strokeDasharray="4 4"
-                    vertical={false}
-                    stroke="#e2e8f0"
-                  />
-                  <XAxis
-                    dataKey="dayLabel"
-                    tick={{ fill: "#59677b", fontSize: 12 }}
-                    axisLine={{ stroke: "#e2e8f0" }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    yAxisId="left"
-                    tick={{ fill: "#59677b", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v: number) =>
-                      v >= 1000 ? `฿${(v / 1000).toFixed(1)}k` : `฿${v}`
-                    }
-                  />
-                  <YAxis
-                    yAxisId="right"
-                    orientation="right"
-                    allowDecimals={false}
-                    tick={{ fill: "#15805d", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#ffffff",
-                      borderColor: "#e2e8f0",
-                      borderRadius: "12px",
-                      boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)",
-                      fontSize: "12px",
-                      color: "#1e293b",
-                    }}
-                    formatter={(value: unknown, name: unknown) => {
-                      const num = Number(value || 0);
-                      const label = String(name);
-                      return label.includes("ออเดอร์")
-                        ? [`${num} ออเดอร์`, label]
-                        : [`฿${num.toLocaleString()}`, label];
-                    }}
-                    labelFormatter={(_, payload) =>
-                      payload?.[0]?.payload?.fullDateLabel || ""
-                    }
-                  />
-                  <Legend
-                    wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }}
-                  />
-                  <Area
-                    yAxisId="left"
-                    type="monotone"
-                    dataKey="totalSales"
-                    name="ยอดขายรวม (บาท)"
-                    stroke="#d13270"
-                    strokeWidth={2.5}
-                    fill="url(#pastelRoseMintArea)"
-                  />
-                  <Line
-                    yAxisId="right"
-                    type="monotone"
-                    dataKey="orderCount"
-                    name="จำนวนออเดอร์"
-                    stroke="#0c8276"
-                    strokeWidth={2.5}
-                    dot={{ r: 4, fill: "#9eeddc", strokeWidth: 2, stroke: "#0c8276" }}
-                    activeDot={{ r: 6 }}
-                  />
-                </ComposedChart>
+                <div className="relative grid grid-cols-7 gap-1.5 sm:gap-3 items-end h-[220px] sm:h-[250px]">
+                  {dailyData.map((row) => {
+                    const salesPct =
+                      row.totalSales > 0
+                        ? Math.max(8, Math.round((row.totalSales / maxTotalSales) * 100))
+                        : 0;
+                    const ordersPct =
+                      row.orderCount > 0
+                        ? Math.max(10, Math.round((row.orderCount / maxOrderCount) * 100))
+                        : 0;
+                    const isSelected = activeBucket?.dateKey === row.dateKey;
+
+                    return (
+                      <button
+                        key={row.dateKey}
+                        type="button"
+                        onClick={() => setSelectedKey(row.dateKey)}
+                        className={`group flex flex-col items-center justify-end h-full rounded-lg px-0.5 pt-1 pb-0.5 transition-colors cursor-pointer ${
+                          isSelected
+                            ? "bg-primary-fixed/30"
+                            : "hover:bg-surface-container-low/70"
+                        }`}
+                      >
+                        <span className="text-[10px] font-semibold text-[#0c8276] tabular-nums mb-1 truncate max-w-full">
+                          {row.orderCount > 0 ? `${row.orderCount} บิล` : "–"}
+                        </span>
+                        <div className="w-full flex-1 flex items-end justify-center gap-1 px-0.5">
+                          <div
+                            className="w-1/2 max-w-[18px] rounded-t-md bg-[#f472b6]"
+                            style={{
+                              height: salesPct > 0 ? `${salesPct}%` : "4px",
+                              opacity: salesPct > 0 ? 1 : 0.25,
+                            }}
+                          />
+                          <div
+                            className="w-1/2 max-w-[18px] rounded-t-md bg-[#0c8276]"
+                            style={{
+                              height: ordersPct > 0 ? `${ordersPct}%` : "4px",
+                              opacity: ordersPct > 0 ? 1 : 0.25,
+                            }}
+                          />
+                        </div>
+                        <span
+                          className={`mt-1.5 text-[10px] sm:text-[11.5px] truncate max-w-full ${
+                            isSelected
+                              ? "font-bold text-on-surface"
+                              : "font-medium text-on-surface-variant"
+                          }`}
+                        >
+                          {row.dayLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-            </ResponsiveContainer>
+            </div>
+
+            {/* Chart Legend */}
+            <div className="flex flex-wrap items-center justify-center gap-4 pt-1 text-[11.5px] text-on-surface-variant">
+              {chartMode === "revenue" ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#82caff] border border-[#286fd1]/40 inline-block" />
+                    <span>Walk-in (หน้าร้าน)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#ffa06b] inline-block" />
+                    <span>ส่งของ (จัดส่ง)</span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#f472b6] inline-block" />
+                    <span>ยอดขายรวม (บาท)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#0c8276] inline-block" />
+                    <span>จำนวนออเดอร์</span>
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -463,7 +516,12 @@ export function WeeklySalesChart({
               {dailyData.map((row) => (
                 <tr
                   key={row.dateKey}
-                  className="hover:bg-surface-container-low/50 transition-colors"
+                  onClick={() => setSelectedKey(row.dateKey)}
+                  className={`cursor-pointer transition-colors ${
+                    activeBucket?.dateKey === row.dateKey
+                      ? "bg-primary-fixed/25"
+                      : "hover:bg-surface-container-low/50"
+                  }`}
                 >
                   <td className="py-2.5 px-4 font-medium text-on-surface whitespace-nowrap">
                     {row.fullDateLabel}
@@ -488,4 +546,4 @@ export function WeeklySalesChart({
       </div>
     </div>
   );
-}
+});

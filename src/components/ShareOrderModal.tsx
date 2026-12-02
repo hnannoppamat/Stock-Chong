@@ -187,12 +187,12 @@ export function ShareOrderModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-surface-container-lowest border border-outline-variant/50 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-lg bg-surface-container-lowest border border-outline-variant/50 rounded-t-2xl sm:rounded-2xl shadow-md overflow-hidden flex flex-col max-h-[92vh]"
       >
         {/* Modal Header */}
         <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2">
@@ -239,7 +239,7 @@ export function ShareOrderModal({
               <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-secondary">
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
-                    isSyncing ? "bg-primary animate-pulse" : "bg-secondary"
+                    isSyncing ? "bg-primary" : "bg-secondary"
                   }`}
                 />
                 <span>{isSyncing ? "กำลังอัปเดต..." : "พร้อมแชร์"}</span>
@@ -295,7 +295,6 @@ export function ShareOrderModal({
                           fallbackSrc={resolvedImg.fallbackSrc}
                           fallbackUrls={resolvedImg.fallbackUrls}
                           alt={item.name}
-                          eager
                           className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
                         />
                         <div className="min-w-0">

@@ -132,11 +132,11 @@ export function OwnerPinModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="owner-pin-modal-title"
-      className="fixed inset-0 z-[70] bg-on-surface/50 backdrop-blur-[3px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-on-surface/50 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[360px] bg-surface-container-lowest rounded-2xl shadow-2xl border border-outline-variant/50 overflow-hidden"
+        className="w-full max-w-[360px] bg-surface-container-lowest rounded-2xl shadow-md border border-outline-variant/50 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}

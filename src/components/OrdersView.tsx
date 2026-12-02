@@ -1,4 +1,12 @@
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  ReactNode,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   CourierName,
   Order,
@@ -13,8 +21,11 @@ import {
   resolveOrderItemImage,
 } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
+import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 import { WeeklySalesChart } from "./WeeklySalesChart";
+
+const ORDERS_PER_PAGE = 20;
 
 interface OrdersViewProps {
   role: RoleMode;
@@ -165,7 +176,7 @@ const ORDER_STATUS_META: Record<
   },
 };
 
-export function OrdersView({
+export const OrdersView = memo(function OrdersView({
   role,
   orders,
   products,
@@ -186,7 +197,10 @@ export function OrdersView({
   onAttachItemImage,
 }: OrdersViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [currentPage, setCurrentPage] = useState(1);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const ordersListTopRef = useRef<HTMLDivElement | null>(null);
   const attachPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const attachPhotoTargetRef = useRef<{
     orderId: string;
@@ -245,10 +259,25 @@ export function OrdersView({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const pendingOrders = orders.filter((o) => o.status === "pending");
-  const packingOrders = orders.filter((o) => o.status === "packing");
-  const readyToShipOrders = orders.filter((o) => o.status === "ready_to_ship");
-  const shippedOrders = orders.filter((o) => o.status === "shipped");
+  const { pendingOrders, packingOrders, readyToShipOrders, shippedOrders } =
+    useMemo(() => {
+      const pending: Order[] = [];
+      const packing: Order[] = [];
+      const readyToShip: Order[] = [];
+      const shipped: Order[] = [];
+      for (const o of orders) {
+        if (o.status === "pending") pending.push(o);
+        else if (o.status === "packing") packing.push(o);
+        else if (o.status === "ready_to_ship") readyToShip.push(o);
+        else if (o.status === "shipped") shipped.push(o);
+      }
+      return {
+        pendingOrders: pending,
+        packingOrders: packing,
+        readyToShipOrders: readyToShip,
+        shippedOrders: shipped,
+      };
+    }, [orders]);
 
   const pendingPreviewImgs = useMemo(
     () => getOrdersPreviewImages(pendingOrders, products, 3),
@@ -280,10 +309,10 @@ export function OrdersView({
     return list;
   }, [orders]);
 
-  const hasActiveSearch = searchQuery.trim().length > 0;
+  const hasActiveSearch = deferredSearchQuery.trim().length > 0;
 
   const allSearchMatches = useMemo(() => {
-    const trimmed = searchQuery.trim().toLowerCase();
+    const trimmed = deferredSearchQuery.trim().toLowerCase();
     if (!trimmed) return orders;
     const tokens = trimmed.split(/\s+/).filter(Boolean);
     const normalizedQuery = normalizeCodeText(trimmed);
@@ -330,7 +359,7 @@ export function OrdersView({
         );
       });
     });
-  }, [orders, searchQuery, trackingByOrder]);
+  }, [orders, deferredSearchQuery, trackingByOrder]);
 
   const isWeeklyChartTab =
     role === "owner" && activeOrderTab === "weekly_chart" && !hasActiveSearch;
@@ -340,14 +369,43 @@ export function OrdersView({
     if (hasActiveSearch) {
       return allSearchMatches;
     }
-    return orders.filter((o) => o.status === activeOrderTab);
+    if (activeOrderTab === "pending") return pendingOrders;
+    if (activeOrderTab === "packing") return packingOrders;
+    if (activeOrderTab === "ready_to_ship") return readyToShipOrders;
+    if (activeOrderTab === "shipped") return shippedOrders;
+    return [];
   }, [
     isWeeklyChartTab,
     hasActiveSearch,
     allSearchMatches,
-    orders,
     activeOrderTab,
+    pendingOrders,
+    packingOrders,
+    readyToShipOrders,
+    shippedOrders,
   ]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeOrderTab, deferredSearchQuery]);
+
+  const totalOrderPages = Math.max(
+    1,
+    Math.ceil(visibleOrders.length / ORDERS_PER_PAGE)
+  );
+  const safeOrderPage = Math.min(currentPage, totalOrderPages);
+  const pagedOrders = useMemo(() => {
+    const start = (safeOrderPage - 1) * ORDERS_PER_PAGE;
+    return visibleOrders.slice(start, start + ORDERS_PER_PAGE);
+  }, [visibleOrders, safeOrderPage]);
+
+  const handleOrderPageChange = (page: number) => {
+    setCurrentPage(page);
+    ordersListTopRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  };
 
   const getSelectedShippingOption = (order: Order): ShippingOption => {
     if (shippingOptionByOrder[order.id]) return shippingOptionByOrder[order.id];
@@ -623,7 +681,6 @@ export function OrdersView({
                         fallbackSrc={img.fallbackSrc}
                         fallbackUrls={img.fallbackUrls}
                         alt={img.alt}
-                        eager
                         className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
                       />
                     ))}
@@ -660,7 +717,6 @@ export function OrdersView({
                         fallbackSrc={img.fallbackSrc}
                         fallbackUrls={img.fallbackUrls}
                         alt={img.alt}
-                        eager
                         className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
                       />
                     ))}
@@ -697,7 +753,6 @@ export function OrdersView({
                         fallbackSrc={img.fallbackSrc}
                         fallbackUrls={img.fallbackUrls}
                         alt={img.alt}
-                        eager
                         className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
                       />
                     ))}
@@ -734,7 +789,6 @@ export function OrdersView({
                         fallbackSrc={img.fallbackSrc}
                         fallbackUrls={img.fallbackUrls}
                         alt={img.alt}
-                        eager
                         className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
                       />
                     ))}
@@ -856,7 +910,8 @@ export function OrdersView({
         </div>
       )}
 
-      {/* Weekly Sales Chart Tab (Owner Only) */}
+      {/* Weekly Sales Chart Tab (Owner Only — lightweight pure HTML/CSS) */}
+      <div ref={ordersListTopRef} />
       {isWeeklyChartTab ? (
         <WeeklySalesChart
           orders={orders}
@@ -892,8 +947,16 @@ export function OrdersView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {visibleOrders.map((order) => {
+        <div className="flex flex-col gap-3">
+          <PaginationBar
+            currentPage={safeOrderPage}
+            totalItems={visibleOrders.length}
+            pageSize={ORDERS_PER_PAGE}
+            itemLabel="ออเดอร์"
+            onPageChange={handleOrderPageChange}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {pagedOrders.map((order) => {
             const pickedCount = order.items.filter((i) => i.picked).length;
             const statusMeta = ORDER_STATUS_META[order.status];
             const orderTypeLabel =
@@ -1047,7 +1110,7 @@ export function OrdersView({
                               {isUploadingThisPhoto ? "progress_activity" : "add_a_photo"}
                             </span>
                             <span className="text-[10.5px] font-bold leading-tight text-center px-1">
-                              {isUploadingThisPhoto ? "กำลังบันทึก..." : "เพิ่มรูปสินค้า"}
+                              {isUploadingThisPhoto ? "กำลังย่อและอัปโหลดรูป..." : "เพิ่มรูปสินค้า"}
                             </span>
                             {item.colorHex && (
                               <span
@@ -1093,7 +1156,6 @@ export function OrdersView({
                               fallbackUrls={resolvedImg.fallbackUrls}
                               alt={item.name}
                               emptyLabel="ไม่มีรูป"
-                              eager
                               onUnavailable={(unavailable) => {
                                 setFailedImageSignatures((prev) => {
                                   if (unavailable) {
@@ -1116,7 +1178,7 @@ export function OrdersView({
                             {resolvedImg.src && !isImageMissing && (
                               <span
                                 aria-hidden="true"
-                                className="absolute top-1 right-1 w-5 h-5 rounded-md bg-black/50 text-white flex items-center justify-center backdrop-blur-[1px]"
+                                className="absolute top-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center"
                               >
                                 <span className="material-symbols-outlined text-[13px]">
                                   zoom_in
@@ -1376,6 +1438,8 @@ export function OrdersView({
                           <img
                             src={order.deliveryProofImage}
                             alt="หลักฐานจัดส่ง"
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover"
                           />
                         </button>
@@ -1618,6 +1682,14 @@ export function OrdersView({
               </div>
             );
           })}
+          </div>
+          <PaginationBar
+            currentPage={safeOrderPage}
+            totalItems={visibleOrders.length}
+            pageSize={ORDERS_PER_PAGE}
+            itemLabel="ออเดอร์"
+            onPageChange={handleOrderPageChange}
+          />
         </div>
       )}
 
@@ -1632,7 +1704,7 @@ export function OrdersView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-surface-container-lowest rounded-2xl overflow-hidden shadow-2xl border border-outline-variant/40 flex flex-col"
+            className="w-full max-w-md bg-surface-container-lowest rounded-2xl overflow-hidden shadow-md border border-outline-variant/50 flex flex-col"
           >
             <div className="px-4 py-3 border-b border-surface-container flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -1663,7 +1735,6 @@ export function OrdersView({
                 fallbackSrc={previewItemImage.fallbackSrc}
                 fallbackUrls={previewItemImage.fallbackUrls}
                 alt={previewItemImage.title}
-                eager
                 className="w-full max-h-[65vh] rounded-xl object-contain bg-white"
               />
             </div>
@@ -1672,4 +1743,4 @@ export function OrdersView({
       )}
     </div>
   );
-}
+});

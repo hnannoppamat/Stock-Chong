@@ -1,8 +1,19 @@
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  ReactNode,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Order, ProductItem, RoleMode } from "../types";
 import { exportStockAndSalesReportCsv } from "../utils/csvExport";
 import { resolveProductDisplayImage } from "../utils/orderItemImage";
+import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
+
+const PRODUCTS_PER_PAGE = 20;
 
 type StockFilterMode = "all" | "low" | "normal" | "out";
 type SortMode =
@@ -93,7 +104,7 @@ function renderHighlightedText(text: string, query: string): ReactNode {
   );
 }
 
-export function InventoryView({
+export const InventoryView = memo(function InventoryView({
   role,
   products,
   orders,
@@ -117,7 +128,10 @@ export function InventoryView({
   onDeleteCategory,
 }: InventoryViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [currentPage, setCurrentPage] = useState(1);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
   const [stockFilter, setStockFilter] = useState<StockFilterMode>(
     () => initialStockFilter || loadPersistedStockFilter()
   );
@@ -314,7 +328,7 @@ export function InventoryView({
     (stockFilter !== "all" ? 1 : 0) + (sortMode !== "default" ? 1 : 0);
 
   const filteredProducts = useMemo(() => {
-    const trimmed = searchQuery.trim().toLowerCase();
+    const trimmed = deferredSearchQuery.trim().toLowerCase();
     const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
     const normalizedQuery = normalizeSkuText(trimmed);
 
@@ -372,7 +386,31 @@ export function InventoryView({
           return 0;
       }
     });
-  }, [categoryScopedProducts, searchQuery, stockFilter, sortMode]);
+  }, [categoryScopedProducts, deferredSearchQuery, stockFilter, sortMode]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [deferredSearchQuery, selectedCategory, stockFilter, sortMode]);
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE)
+  );
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const pagedProducts = useMemo(() => {
+    const start = (safeCurrentPage - 1) * PRODUCTS_PER_PAGE;
+    return filteredProducts.slice(start, start + PRODUCTS_PER_PAGE);
+  }, [filteredProducts, safeCurrentPage]);
+
+  const selectedMoveIdSet = useMemo(
+    () => new Set(selectedMoveIds),
+    [selectedMoveIds]
+  );
+
+  const handlePageChange = (page: number) => {
+    setCurrentPage(page);
+    listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const filteredCategoryMenuOptions = useMemo(() => {
     const q = categorySearch.trim().toLowerCase();
@@ -542,13 +580,10 @@ export function InventoryView({
             <button
               type="button"
               onClick={onOpenShareShopLink}
-              aria-label="ลิงก์ให้ลูกค้าสั่งซื้อ"
               title="ลิงก์ให้ลูกค้าสั่งซื้อ"
-              className="h-10 w-10 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] flex items-center justify-center shadow-2xs active:scale-95 transition-all cursor-pointer shrink-0"
+              className="h-10 px-3.5 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] text-[13px] font-semibold flex items-center justify-center shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <span className="material-symbols-outlined text-[20px]">
-                storefront
-              </span>
+              ลิงก์ส่งให้ลูกค้า
             </button>
           )}
           {onOpenStockIn && (
@@ -699,7 +734,7 @@ export function InventoryView({
       </div>
 
       {/* Sticky Long Search Bar + Icon Quick Filter + Compact Category Dropdown Tab (directly above product results) */}
-      <div className="sticky top-[calc(3.9rem+env(safe-area-inset-top,0px))] md:top-[4.35rem] z-30 flex flex-col gap-2 bg-white/95 backdrop-blur-md border border-outline-variant/50 rounded-xl p-2.5 shadow-xs">
+      <div className="sticky top-[calc(3.9rem+env(safe-area-inset-top,0px))] md:top-[4.35rem] z-30 flex flex-col gap-2 bg-white border border-outline-variant/50 rounded-xl p-2.5 shadow-xs">
         {/* Row 1: Full-Width Long Search Input + Icon-Only Quick Filter Popover */}
         <div className="flex items-center gap-2">
           <div
@@ -787,7 +822,7 @@ export function InventoryView({
             </button>
 
             {showFilterMenu && (
-              <div className="absolute right-0 top-11 w-68 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3">
+              <div className="absolute right-0 top-11 w-68 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-md p-3 z-40 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-surface-container">
                   <span className="text-[12px] font-bold text-on-surface flex items-center gap-1">
                     <span className="material-symbols-outlined text-[15px] text-primary">
@@ -952,7 +987,7 @@ export function InventoryView({
                 </button>
 
                 {showCategoryMenu && (
-                  <div className="absolute left-0 top-9 w-72 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-xl p-2 z-40 flex flex-col gap-1.5">
+                  <div className="absolute left-0 top-9 w-72 max-w-[calc(100vw-2rem)] bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-md p-2 z-40 flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2 px-1.5 pt-0.5 pb-1 border-b border-surface-container">
                       <span className="text-[11.5px] font-bold text-on-surface">
                         เลือกหมวดสินค้า ({allCategories.length} หมวด)
@@ -1527,8 +1562,16 @@ export function InventoryView({
           </div>
         </div>
       ) : viewMode === "table" ? (
-        /* High-Density Warehouse Table View */
-        <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl overflow-hidden">
+        /* High-Density Warehouse Table View (Paginated 20/page for iPad Safari) */
+        <div ref={listTopRef} className="flex flex-col gap-3">
+          <PaginationBar
+            currentPage={safeCurrentPage}
+            totalItems={filteredProducts.length}
+            pageSize={PRODUCTS_PER_PAGE}
+            itemLabel="สินค้า"
+            onPageChange={handlePageChange}
+          />
+          <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[740px]">
               <thead>
@@ -1544,13 +1587,13 @@ export function InventoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-container text-[13px]">
-                {filteredProducts.map((product) => {
+                {pagedProducts.map((product) => {
                   const isLow = product.stock < product.lowThreshold;
                   const isOut = product.stock <= 0;
                   const isConfirmingDel =
                     confirmDeleteProductId === product.id;
 
-                  const isSelectedMove = selectedMoveIds.includes(product.id);
+                  const isSelectedMove = selectedMoveIdSet.has(product.id);
 
                   return (
                     <tr
@@ -1591,17 +1634,16 @@ export function InventoryView({
                                 fallbackSrc={prodImg.fallbackSrc}
                                 fallbackUrls={prodImg.fallbackUrls}
                                 alt={product.name}
-                                eager
                                 className="w-10 h-10 rounded-lg object-cover bg-surface-container shrink-0"
                               />
                             );
                           })()}
                           <div className="min-w-0">
                             <p className="font-semibold text-on-surface truncate max-w-[240px]">
-                              {renderHighlightedText(product.name, searchQuery)}
+                              {renderHighlightedText(product.name, deferredSearchQuery)}
                             </p>
                             <p className="text-[11px] text-on-surface-variant tabular-nums">
-                              {renderHighlightedText(product.sku, searchQuery)}
+                              {renderHighlightedText(product.sku, deferredSearchQuery)}
                               {product.colors && product.colors.length > 0
                                 ? ` · ${product.colors.length} สี`
                                 : ""}
@@ -1734,17 +1776,33 @@ export function InventoryView({
               </tbody>
             </table>
           </div>
+          </div>
+          <PaginationBar
+            currentPage={safeCurrentPage}
+            totalItems={filteredProducts.length}
+            pageSize={PRODUCTS_PER_PAGE}
+            itemLabel="สินค้า"
+            onPageChange={handlePageChange}
+          />
         </div>
       ) : (
-        /* Square Product Tile Cards Grid View */
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 w-full">
-          {filteredProducts.map((product) => {
+        /* Square Product Tile Cards Grid View (Paginated 20/page for iPad Safari) */
+        <div ref={listTopRef} className="flex flex-col gap-3 w-full">
+          <PaginationBar
+            currentPage={safeCurrentPage}
+            totalItems={filteredProducts.length}
+            pageSize={PRODUCTS_PER_PAGE}
+            itemLabel="สินค้า"
+            onPageChange={handlePageChange}
+          />
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 w-full">
+          {pagedProducts.map((product) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
             const showLowStockNumber = product.stock > 0 && product.stock <= 5;
             const isConfirmingDel = confirmDeleteProductId === product.id;
 
-            const isSelectedMove = selectedMoveIds.includes(product.id);
+            const isSelectedMove = selectedMoveIdSet.has(product.id);
 
             return (
               <article
@@ -1774,7 +1832,6 @@ export function InventoryView({
                         fallbackSrc={prodImg.fallbackSrc}
                         fallbackUrls={prodImg.fallbackUrls}
                         alt={product.name}
-                        eager
                         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
                     );
@@ -1837,10 +1894,10 @@ export function InventoryView({
                 <div className="p-2.5 flex flex-col gap-1.5 flex-1">
                   <div className="min-w-0">
                     <h3 className="text-[13px] font-semibold text-on-surface line-clamp-1 leading-snug">
-                      {renderHighlightedText(product.name, searchQuery)}
+                      {renderHighlightedText(product.name, deferredSearchQuery)}
                     </h3>
                     <p className="text-[10.5px] text-on-surface-variant tabular-nums truncate mt-0.5">
-                      {renderHighlightedText(product.sku, searchQuery)} · ขั้นต่ำ{" "}
+                      {renderHighlightedText(product.sku, deferredSearchQuery)} · ขั้นต่ำ{" "}
                       {product.lowThreshold}
                     </p>
                     {product.addedBy && (
@@ -1849,7 +1906,7 @@ export function InventoryView({
                           person
                         </span>
                         <span className="truncate">
-                          เพิ่มโดย: {renderHighlightedText(product.addedBy, searchQuery)}
+                          เพิ่มโดย: {renderHighlightedText(product.addedBy, deferredSearchQuery)}
                         </span>
                       </p>
                     )}
@@ -1994,12 +2051,20 @@ export function InventoryView({
               </article>
             );
           })}
+          </div>
+          <PaginationBar
+            currentPage={safeCurrentPage}
+            totalItems={filteredProducts.length}
+            pageSize={PRODUCTS_PER_PAGE}
+            itemLabel="สินค้า"
+            onPageChange={handlePageChange}
+          />
         </div>
       )}
       {/* Single-Product Quick Move Category Modal */}
       {movingProduct && (
         <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
           onClick={() => {
             setMovingProduct(null);
             setSingleMoveNewCat("");
@@ -2007,7 +2072,7 @@ export function InventoryView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-surface-container-lowest border border-outline-variant/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+            className="w-full max-w-md bg-surface-container-lowest border border-outline-variant/60 rounded-2xl shadow-md overflow-hidden flex flex-col"
           >
             <div className="px-4 py-3 border-b border-surface-container flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -2122,4 +2187,4 @@ export function InventoryView({
       )}
     </div>
   );
-}
+});

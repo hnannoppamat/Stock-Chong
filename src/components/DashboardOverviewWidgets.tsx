@@ -595,11 +595,11 @@ export function DashboardOverviewWidgets({
           role="dialog"
           aria-modal="true"
           aria-label={`รายละเอียด${activeOrderModalMeta.label}`}
-          className="fixed inset-0 z-50 bg-inverse-surface/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setSelectedOrderStatus(null)}
         >
           <div
-            className="w-full sm:max-w-2xl max-h-[88vh] bg-surface-container-lowest rounded-t-2xl sm:rounded-2xl shadow-2xl border border-outline-variant/50 flex flex-col overflow-hidden"
+            className="w-full sm:max-w-2xl max-h-[88vh] bg-surface-container-lowest rounded-t-2xl sm:rounded-2xl shadow-md border border-outline-variant/50 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -732,7 +732,6 @@ export function DashboardOverviewWidgets({
                                   fallbackUrls={resolvedImg.fallbackUrls}
                                   alt={item.name}
                                   emptyLabel="ไม่มีรูป"
-                                  eager
                                   className="w-16 h-16 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/35"
                                 />
                                 <div className="min-w-0">
@@ -888,7 +887,7 @@ export function DashboardOverviewWidgets({
           role="dialog"
           aria-modal="true"
           aria-label={`รายละเอียดสต็อก ${selectedAlertProduct.name}`}
-          className="fixed inset-0 z-50 bg-inverse-surface/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setSelectedAlertProductId(null)}
         >
           {(() => {
@@ -908,7 +907,7 @@ export function DashboardOverviewWidgets({
 
             return (
               <div
-                className="w-full sm:max-w-xl max-h-[88vh] bg-surface-container-lowest rounded-t-2xl sm:rounded-2xl shadow-2xl border border-outline-variant/50 flex flex-col overflow-hidden"
+                className="w-full sm:max-w-xl max-h-[88vh] bg-surface-container-lowest rounded-t-2xl sm:rounded-2xl shadow-md border border-outline-variant/50 flex flex-col overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
               >
                 {/* Header */}
@@ -1051,6 +1050,8 @@ export function DashboardOverviewWidgets({
                                     <img
                                       src={c.imageUrl}
                                       alt={c.name}
+                                      loading="lazy"
+                                      decoding="async"
                                       className="w-7 h-7 rounded-md object-cover border border-black/10 shrink-0"
                                     />
                                   ) : (
@@ -1139,7 +1140,6 @@ export function DashboardOverviewWidgets({
                                   fallbackSrc={resolvedImg.fallbackSrc}
                                   fallbackUrls={resolvedImg.fallbackUrls}
                                   alt={selectedAlertProduct.name}
-                                  eager
                                   className="w-9 h-9 rounded-md object-cover shrink-0 bg-surface-container border border-outline-variant/30"
                                 />
                                 <div className="min-w-0">

@@ -21,17 +21,19 @@ export function PWAInstallGuideModal({
       aria-modal="true"
       aria-label="วิธีติดตั้งแอพ DénewStock ลงหน้าจอมือถือ"
       onClick={onClose}
-      className="fixed inset-0 z-[70] bg-inverse-surface/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[70] bg-inverse-surface/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl border border-outline-variant/60 overflow-hidden pb-safe"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md border border-outline-variant/60 overflow-hidden pb-safe"
       >
         <div className="px-5 pt-4 pb-3 border-b border-outline-variant/40 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/icon.svg"
               alt="ไอคอน DénewStock"
+              loading="lazy"
+              decoding="async"
               className="w-11 h-11 rounded-xl shadow-sm border border-outline-variant/40 shrink-0"
             />
             <div className="min-w-0">
@@ -195,6 +197,8 @@ export function PWAInstallBanner({
         <img
           src="/icon.svg"
           alt="DénewStock"
+          loading="lazy"
+          decoding="async"
           className="w-10 h-10 rounded-xl shadow-xs border border-outline-variant/40 shrink-0"
         />
         <div className="min-w-0 flex-1">

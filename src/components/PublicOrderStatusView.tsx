@@ -133,7 +133,7 @@ export function PublicOrderStatusView({
   if (loading) {
     return (
       <div className="min-h-screen bg-surface flex flex-col items-center justify-center p-6 text-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-primary-fixed text-primary flex items-center justify-center animate-pulse">
+        <div className="w-12 h-12 rounded-2xl bg-primary-fixed text-primary flex items-center justify-center">
           <span className="material-symbols-outlined text-[26px]">
             local_shipping
           </span>
@@ -273,7 +273,7 @@ export function PublicOrderStatusView({
                 </span>
                 {isLiveCloud && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container text-[10.5px] font-semibold">
-                    <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
                     <span>อัปเดตเรียลไทม์</span>
                   </span>
                 )}

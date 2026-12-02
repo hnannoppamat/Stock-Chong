@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Customer,
   DeliveryConfirmationMethod,
@@ -13,7 +13,10 @@ import {
 } from "../types";
 import { uploadPhoto } from "../utils/image";
 import { resolveOrderItemImage } from "../utils/orderItemImage";
+import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
+
+const CREATE_ORDER_PRODUCTS_PER_PAGE = 20;
 
 const PRESET_COLORS: { name: string; hex: string }[] = [
   { name: "ดำ", hex: "#1f2937" },
@@ -224,11 +227,11 @@ export function AddProductModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
@@ -265,9 +268,10 @@ export function AddProductModal({
           <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
             <div className="w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
               {imageUrl ? (
-                <img
+                <ResilientImage
                   src={imageUrl}
                   alt="ตัวอย่างรูปสินค้า"
+                  fallbackIcon="image"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -279,7 +283,7 @@ export function AddProductModal({
             <div className="flex-1 min-w-0 flex flex-col gap-1.5">
               <span className="text-[12px] font-semibold text-on-surface">
                 {isUploadingMainPhoto
-                  ? "กำลังอัปโหลดรูปภาพออนไลน์..."
+                  ? "กำลังย่อและอัปโหลดรูป..."
                   : "รูปภาพสินค้าเข้าใหม่"}
               </span>
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -643,9 +647,10 @@ export function AddProductModal({
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
                           {color.imageUrl ? (
-                            <img
+                            <ResilientImage
                               src={color.imageUrl}
                               alt={`สี${color.name}`}
+                              fallbackIcon="palette"
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -771,7 +776,7 @@ export function AddProductModal({
                           </div>
                           <p className="text-[10px] text-on-surface-variant mt-0.5">
                             {uploadingColorIdx === idx
-                              ? "กำลังอัปโหลดรูป..."
+                              ? "กำลังย่อและอัปโหลดรูป..."
                               : color.imageUrl
                                 ? "แนบรูปสีแล้ว"
                                 : "ยังไม่มีรูปสี"}
@@ -967,11 +972,11 @@ export function AddCategoryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-sm bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl"
+        className="w-full sm:max-w-sm bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-md"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
@@ -1419,11 +1424,11 @@ export function EditProductModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
@@ -1500,7 +1505,7 @@ export function EditProductModal({
               <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                 <span className="text-[11.5px] font-semibold text-on-surface">
                   {isUploadingPhoto
-                    ? "กำลังอัปโหลดรูปภาพ..."
+                    ? "กำลังย่อและอัปโหลดรูป..."
                     : imageUrl
                       ? "รูปภาพสินค้า (แตะที่รูปเพื่อขยายเต็มจอ)"
                       : "รูปภาพสินค้า"}
@@ -1875,7 +1880,7 @@ export function EditProductModal({
                               )}
                               <p className="text-[10px] text-on-surface-variant mt-0.5">
                                 {isUploadingThisColor
-                                  ? "กำลังอัปโหลดรูปสี..."
+                                  ? "กำลังย่อและอัปโหลดรูป..."
                                   : col.imageUrl
                                     ? "แนบรูปสีแล้ว"
                                     : "ยังไม่มีรูปสี"}
@@ -2419,7 +2424,7 @@ export function EditProductModal({
           role="dialog"
           aria-modal="true"
           aria-label="ดูรูปสินค้าเต็มหน้าจอ"
-          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-sm flex flex-col justify-between p-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:p-5"
+          className="fixed inset-0 z-[80] bg-black/95 flex flex-col justify-between p-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:p-5"
           onClick={(e) => {
             e.stopPropagation();
             setFullscreenImageIndex(null);
@@ -2478,9 +2483,11 @@ export function EditProductModal({
             <img
               src={lightboxImages[fullscreenImageIndex].url}
               alt={lightboxImages[fullscreenImageIndex].label}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onClick={(e) => e.stopPropagation()}
-              className="max-h-[82vh] max-w-[94vw] object-contain rounded-lg select-none shadow-2xl"
+              className="max-h-[82vh] max-w-[94vw] object-contain rounded-lg select-none shadow-md"
             />
 
             {lightboxImages.length > 1 && (
@@ -2523,6 +2530,8 @@ export function EditProductModal({
                   <img
                     src={img.url}
                     alt={img.label}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -2555,11 +2564,11 @@ export function PrintLabelModal({
 }: PrintLabelModalProps) {
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/50 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm bg-surface-container-lowest rounded-2xl p-5 shadow-2xl"
+        className="w-full max-w-sm bg-surface-container-lowest rounded-2xl p-5 shadow-md"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 border-b border-surface-container">
@@ -2635,7 +2644,6 @@ export function PrintLabelModal({
                       fallbackSrc={resolvedImg.fallbackSrc}
                       fallbackUrls={resolvedImg.fallbackUrls}
                       alt={item.name}
-                      eager
                       className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
                     />
                     <div className="min-w-0">
@@ -2777,11 +2785,11 @@ export function DeliveryConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
@@ -2841,7 +2849,6 @@ export function DeliveryConfirmModal({
                         fallbackSrc={resolvedImg.fallbackSrc}
                         fallbackUrls={resolvedImg.fallbackUrls}
                         alt={item.name}
-                        eager
                         className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
                       />
                       <div className="min-w-0">
@@ -2976,7 +2983,7 @@ export function DeliveryConfirmModal({
           <div className="flex flex-col gap-2">
             <label className="text-[12px] font-medium text-on-surface-variant">
               {isUploadingProof
-                ? "กำลังอัปโหลดรูปภาพไปยังระบบออนไลน์..."
+                ? "กำลังย่อและอัปโหลดรูป..."
                 : method === "photo_proof"
                   ? "ถ่ายรูปพัสดุ / หลักฐานการจัดส่ง *"
                   : "ถ่ายรูปหลักฐานรับเงินสด / มอบสินค้า (ไม่บังคับ)"}
@@ -2987,6 +2994,8 @@ export function DeliveryConfirmModal({
                 <img
                   src={proofImage}
                   alt="หลักฐานการจัดส่งสินค้า"
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-48 object-cover"
                 />
                 {!isLocked && (
@@ -3228,19 +3237,29 @@ export function CreateOrderModal({
     ];
   });
 
-  const selectedCustomer = selectedCustomerId
-    ? customers.find((c) => c.id === selectedCustomerId) || null
-    : null;
+  const deferredCustomerName = useDeferredValue(customerName);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [productPage, setProductPage] = useState(1);
 
-  const customerQuery = customerName.trim().toLowerCase();
-  const matchingCustomers = customers.filter((c) => {
-    if (!customerQuery || selectedCustomer?.id === c.id) return true;
-    return (
-      c.name.toLowerCase().includes(customerQuery) ||
-      (c.phone && c.phone.toLowerCase().includes(customerQuery)) ||
-      (c.lineId && c.lineId.toLowerCase().includes(customerQuery))
-    );
-  });
+  const selectedCustomer = useMemo(
+    () =>
+      selectedCustomerId
+        ? customers.find((c) => c.id === selectedCustomerId) || null
+        : null,
+    [selectedCustomerId, customers]
+  );
+
+  const matchingCustomers = useMemo(() => {
+    const customerQuery = deferredCustomerName.trim().toLowerCase();
+    return customers.filter((c) => {
+      if (!customerQuery || selectedCustomer?.id === c.id) return true;
+      return (
+        c.name.toLowerCase().includes(customerQuery) ||
+        (c.phone && c.phone.toLowerCase().includes(customerQuery)) ||
+        (c.lineId && c.lineId.toLowerCase().includes(customerQuery))
+      );
+    });
+  }, [customers, deferredCustomerName, selectedCustomer]);
 
   const handleSelectCustomer = (cust: Customer) => {
     setSelectedCustomerId(cust.id);
@@ -3248,18 +3267,37 @@ export function CreateOrderModal({
     setCustomerSearchOpen(false);
   };
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredProducts = products.filter((p) => {
-    if (!normalizedQuery) return true;
-    const matchesText =
-      p.name.toLowerCase().includes(normalizedQuery) ||
-      p.sku.toLowerCase().includes(normalizedQuery) ||
-      p.category.toLowerCase().includes(normalizedQuery);
-    const matchesColor = p.colors?.some((c) =>
-      c.name.toLowerCase().includes(normalizedQuery)
+  const filteredProducts = useMemo(() => {
+    const normalizedQuery = deferredSearchQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      if (!normalizedQuery) return true;
+      const matchesText =
+        p.name.toLowerCase().includes(normalizedQuery) ||
+        p.sku.toLowerCase().includes(normalizedQuery) ||
+        p.category.toLowerCase().includes(normalizedQuery);
+      const matchesColor = p.colors?.some((c) =>
+        c.name.toLowerCase().includes(normalizedQuery)
+      );
+      return matchesText || Boolean(matchesColor);
+    });
+  }, [products, deferredSearchQuery]);
+
+  useEffect(() => {
+    setProductPage(1);
+  }, [deferredSearchQuery]);
+
+  const totalProductPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / CREATE_ORDER_PRODUCTS_PER_PAGE)
+  );
+  const safeProductPage = Math.min(productPage, totalProductPages);
+  const pagedProducts = useMemo(() => {
+    const start = (safeProductPage - 1) * CREATE_ORDER_PRODUCTS_PER_PAGE;
+    return filteredProducts.slice(
+      start,
+      start + CREATE_ORDER_PRODUCTS_PER_PAGE
     );
-    return matchesText || Boolean(matchesColor);
-  });
+  }, [filteredProducts, safeProductPage]);
 
   const getProductColorOptions = (prod: ProductItem): ProductColorVariant[] => {
     if (prod.colors && prod.colors.length > 0) return prod.colors;
@@ -3364,11 +3402,11 @@ export function CreateOrderModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -3666,7 +3704,7 @@ export function CreateOrderModal({
                   ไม่พบสินค้าที่ตรงกับคำค้นหา
                 </div>
               ) : (
-                filteredProducts.map((prod) => {
+                pagedProducts.map((prod) => {
                   const colorOptions = getProductColorOptions(prod);
                   const usedQty = getCartQtyForProduct(prod.id);
                   const remainingStock = Math.max(0, prod.stock - usedQty);
@@ -3693,7 +3731,6 @@ export function CreateOrderModal({
                             ...(prod.colors ?? []).map((c) => c.imageUrl || ""),
                           ]}
                           alt={prod.name}
-                          eager
                           className={`w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0 border border-outline-variant/30 ${
                             isProductOutOfStock ? "grayscale opacity-70" : ""
                           }`}
@@ -3782,7 +3819,6 @@ export function CreateOrderModal({
                                     src={c.imageUrl}
                                     fallbackSrc={prod.imageUrl}
                                     alt={c.name}
-                                    eager
                                     className={`w-10 h-10 rounded-lg object-cover border border-black/10 shrink-0 ${
                                       isColorOutOfStock
                                         ? "grayscale opacity-60"
@@ -3884,6 +3920,14 @@ export function CreateOrderModal({
                 })
               )}
             </div>
+            <PaginationBar
+              currentPage={safeProductPage}
+              totalItems={filteredProducts.length}
+              pageSize={CREATE_ORDER_PRODUCTS_PER_PAGE}
+              itemLabel="สินค้า"
+              onPageChange={setProductPage}
+              compact
+            />
           </div>
 
           {/* Selected Cart Summary */}
@@ -3917,7 +3961,6 @@ export function CreateOrderModal({
                         fallbackSrc={resolvedImg.fallbackSrc}
                         fallbackUrls={resolvedImg.fallbackUrls}
                         alt={item.name}
-                        eager
                         className="w-12 h-12 rounded-lg object-cover bg-surface-container shrink-0 border border-outline-variant/30"
                       />
                       <div className="min-w-0">

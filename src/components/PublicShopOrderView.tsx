@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import QRCode from "qrcode";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   IncomingShopOrder,
   PublicShopCatalog,
@@ -21,7 +20,10 @@ import {
   SHOP_SHARE_TITLE,
   submitCustomerOrderToServer,
 } from "../utils/shopOrderLink";
+import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
+
+const SHOP_PRODUCTS_PER_PAGE = 20;
 
 interface PublicShopOrderViewProps {
   shopToken: string;
@@ -221,13 +223,20 @@ export function PublicShopOrderView({
         setReceiptQrDataUrl(null);
         return;
       }
-      void QRCode.toDataURL(payload, {
-        width: 300,
-        margin: 2,
-        color: { dark: "#113566", light: "#ffffff" },
-      }).then((url) => {
-        if (active) setReceiptQrDataUrl(url);
-      });
+      void import("qrcode")
+        .then(({ default: QRCode }) =>
+          QRCode.toDataURL(payload, {
+            width: 300,
+            margin: 2,
+            color: { dark: "#113566", light: "#ffffff" },
+          })
+        )
+        .then((url) => {
+          if (active) setReceiptQrDataUrl(url);
+        })
+        .catch(() => {
+          if (active) setReceiptQrDataUrl(null);
+        });
     } catch {
       setReceiptQrDataUrl(null);
     }
@@ -244,9 +253,12 @@ export function PublicShopOrderView({
     return Array.from(new Set([...catalog.categories, ...fromProducts]));
   }, [catalog]);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [currentPage, setCurrentPage] = useState(1);
+
   const filteredProducts = useMemo(() => {
     if (!catalog) return [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return catalog.products.filter((p) => {
       if (inStockOnly && p.stock <= 0) return false;
       if (selectedCategory !== "all" && p.category !== selectedCategory) {
@@ -263,7 +275,21 @@ export function PublicShopOrderView({
         Boolean(colorMatch)
       );
     });
-  }, [catalog, searchQuery, selectedCategory, inStockOnly]);
+  }, [catalog, deferredSearchQuery, selectedCategory, inStockOnly]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [deferredSearchQuery, selectedCategory, inStockOnly]);
+
+  const totalShopPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / SHOP_PRODUCTS_PER_PAGE)
+  );
+  const safeShopPage = Math.min(currentPage, totalShopPages);
+  const pagedProducts = useMemo(() => {
+    const start = (safeShopPage - 1) * SHOP_PRODUCTS_PER_PAGE;
+    return filteredProducts.slice(start, start + SHOP_PRODUCTS_PER_PAGE);
+  }, [filteredProducts, safeShopPage]);
 
   const totalCartItems = useMemo(
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
@@ -423,7 +449,7 @@ export function PublicShopOrderView({
   if (loading) {
     return (
       <div className="min-h-screen bg-white flex flex-col items-center justify-center p-6 text-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center animate-pulse">
+        <div className="w-12 h-12 rounded-2xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center">
           <span className="material-symbols-outlined text-[26px]">
             storefront
           </span>
@@ -565,6 +591,8 @@ export function PublicShopOrderView({
               <img
                 src={receiptQrDataUrl}
                 alt="PromptPay QR"
+                loading="lazy"
+                decoding="async"
                 className="w-52 h-52 rounded-xl border border-outline-variant/40 bg-white p-2"
               />
               <div className="text-[12px] text-on-surface-variant space-y-0.5">
@@ -731,7 +759,7 @@ export function PublicShopOrderView({
       )}
 
       {/* Clean Minimal Storefront Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-outline-variant/35">
+      <header className="sticky top-0 z-30 bg-white border-b border-outline-variant/40">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 shadow-xs">
@@ -894,8 +922,19 @@ export function PublicShopOrderView({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-            {filteredProducts.map((product) => {
+          <div className="flex flex-col gap-3">
+            <PaginationBar
+              currentPage={safeShopPage}
+              totalItems={filteredProducts.length}
+              pageSize={SHOP_PRODUCTS_PER_PAGE}
+              itemLabel="สินค้า"
+              onPageChange={(page) => {
+                setCurrentPage(page);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            />
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            {pagedProducts.map((product) => {
               const activeColor = getSelectedColorForProduct(product);
               const effectiveStock = getEffectiveStock(product, activeColor);
               const displayImage =
@@ -1058,13 +1097,24 @@ export function PublicShopOrderView({
                 </article>
               );
             })}
+            </div>
+            <PaginationBar
+              currentPage={safeShopPage}
+              totalItems={filteredProducts.length}
+              pageSize={SHOP_PRODUCTS_PER_PAGE}
+              itemLabel="สินค้า"
+              onPageChange={(page) => {
+                setCurrentPage(page);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            />
           </div>
         )}
       </main>
 
       {/* Sticky Bottom Cart Bar */}
       {totalCartItems > 0 && !showCheckout && (
-        <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-outline-variant/45 px-4 py-3 shadow-lg">
+        <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-outline-variant/45 px-4 py-3 shadow-md">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[11.5px] text-on-surface-variant tabular-nums">
@@ -1091,12 +1141,12 @@ export function PublicShopOrderView({
       {/* Cart & Checkout Drawer / Modal */}
       {showCheckout && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setShowCheckout(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-outline-variant/50 max-h-[92vh] flex flex-col overflow-hidden"
+            className="w-full max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-md border border-outline-variant/50 max-h-[92vh] flex flex-col overflow-hidden"
           >
             {/* Header */}
             <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2">

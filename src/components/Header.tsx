@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { memo, useState, useRef, useEffect } from "react";
 import {
   AppNotification,
   ProductItem,
@@ -24,8 +24,6 @@ interface HeaderProps {
   cloudStatus: "connected" | "connecting" | "local";
   cloudUserEmail?: string | null;
   cloudUserName?: string | null;
-  liveStatus: "connected" | "connecting" | "reconnecting" | "offline";
-  onlineDevicesCount: number;
   onCloudSyncClick: () => void;
   onDisconnectCloud?: () => void;
   onSyncAllToCloud?: () => void;
@@ -48,7 +46,7 @@ interface HeaderProps {
   onSendLowStockPushNow: () => void;
 }
 
-export function Header({
+export const Header = memo(function Header({
   role,
   ownerName,
   activeTab,
@@ -65,15 +63,11 @@ export function Header({
   cloudStatus,
   cloudUserEmail,
   cloudUserName,
-  liveStatus,
-  onlineDevicesCount,
   onCloudSyncClick,
   onDisconnectCloud,
   onSyncAllToCloud,
   onExportStoreBackupJson,
   isSyncingCloudAll = false,
-  isStandalone = false,
-  onInstallApp,
   pendingOrdersCount,
   readyToShipOrdersCount,
   pendingApprovalsCount,
@@ -93,7 +87,6 @@ export function Header({
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const urgentOrdersCount = pendingOrdersCount + readyToShipOrdersCount;
   const totalAlertCount = unreadCount + lowStockProducts.length;
 
   useEffect(() => {
@@ -151,7 +144,7 @@ export function Header({
   ];
 
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 bg-white/95 backdrop-blur-xl shadow-[0_1px_10px_rgba(15,23,42,0.06)] border-b border-outline-variant/80 pt-safe select-none">
+    <header className="fixed top-0 left-0 right-0 z-50 bg-white border-b border-outline-variant pt-safe select-none">
       <div className="h-[3px] w-full bg-[linear-gradient(90deg,#ff8fb8_0%,#ffb07c_25%,#ffe37a_50%,#85ccff_75%,#7ce0b5_100%)]" aria-hidden="true" />
       <div className="h-14 md:h-16 max-w-6xl mx-auto px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 md:gap-4">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
@@ -225,43 +218,35 @@ export function Header({
             type="button"
             onClick={onCloudSyncClick}
             aria-label={
-              liveStatus === "connected"
-                ? `ออนไลน์พร้อมกัน ${onlineDevicesCount} เครื่อง`
-                : "จัดการการใช้งานหลายเครื่อง"
+              cloudStatus === "connected"
+                ? "รีเฟรชข้อมูลคลาวด์ Firebase"
+                : "กำลังเชื่อมต่อ Firebase"
             }
             title={
-              liveStatus === "connected"
-                ? `ออนไลน์พร้อมกัน ${onlineDevicesCount} เครื่อง${
-                    cloudStatus === "connected"
-                      ? ` · สำรองคลาวด์แล้ว (${cloudUserEmail || "บัญชีร้าน"})`
-                      : ""
-                  }`
-                : "จัดการการใช้งานพร้อมกันหลายเครื่อง & ซิงก์คลาวด์"
+              cloudStatus === "connected"
+                ? `เชื่อมต่อ Firebase แล้ว (${cloudUserEmail || "บัญชีร้าน"}) · แตะเพื่อรีเฟรชข้อมูลล่าสุด`
+                : "รีเฟรชการเชื่อมต่อคลาวด์ Firebase"
             }
             className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 border ${
-              liveStatus === "connected" || cloudStatus === "connected"
+              cloudStatus === "connected"
                 ? "bg-secondary-container/75 text-on-secondary-container border-secondary/35 hover:bg-secondary-container"
-                : liveStatus === "connecting" || liveStatus === "reconnecting"
+                : cloudStatus === "connecting"
                   ? "bg-surface-container text-on-surface-variant border-outline-variant/40"
                   : "bg-surface-container-lowest text-primary border-primary/35 hover:bg-primary-fixed/40"
             }`}
           >
             <span className="material-symbols-outlined text-[19px]">
-              {cloudStatus === "connected" ? "cloud_done" : "devices"}
+              {cloudStatus === "connected" ? "cloud_done" : "cloud_sync"}
             </span>
-            {liveStatus === "connected" ? (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-secondary text-on-secondary text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-xs">
-                {onlineDevicesCount}
-              </span>
-            ) : (
-              <span
-                className={`absolute top-1 right-1 h-2 w-2 rounded-full ${
-                  liveStatus === "connecting" || liveStatus === "reconnecting"
+            <span
+              className={`absolute top-1 right-1 h-2 w-2 rounded-full ${
+                cloudStatus === "connected"
+                  ? "bg-secondary"
+                  : cloudStatus === "connecting"
                     ? "bg-amber-500"
                     : "bg-outline"
-                }`}
-              />
-            )}
+              }`}
+            />
           </button>
 
           {role === "owner" ? (
@@ -341,7 +326,7 @@ export function Header({
           )}
 
           {openAccount && cloudUserEmail && (
-            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-xl border border-outline-variant/60 p-3.5 z-50 space-y-3">
+            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3.5 z-50 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-full overflow-hidden border border-outline-variant/60 bg-primary-fixed text-on-primary-fixed font-bold flex items-center justify-center shrink-0">
                   <span>
@@ -420,7 +405,7 @@ export function Header({
           )}
 
           {openNoti && (
-            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-88 max-w-md bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-xl border border-outline-variant/60 p-3 z-50">
+            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-88 max-w-md bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3 z-50">
               <div className="flex items-center justify-between pb-2 border-b border-surface-container gap-2">
                 <span className="text-[14px] font-semibold text-on-surface">
                   การแจ้งเตือน ({totalAlertCount})
@@ -746,4 +731,4 @@ export function Header({
       </div>
     </header>
   );
-}
+});

@@ -1,8 +1,12 @@
-import { useMemo, useState } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Customer, Order, OrderStatus, ProductItem, RoleMode } from "../types";
 import { LIMITS } from "../services/firestoreService";
 import { resolveOrderItemImage } from "../utils/orderItemImage";
+import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
+
+const CUSTOMERS_PER_PAGE = 20;
+const CUSTOMER_ORDERS_PER_PAGE = 20;
 
 interface CustomersViewProps {
   role: RoleMode;
@@ -90,11 +94,11 @@ function CustomerFormModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-inverse-surface/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
@@ -244,7 +248,7 @@ function CustomerFormModal({
   );
 }
 
-export function CustomersView({
+export const CustomersView = memo(function CustomersView({
   role,
   customers,
   orders,
@@ -256,6 +260,9 @@ export function CustomersView({
   onImportOrderCustomers,
 }: CustomersViewProps) {
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [customerPage, setCustomerPage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -303,7 +310,7 @@ export function CustomersView({
   }, [customers, orders]);
 
   const filteredCustomers = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     if (!q) return customers;
     return customers.filter(
       (c) =>
@@ -314,7 +321,21 @@ export function CustomersView({
         (c.address && c.address.toLowerCase().includes(q)) ||
         (c.note && c.note.toLowerCase().includes(q))
     );
-  }, [customers, search]);
+  }, [customers, deferredSearch]);
+
+  useEffect(() => {
+    setCustomerPage(1);
+  }, [deferredSearch]);
+
+  const totalCustomerPages = Math.max(
+    1,
+    Math.ceil(filteredCustomers.length / CUSTOMERS_PER_PAGE)
+  );
+  const safeCustomerPage = Math.min(customerPage, totalCustomerPages);
+  const pagedCustomers = useMemo(() => {
+    const start = (safeCustomerPage - 1) * CUSTOMERS_PER_PAGE;
+    return filteredCustomers.slice(start, start + CUSTOMERS_PER_PAGE);
+  }, [filteredCustomers, safeCustomerPage]);
 
   const activeCustomer = useMemo(() => {
     if (selectedId) {
@@ -324,9 +345,24 @@ export function CustomersView({
     return filteredCustomers[0] || customers[0] || null;
   }, [selectedId, customers, filteredCustomers]);
 
+  const activeCustomerId = activeCustomer?.id || "";
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [activeCustomerId]);
+
   const activeStats = activeCustomer
     ? customerStats.get(activeCustomer.id) ?? { orders: [], totalSpent: 0 }
     : { orders: [], totalSpent: 0 };
+
+  const totalHistoryPages = Math.max(
+    1,
+    Math.ceil(activeStats.orders.length / CUSTOMER_ORDERS_PER_PAGE)
+  );
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+  const pagedCustomerOrders = useMemo(() => {
+    const start = (safeHistoryPage - 1) * CUSTOMER_ORDERS_PER_PAGE;
+    return activeStats.orders.slice(start, start + CUSTOMER_ORDERS_PER_PAGE);
+  }, [activeStats.orders, safeHistoryPage]);
 
   const totalCustomersRevenue = useMemo(() => {
     let sum = 0;
@@ -515,7 +551,7 @@ export function CustomersView({
                 ไม่พบลูกค้าที่ตรงกับคำค้นหา "{search}"
               </div>
             ) : (
-              filteredCustomers.map((customer) => {
+              pagedCustomers.map((customer) => {
                 const stats = customerStats.get(customer.id) ?? {
                   orders: [],
                   totalSpent: 0,
@@ -608,6 +644,14 @@ export function CustomersView({
                 );
               })
             )}
+            <PaginationBar
+              currentPage={safeCustomerPage}
+              totalItems={filteredCustomers.length}
+              pageSize={CUSTOMERS_PER_PAGE}
+              itemLabel="ลูกค้า"
+              onPageChange={setCustomerPage}
+              compact
+            />
           </div>
 
           {/* Right Column: Selected Customer Profile & Order History */}
@@ -836,7 +880,7 @@ export function CustomersView({
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2.5">
-                    {activeStats.orders.map((order) => {
+                    {pagedCustomerOrders.map((order) => {
                       const statusMeta = STATUS_META[order.status];
                       return (
                         <div
@@ -950,6 +994,13 @@ export function CustomersView({
                         </div>
                       );
                     })}
+                    <PaginationBar
+                      currentPage={safeHistoryPage}
+                      totalItems={activeStats.orders.length}
+                      pageSize={CUSTOMER_ORDERS_PER_PAGE}
+                      itemLabel="ออเดอร์"
+                      onPageChange={setHistoryPage}
+                    />
                   </div>
                 )}
               </div>
@@ -975,4 +1026,4 @@ export function CustomersView({
       )}
     </div>
   );
-}
+});

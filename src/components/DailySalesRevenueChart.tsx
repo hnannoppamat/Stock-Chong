@@ -1,14 +1,4 @@
-import { useMemo } from "react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { memo, useMemo, useState } from "react";
 import { Order, RoleMode } from "../types";
 
 interface DailySalesRevenueChartProps {
@@ -35,11 +25,20 @@ function toLocalDateKey(d: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function DailySalesRevenueChart({
+function formatCompactBaht(value: number): string {
+  if (value <= 0) return "฿0";
+  if (value >= 1_000_000) return `฿${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1000) return `฿${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}k`;
+  return `฿${Math.round(value).toLocaleString()}`;
+}
+
+export const DailySalesRevenueChart = memo(function DailySalesRevenueChart({
   orders,
   onQuickCreateOrder,
 }: DailySalesRevenueChartProps) {
-  const { dailyData, total7d, dailyAverage, todayRevenue, totalOrders7d, peakDay } =
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+
+  const { dailyData, total7d, dailyAverage, todayRevenue, totalOrders7d, peakDay, maxRevenue } =
     useMemo(() => {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
@@ -104,8 +103,17 @@ export function DailySalesRevenueChart({
         todayRevenue: todayPoint?.revenue ?? 0,
         totalOrders7d: sumOrders,
         peakDay: top && top.revenue > 0 ? top : null,
+        maxRevenue: top && top.revenue > 0 ? top.revenue : 1,
       };
     }, [orders]);
+
+  const activePoint = useMemo(() => {
+    if (selectedKey) {
+      const found = dailyData.find((p) => p.dateKey === selectedKey);
+      if (found) return found;
+    }
+    return dailyData[dailyData.length - 1] ?? null;
+  }, [dailyData, selectedKey]);
 
   return (
     <section
@@ -147,7 +155,7 @@ export function DailySalesRevenueChart({
         </div>
       </div>
 
-      {/* Bar Chart Body */}
+      {/* Lightweight HTML/CSS Bar Chart Body (Zero Recharts / Fast on iPad Safari) */}
       {totalOrders7d === 0 ? (
         <div className="rounded-xl bg-surface-container-low/75 px-4 py-9 text-center flex flex-col items-center gap-2.5">
           <div className="w-11 h-11 rounded-2xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center">
@@ -172,76 +180,91 @@ export function DailySalesRevenueChart({
           </button>
         </div>
       ) : (
-        <div className="w-full h-[230px] sm:h-[260px]">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={dailyData}
-              margin={{ top: 10, right: 8, left: -6, bottom: 2 }}
+        <div className="flex flex-col gap-3">
+          {/* Interactive Selected Day Summary Strip (Touch-friendly on iPad) */}
+          {activePoint && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-container-low border border-outline-variant/35 px-3 py-2 text-[12px] tabular-nums">
+              <span className="font-semibold text-on-surface">
+                {activePoint.fullDateLabel}
+              </span>
+              <span className="text-on-surface-variant">
+                ยอดขาย{" "}
+                <strong className="text-primary font-bold">
+                  ฿{activePoint.revenue.toLocaleString()}
+                </strong>{" "}
+                ({activePoint.orderCount} ออเดอร์)
+              </span>
+            </div>
+          )}
+
+          {/* Chart Plot Area */}
+          <div className="relative pt-4 pb-1">
+            {/* Subtle horizontal reference lines */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-4 bottom-8 flex flex-col justify-between"
             >
-              <CartesianGrid
-                strokeDasharray="4 4"
-                vertical={false}
-                stroke="#e2e8f0"
-              />
-              <XAxis
-                dataKey="dayLabel"
-                tick={{ fill: "#59677b", fontSize: 12 }}
-                axisLine={{ stroke: "#e2e8f0" }}
-                tickLine={false}
-              />
-              <YAxis
-                tick={{ fill: "#59677b", fontSize: 11 }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={(v: number) =>
-                  v >= 1000 ? `฿${(v / 1000).toFixed(1)}k` : `฿${v}`
-                }
-              />
-              <Tooltip
-                cursor={{ fill: "rgba(255, 227, 122, 0.28)" }}
-                contentStyle={{
-                  backgroundColor: "#ffffff",
-                  borderColor: "#e2e8f0",
-                  borderRadius: "12px",
-                  boxShadow: "0 10px 25px rgba(15, 23, 42, 0.08)",
-                  fontSize: "12px",
-                  color: "#1e293b",
-                }}
-                formatter={(value: unknown, _name: unknown, item) => {
-                  const count = Number(
-                    (item?.payload as DailyRevenuePoint | undefined)?.orderCount ?? 0
-                  );
-                  return [
-                    `฿${Number(value || 0).toLocaleString()} (${count} ออเดอร์)`,
-                    "ยอดขาย",
-                  ];
-                }}
-                labelFormatter={(_, payload) =>
-                  (payload?.[0]?.payload as DailyRevenuePoint | undefined)
-                    ?.fullDateLabel || ""
-                }
-              />
-              <Bar
-                dataKey="revenue"
-                name="ยอดขายรายวัน"
-                radius={[8, 8, 0, 0]}
-                maxBarSize={44}
-              >
-                {dailyData.map((entry) => (
-                  <Cell
+              <div className="border-t border-dashed border-outline-variant/45 w-full" />
+              <div className="border-t border-dashed border-outline-variant/35 w-full" />
+              <div className="border-t border-outline-variant/55 w-full" />
+            </div>
+
+            <div className="relative grid grid-cols-7 gap-1.5 sm:gap-3 items-end h-[185px] sm:h-[210px]">
+              {dailyData.map((entry) => {
+                const heightPct =
+                  entry.revenue > 0
+                    ? Math.max(8, Math.round((entry.revenue / maxRevenue) * 100))
+                    : 0;
+                const isPeak = Boolean(peakDay && entry.dateKey === peakDay.dateKey);
+                const isSelected = activePoint?.dateKey === entry.dateKey;
+                const barColorClass = entry.isToday
+                  ? "bg-[#ffa06b]"
+                  : isPeak
+                    ? "bg-[#63d49b]"
+                    : "bg-[#87ccff]";
+
+                return (
+                  <button
                     key={entry.dateKey}
-                    fill={
-                      entry.isToday
-                        ? "#ffa06b"
-                        : peakDay && entry.dateKey === peakDay.dateKey
-                          ? "#63d49b"
-                          : "#87ccff"
-                    }
-                  />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+                    type="button"
+                    onClick={() => setSelectedKey(entry.dateKey)}
+                    aria-label={`${entry.fullDateLabel}: ฿${entry.revenue.toLocaleString()} (${entry.orderCount} ออเดอร์)`}
+                    className={`group flex flex-col items-center justify-end h-full rounded-lg px-0.5 pt-1 pb-0.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? "bg-primary-fixed/30"
+                        : "hover:bg-surface-container-low/70"
+                    }`}
+                  >
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-on-surface-variant tabular-nums mb-1 truncate max-w-full">
+                      {entry.revenue > 0 ? formatCompactBaht(entry.revenue) : "–"}
+                    </span>
+                    <div className="w-full flex-1 flex items-end justify-center">
+                      <div
+                        className={`w-full max-w-[38px] rounded-t-lg transition-opacity ${barColorClass} ${
+                          isSelected
+                            ? "ring-2 ring-primary/50"
+                            : "opacity-90 group-hover:opacity-100"
+                        }`}
+                        style={{
+                          height: heightPct > 0 ? `${heightPct}%` : "4px",
+                          opacity: entry.revenue > 0 ? undefined : 0.25,
+                        }}
+                      />
+                    </div>
+                    <span
+                      className={`mt-1.5 text-[10.5px] sm:text-[11.5px] truncate max-w-full ${
+                        entry.isToday || isSelected
+                          ? "font-bold text-on-surface"
+                          : "font-medium text-on-surface-variant"
+                      }`}
+                    >
+                      {entry.dayLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -271,4 +294,4 @@ export function DailySalesRevenueChart({
       </div>
     </section>
   );
-}
+});

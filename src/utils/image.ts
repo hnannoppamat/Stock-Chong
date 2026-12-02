@@ -1,3 +1,7 @@
+const TARGET_MAX_DIMENSION = 800;
+const TARGET_JPEG_QUALITY = 0.75;
+const TARGET_UPLOAD_MAX_BYTES = 200 * 1024; // ~200 KB max compressed JPEG for ImgBB
+
 function releaseCanvasMemory(canvas: HTMLCanvasElement): void {
   try {
     canvas.width = 1;
@@ -11,24 +15,41 @@ function releaseCanvasMemory(canvas: HTMLCanvasElement): void {
   }
 }
 
-function encodeImageSourceToDataUrl(
+function computeResizedDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  maxDimension: number
+): { width: number; height: number } {
+  let width = Math.max(1, srcWidth);
+  let height = Math.max(1, srcHeight);
+  if (width > maxDimension || height > maxDimension) {
+    const scale = maxDimension / Math.max(width, height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  return { width, height };
+}
+
+function estimateBase64Bytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx < 0) return dataUrl.length;
+  return Math.ceil(((dataUrl.length - commaIdx - 1) * 3) / 4);
+}
+
+function encodeImageSourceToJpegDataUrl(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   maxDimension: number,
-  maxChars: number
+  initialQuality: number,
+  maxBytes?: number,
+  maxChars?: number
 ): string | null {
-  let width = Math.max(1, srcWidth);
-  let height = Math.max(1, srcHeight);
-  if (width > maxDimension || height > maxDimension) {
-    if (width > height) {
-      height = Math.max(1, Math.round((height * maxDimension) / width));
-      width = maxDimension;
-    } else {
-      width = Math.max(1, Math.round((width * maxDimension) / height));
-      height = maxDimension;
-    }
-  }
+  const { width, height } = computeResizedDimensions(
+    srcWidth,
+    srcHeight,
+    maxDimension
+  );
 
   const canvas = document.createElement("canvas");
   try {
@@ -38,14 +59,23 @@ function encodeImageSourceToDataUrl(
     if (!ctx) return null;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, 0, 0, width, height);
 
-    let quality = 0.72;
+    let quality = initialQuality;
     let output = canvas.toDataURL("image/jpeg", quality);
-    while (output.length > maxChars && quality > 0.22) {
-      quality -= 0.12;
+
+    // Keep compressed JPEG cleanly within target size budget (100-200KB) if a very detailed image exceeds it
+    while (
+      quality > 0.3 &&
+      ((maxBytes !== undefined && estimateBase64Bytes(output) > maxBytes) ||
+        (maxChars !== undefined && output.length > maxChars))
+    ) {
+      quality = Math.max(0.3, Number((quality - 0.1).toFixed(2)));
       output = canvas.toDataURL("image/jpeg", quality);
     }
+
     return output;
   } catch {
     return null;
@@ -53,15 +83,6 @@ function encodeImageSourceToDataUrl(
     // Immediately free iOS Safari canvas backing memory to prevent WebKit tab crashes
     releaseCanvasMemory(canvas);
   }
-}
-
-function isIOSDevice(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent || "";
-  return (
-    /iP(ad|hone|od)/i.test(ua) ||
-    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1)
-  );
 }
 
 function readDataUrlFallback(file: File, maxChars: number): Promise<string> {
@@ -80,49 +101,14 @@ function readDataUrlFallback(file: File, maxChars: number): Promise<string> {
   });
 }
 
-async function decodeWithImageBitmap(
+async function decodeAndCompressFile(
   file: File,
   maxDimension: number,
-  maxChars: number
+  initialQuality: number,
+  maxBytes?: number,
+  maxChars?: number
 ): Promise<string | null> {
-  if (typeof createImageBitmap !== "function") return null;
-  let bitmap: ImageBitmap | null = null;
-  try {
-    // Native downscale decode avoids allocating full 12MP–48MP iPhone camera bitmaps in GPU RAM
-    bitmap = await createImageBitmap(file, {
-      resizeWidth: maxDimension,
-      resizeQuality: "medium",
-    });
-    return encodeImageSourceToDataUrl(
-      bitmap,
-      bitmap.width,
-      bitmap.height,
-      maxDimension,
-      maxChars
-    );
-  } catch {
-    return null;
-  } finally {
-    try {
-      bitmap?.close();
-    } catch {
-      // ignore
-    }
-  }
-}
-
-export async function readImageAsDataUrl(
-  file: File,
-  maxDimension = 480,
-  maxChars = 140000
-): Promise<string> {
-  const safeMaxDim = isIOSDevice() ? Math.min(maxDimension, 800) : maxDimension;
-
-  // Prefer native downscaled ImageBitmap first on modern iOS Safari / Chrome
-  const fromBitmap = await decodeWithImageBitmap(file, safeMaxDim, maxChars);
-  if (fromBitmap) return fromBitmap;
-
-  // Fallback to ObjectURL + Image so 12MP–48MP photos never spike JS string RAM
+  // Prefer ObjectURL + ImageElement + HTML5 Canvas so exact aspect ratio & max 800px are respected without upscaling
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
     const objectUrl = URL.createObjectURL(file);
     try {
@@ -141,11 +127,13 @@ export async function readImageAsDataUrl(
         const timeoutId = window.setTimeout(() => finish(null), 15000);
         img.onerror = () => finish(null);
         img.onload = () => {
-          const encoded = encodeImageSourceToDataUrl(
+          const encoded = encodeImageSourceToJpegDataUrl(
             img,
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
-            safeMaxDim,
+            maxDimension,
+            initialQuality,
+            maxBytes,
             maxChars
           );
           finish(encoded);
@@ -158,6 +146,48 @@ export async function readImageAsDataUrl(
     }
   }
 
+  // Fallback to createImageBitmap if ObjectURL decode fails
+  if (typeof createImageBitmap === "function") {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      return encodeImageSourceToJpegDataUrl(
+        bitmap,
+        bitmap.width,
+        bitmap.height,
+        maxDimension,
+        initialQuality,
+        maxBytes,
+        maxChars
+      );
+    } catch {
+      return null;
+    } finally {
+      try {
+        bitmap?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return null;
+}
+
+export async function readImageAsDataUrl(
+  file: File,
+  maxDimension = TARGET_MAX_DIMENSION,
+  maxChars = 280000
+): Promise<string> {
+  const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
+  const compressed = await decodeAndCompressFile(
+    file,
+    safeMaxDim,
+    TARGET_JPEG_QUALITY,
+    TARGET_UPLOAD_MAX_BYTES,
+    maxChars
+  );
+  if (compressed) return compressed;
   return readDataUrlFallback(file, maxChars);
 }
 
@@ -182,11 +212,13 @@ function recompressDataUrl(
     const timer = window.setTimeout(() => finish(""), 10000);
     img.onerror = () => finish("");
     img.onload = () => {
-      const encoded = encodeImageSourceToDataUrl(
+      const encoded = encodeImageSourceToJpegDataUrl(
         img,
         img.naturalWidth || img.width,
         img.naturalHeight || img.height,
         maxDimension,
+        TARGET_JPEG_QUALITY,
+        undefined,
         maxChars
       );
       finish(encoded || "");
@@ -198,15 +230,13 @@ function recompressDataUrl(
 function dataUrlToBlob(dataUrl: string): Blob | null {
   const parts = dataUrl.split(",");
   if (parts.length !== 2) return null;
-  const mimeMatch = parts[0].match(/:(.*?);/);
-  const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
   try {
     const binary = atob(parts[1]);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return new Blob([bytes], { type: mime });
+    return new Blob([bytes], { type: "image/jpeg" });
   } catch {
     return null;
   }
@@ -219,9 +249,16 @@ export interface PhotoUploadResult {
 }
 
 let cachedExternalCdnReady: boolean | null = null;
+let cachedStatusCheckedAt = 0;
 
 async function isPermanentExternalCdnReady(): Promise<boolean> {
-  if (cachedExternalCdnReady !== null) return cachedExternalCdnReady;
+  if (cachedExternalCdnReady === true) return true;
+  if (
+    cachedExternalCdnReady === false &&
+    Date.now() - cachedStatusCheckedAt < 30_000
+  ) {
+    return false;
+  }
   try {
     const res = await fetch("/api/photos/status", {
       method: "GET",
@@ -230,12 +267,14 @@ async function isPermanentExternalCdnReady(): Promise<boolean> {
     if (res.ok) {
       const data = (await res.json()) as { provider?: string };
       cachedExternalCdnReady = data.provider === "imgbb_cdn";
+      cachedStatusCheckedAt = Date.now();
       return cachedExternalCdnReady;
     }
   } catch {
     // Offline or unreachable
   }
   cachedExternalCdnReady = false;
+  cachedStatusCheckedAt = Date.now();
   return false;
 }
 
@@ -258,20 +297,21 @@ export async function uploadPhoto(
     options?.maxFallbackChars ?? defaultChars,
     folder === "colors" ? 65000 : 120000
   );
-  const maxDimension = isIOSDevice()
-    ? Math.min(options?.maxDimension ?? 680, 680)
-    : Math.min(options?.maxDimension ?? 800, 800);
 
-  // Compress image cleanly on client canvas once (low-memory ImageBitmap/ObjectURL path for iOS Safari)
+  // Always resize client-side via HTML5 Canvas to max 800px (keeping aspect ratio)
+  // and compress to JPEG 0.75 (~100-200KB) BEFORE uploading to ImgBB
+  const maxDimension = Math.min(
+    options?.maxDimension ?? TARGET_MAX_DIMENSION,
+    TARGET_MAX_DIMENSION
+  );
+
   const compressedDataUrl = await readImageAsDataUrl(
     file,
     maxDimension,
-    Math.max(maxFallbackChars, 180000)
+    280000
   );
 
-  // Only upload to server when a permanent external CDN (ImgBB) is configured.
-  // Local container disk (/api/photos/...) is ephemeral and gets wiped on restart,
-  // whereas compact JPEG data URLs persist permanently in Firestore across all devices.
+  // Upload ONLY the compressed JPEG to ImgBB (using existing IMGBB_API_KEY on server)
   const useExternalCdn = await isPermanentExternalCdnReady();
   if (useExternalCdn) {
     const controller =
@@ -335,7 +375,7 @@ export async function uploadPhoto(
     }
   }
 
-  // Fit cleanly within Firestore size budget so it syncs permanently to every device
+  // Fit cleanly within Firestore size budget if ImgBB is unavailable
   const compactFallback = await recompressDataUrl(
     compressedDataUrl,
     Math.min(maxDimension, folder === "colors" ? 420 : 640),

@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   Order,
   OrderStatus,
   ProductItem,
   RoleMode,
 } from "../types";
-import { LiveConnectionStatus } from "../utils/liveSync";
 import { PushPermissionState } from "../utils/pushNotifications";
 import { DailySalesRevenueChart } from "./DailySalesRevenueChart";
 import { DashboardOverviewWidgets } from "./DashboardOverviewWidgets";
@@ -18,11 +17,7 @@ interface DashboardViewProps {
   orders: Order[];
   categories: string[];
   lastSyncedLabel: string;
-  liveStatus: LiveConnectionStatus;
   cloudStatus: "connected" | "connecting" | "local";
-  onlineDevicesCount: number;
-  liveLatencyMs: number | null;
-  onOpenMultiDevice: () => void;
   onSyncNow: () => void;
   onQuickCreateOrder: () => void;
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
@@ -43,17 +38,13 @@ interface DashboardViewProps {
   onSendLowStockPushNow: () => void;
 }
 
-export function DashboardView({
+export const DashboardView = memo(function DashboardView({
   role,
   products,
   orders,
   categories,
   lastSyncedLabel,
-  liveStatus,
   cloudStatus,
-  onlineDevicesCount,
-  liveLatencyMs,
-  onOpenMultiDevice,
   onSyncNow,
   onQuickCreateOrder,
   onQuickCreateOrderForProduct,
@@ -77,33 +68,26 @@ export function DashboardView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expandLowStockBanner, setExpandLowStockBanner] = useState(false);
 
-  // Update overdue order timers periodically while visible
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        setNowMs(Date.now());
-      }
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const totalUnits = products.reduce((sum, p) => sum + p.stock, 0);
-  const lowStockItems = products
-    .filter((p) => p.stock < p.lowThreshold)
-    .sort((a, b) => {
-      const ratioA = a.lowThreshold > 0 ? a.stock / a.lowThreshold : 0;
-      const ratioB = b.lowThreshold > 0 ? b.stock / b.lowThreshold : 0;
-      return ratioA - ratioB;
-    });
+  const { totalUnits, lowStockItems } = useMemo(() => {
+    const units = products.reduce((sum, p) => sum + p.stock, 0);
+    const low = products
+      .filter((p) => p.stock < p.lowThreshold)
+      .sort((a, b) => {
+        const ratioA = a.lowThreshold > 0 ? a.stock / a.lowThreshold : 0;
+        const ratioB = b.lowThreshold > 0 ? b.stock / b.lowThreshold : 0;
+        return ratioA - ratioB;
+      });
+    return { totalUnits: units, lowStockItems: low };
+  }, [products]);
 
   const handleSyncClick = () => {
     setSyncing(true);
+    setNowMs(Date.now());
     onSyncNow();
     setTimeout(() => setSyncing(false), 600);
   };
 
-  const isRealtimeActive =
-    liveStatus === "connected" || cloudStatus === "connected";
+  const isRealtimeActive = cloudStatus === "connected";
 
   const outOfStockCount = lowStockItems.filter((p) => p.stock <= 0).length;
   const nearLowCount = lowStockItems.length - outOfStockCount;
@@ -118,13 +102,12 @@ export function DashboardView({
         <section
           role="alert"
           aria-live="polite"
-          className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#dc2626] via-[#c81e1e] to-[#991b1b] text-white shadow-lg shadow-red-600/20 border border-red-400/45 p-4 sm:p-5 flex flex-col gap-3.5"
+          className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#dc2626] via-[#c81e1e] to-[#991b1b] text-white shadow-sm border border-red-400/45 p-4 sm:p-5 flex flex-col gap-3.5"
         >
           {/* Header Row */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
               <div className="relative w-11 h-11 rounded-xl bg-white/18 border border-white/25 flex items-center justify-center shrink-0">
-                <span className="animate-ping absolute inline-flex h-8 w-8 rounded-full bg-white/30" />
                 <span className="material-symbols-outlined text-[24px] material-symbols-filled relative">
                   notification_important
                 </span>
@@ -351,30 +334,25 @@ export function DashboardView({
             <div className="h-7 w-px bg-surface-container hidden sm:block" />
             <button
               type="button"
-              onClick={onOpenMultiDevice}
+              onClick={handleSyncClick}
               className="min-w-0 hidden sm:flex flex-col text-left cursor-pointer group"
             >
               <span className="text-[11px] text-on-surface-variant inline-flex items-center gap-1.5">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    isRealtimeActive
-                      ? "bg-[#16a34a] animate-pulse"
-                      : "bg-outline-variant"
+                    isRealtimeActive ? "bg-[#16a34a]" : "bg-outline-variant"
                   }`}
                 />
                 <span>
                   {cloudStatus === "connected"
-                    ? "เรียลไทม์ + ซิงก์คลาวด์"
-                    : liveStatus === "connected"
-                      ? `ซิงก์สดหลายเครื่อง (${onlineDevicesCount} เครื่อง)`
-                      : "กำลังเชื่อมต่อเรียลไทม์..."}
+                    ? "เชื่อมต่อคลาวด์ Firebase แล้ว"
+                    : cloudStatus === "connecting"
+                      ? "กำลังเชื่อมต่อคลาวด์..."
+                      : "โหมดออฟไลน์ในเครื่อง"}
                 </span>
               </span>
               <span className="text-[12px] font-semibold text-primary group-hover:underline tabular-nums truncate">
                 อัปเดต {lastSyncedLabel}
-                {liveLatencyMs !== null && liveStatus === "connected"
-                  ? ` · ${liveLatencyMs}ms`
-                  : ""}
               </span>
             </button>
           </div>
@@ -426,7 +404,7 @@ export function DashboardView({
         onDeleteProduct={onDeleteProduct}
       />
 
-      {/* 7-Day Daily Sales Revenue Bar Chart */}
+      {/* 7-Day Daily Sales Revenue Bar Chart (pure lightweight HTML/CSS) */}
       <DailySalesRevenueChart
         orders={orders}
         role={role}
@@ -438,7 +416,7 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigateInventory("all")}
-          className="h-11 px-3.5 rounded-full bg-surface-container-lowest text-primary border border-outline-variant shadow-lg flex items-center gap-1 text-[12px] font-semibold transition-transform active:scale-95 hover:bg-surface-container-low cursor-pointer"
+          className="h-11 px-3.5 rounded-full bg-surface-container-lowest text-primary border border-outline-variant shadow-md flex items-center gap-1 text-[12px] font-semibold transition-colors hover:bg-surface-container-low cursor-pointer"
         >
           <span className="material-symbols-outlined text-[18px]">
             inventory_2
@@ -448,4 +426,4 @@ export function DashboardView({
       </div>
     </div>
   );
-}
+});

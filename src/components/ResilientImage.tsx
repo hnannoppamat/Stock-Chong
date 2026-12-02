@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 
 interface ResilientImageProps {
   src?: string;
@@ -12,7 +12,7 @@ interface ResilientImageProps {
   onUnavailable?: (unavailable: boolean) => void;
 }
 
-export function ResilientImage({
+export const ResilientImage = memo(function ResilientImage({
   src,
   fallbackSrc,
   fallbackUrls,
@@ -20,7 +20,6 @@ export function ResilientImage({
   className = "w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0",
   fallbackIcon = "inventory_2",
   emptyLabel,
-  eager = false,
   onUnavailable,
 }: ResilientImageProps) {
   const candidates = useMemo(() => {
@@ -72,7 +71,7 @@ export function ResilientImage({
     <img
       src={activeSrc}
       alt={alt}
-      loading={eager ? "eager" : "lazy"}
+      loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => {
@@ -81,4 +80,4 @@ export function ResilientImage({
       className={className}
     />
   );
-}
+});

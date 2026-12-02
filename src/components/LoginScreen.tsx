@@ -79,6 +79,8 @@ export function LoginScreen({
           <img
             src="/icon.svg"
             alt="DénewStock"
+            loading="lazy"
+            decoding="async"
             className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"
           />
           <div>

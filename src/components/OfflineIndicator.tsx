@@ -11,7 +11,7 @@ export function OfflineIndicator() {
       aria-live="polite"
       className="fixed bottom-above-nav left-4 right-4 z-40 pointer-events-none flex justify-center"
     >
-      <div className="pointer-events-auto bg-inverse-surface text-inverse-on-surface px-3.5 py-2 rounded-full shadow-lg border border-outline-variant/30 flex items-center gap-2 text-[12px] font-medium">
+      <div className="pointer-events-auto bg-inverse-surface text-inverse-on-surface px-3.5 py-2 rounded-full shadow-md border border-outline-variant/30 flex items-center gap-2 text-[12px] font-medium">
         <span className="material-symbols-outlined text-[16px] text-secondary-fixed">
           wifi_off
         </span>

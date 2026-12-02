@@ -5,13 +5,7 @@ import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import multer from "multer";
-import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
-import {
-  attachLiveSyncServer,
-  roomIdForUid,
-  verifyFirebaseIdToken,
-} from "./serverLiveSync.ts";
 
 dotenv.config();
 
@@ -20,19 +14,130 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+const SAFE_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const FIREBASE_CERTS_URL =
+  "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+
+let cachedFirebaseProjectId: string | null = null;
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebaseProjectId(): Promise<string | null> {
+  if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+  try {
+    const raw = await fs.readFile(
+      path.resolve(__dirname, "firebase-applet-config.json"),
+      "utf-8"
+    );
+    const parsed = JSON.parse(raw) as { projectId?: unknown };
+    if (typeof parsed.projectId === "string" && parsed.projectId.trim()) {
+      cachedFirebaseProjectId = parsed.projectId.trim();
+      return cachedFirebaseProjectId;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedFirebaseCerts && cachedFirebaseCerts.expiresAt > now) {
+    return cachedFirebaseCerts.certs;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL, {
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public certs: ${res.status}`);
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get("cache-control") || "";
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch
+    ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1])))
+    : 3600;
+  cachedFirebaseCerts = {
+    certs,
+    expiresAt: now + ttlSec * 1000,
+  };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const json = Buffer.from(segment, "base64url").toString("utf-8");
+    return JSON.parse(json) as T;
+  } catch {
     return null;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
+}
+
+async function verifyFirebaseIdToken(
+  token: unknown
+): Promise<{ uid: string; email: string | null } | null> {
+  if (typeof token !== "string") return null;
+  const trimmed = token.trim();
+  const parts = trimmed.split(".");
+  if (parts.length !== 3) return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    firebase?: { sign_in_provider?: string };
+  }>(payloadB64);
+
+  if (!header || !payload) return null;
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    return null;
+  }
+
+  const projectId = await getFirebaseProjectId();
+  if (!projectId) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== projectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+  if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) return null;
+  if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) return null;
+  if (typeof payload.sub !== "string" || !SAFE_UID_REGEX.test(payload.sub)) {
+    return null;
+  }
+  if (payload.firebase?.sign_in_provider !== "password") {
+    return null;
+  }
+
+  try {
+    let certs = await getFirebasePublicCerts();
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      cachedFirebaseCerts = null;
+      certs = await getFirebasePublicCerts();
+      certPem = certs[header.kid];
+    }
+    if (!certPem) return null;
+
+    const sigBuf = Buffer.from(sigB64, "base64url");
+    const verified = crypto.verify(
+      "RSA-SHA256",
+      Buffer.from(`${headerB64}.${payloadB64}`, "utf8"),
+      certPem,
+      sigBuf
+    );
+    if (!verified) return null;
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function startServer() {
@@ -435,551 +540,6 @@ async function startServer() {
     }
   });
 
-  app.post("/api/chat", async (req, res) => {
-    try {
-      const { messages, useSearch, fastMode, storeContext, roleMode, mode } =
-        req.body as {
-          messages?: Array<{ role?: string; text?: string }>;
-          useSearch?: boolean;
-          fastMode?: boolean;
-          storeContext?: string;
-          roleMode?: "owner" | "staff";
-          mode?: "store" | "help";
-        };
-
-      if (!Array.isArray(messages) || messages.length === 0) {
-        res.status(400).json({ error: "กรุณาส่งข้อความที่ต้องการสอบถาม" });
-        return;
-      }
-
-      const sanitizedMessages = messages
-        .slice(-20)
-        .filter(
-          (m): m is { role: "user" | "model"; text: string } =>
-            (m?.role === "user" || m?.role === "model") &&
-            typeof m?.text === "string" &&
-            m.text.trim().length > 0
-        )
-        .map((m) => ({
-          role: m.role,
-          text: m.text.trim().slice(0, 4000),
-        }));
-
-      if (
-        sanitizedMessages.length === 0 ||
-        sanitizedMessages[sanitizedMessages.length - 1].role !== "user"
-      ) {
-        res.status(400).json({ error: "รูปแบบข้อความสนทนาไม่ถูกต้อง" });
-        return;
-      }
-
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error:
-            "ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Secrets panel จึงไม่สามารถใช้งานผู้ช่วย AI ได้",
-        });
-        return;
-      }
-
-      const isHelpMode = mode === "help";
-      const searchEnabled = !isHelpMode && useSearch !== false;
-      const model = searchEnabled
-        ? "gemini-4-hydrogen"
-        : fastMode
-          ? "gemini-3.1-flash-lite"
-          : "gemini-4-hydrogen";
-
-      const isStaff = roleMode === "staff";
-      const safeStoreContext =
-        typeof storeContext === "string" ? storeContext.slice(0, 8000) : "";
-
-      const appManualKnowledge = [
-        "--- คู่มือวิธีใช้งานแอพ DénewStock (สำหรับตอบคำถามว่าต้องทำยังไง/กดตรงไหน) ---",
-        "1. เมนูหลักมี 5 หน้า: แดชบอร์ด, คลังสินค้า, ออเดอร์, ลูกค้า, และ บัญชี/เจ้าของร้าน (โหมดเจ้าของร้านจะเห็นแท็บบัญชีและตั้งค่าเต็มรูปแบบ)",
-        "2. วิธีเพิ่มสต็อกสินค้า (ไม่ต้องใส่สีก็ได้): ไปที่หน้า 'คลังสินค้า' หรือ 'แดชบอร์ด' → กดปุ่ม 'รับเข้าสต็อก' → กรอกชื่อผู้เพิ่มสินค้า + รหัสสินค้า (SKU) + ประเภท/หมวดหมู่ + จำนวนที่รับเข้า แล้วกดบันทึกได้เลย (ช่องสี ชื่อสินค้า ราคาขาย และราคาทุน เว้นว่างได้) หรือสลับไปแท็บ 'วางรายการสินค้าด่วน' พิมพ์บรรทัดละรุ่นในรูปแบบ ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (ใส่ทุนต่อท้ายหรือไม่ใส่ก็ได้ ไม่ต้องกรอกสี) เช่น `เป้สีหวาน, 3085, 10, 200` หรือ `เป้สีหวาน, 3085, 10, 200, 85` หรือกด 'เปิดกล้องสแกนบิล' ให้ AI อ่านบิล",
-        "3. วิธีเพิ่มสีและรูปสินค้าทีหลัง: ไปที่หน้า 'คลังสินค้า' → ค้นหาและแตะที่ตัวสินค้า → เลื่อนลงมาที่ส่วน 'สีสินค้า & รูปภาพแยกตามสี' → กดเลือกสีด่วนหรือพิมพ์ชื่อสีใหม่แล้วกด '+ เพิ่มสี' → แนบรูปแยกตามสีได้ → กดบันทึก (พนักงานก็ทำได้)",
-        "4. ตัวกรองด่วนในคลังสินค้า: กดปุ่ม 'ตัวกรองด่วน' ด้านบนหน้าคลังสินค้า เพื่อสลับดู 'สินค้าทั้งหมด' → 'ใกล้หมด' → 'หมดสต็อก'",
-        "5. ลิงก์ให้ลูกค้าสั่งซื้อเอง ('สั่งซื้อสินค้าร้านจง'): กดปุ่ม 'ลิงก์สั่งซื้อลูกค้า' ที่หน้าคลังสินค้า ออเดอร์ หรือแดชบอร์ด → คัดลอกหรือแชร์ลิงก์ให้ลูกค้า ลูกค้าจะเห็นเฉพาะรายการสินค้าในคลัง ไม่เห็นต้นทุนหรือข้อมูลหลังร้าน พอลูกค้าสั่งเข้ามา ออเดอร์จะเด้งเข้าหน้า 'ออเดอร์' และแจ้งเตือน LINE OA อัตโนมัติ",
-        "6. การจัดการออเดอร์: ไปหน้า 'ออเดอร์' → แท็บ 'รอดำเนินการ' (เช็กของทีละชิ้นแล้วกดยืนยันแพ็ค) → แท็บ 'รอจัดส่ง' (สร้าง QR พร้อมเพย์, พิมพ์ใบปะหน้า, แชร์ลิงก์สถานะออเดอร์พร้อมชื่อลูกค้า) → กดยืนยันจัดส่งพร้อมแนบรูปหลักฐาน → ย้ายไปแท็บ 'จัดส่งแล้ว'",
-        "7. แจ้งเตือน LINE OA: เข้าโหมดเจ้าของร้าน → ไปแท็บ 'เจ้าของร้าน' → ตั้งค่า LINE OA ใส่ Channel Access Token และ Group/User ID เพื่อให้แจ้งเตือนทุกออเดอร์ใหม่",
-        "8. สลับโหมดพนักงาน/เจ้าของร้าน: กดปุ่มรูปบัตรพนักงานหรือรูปกุญแจที่มุมขวาบน โหมดพนักงานซ่อนต้นทุน/กำไรและต้องส่งคำขออนุมัติเมื่อแก้ยอดสต็อก ส่วนโหมดเจ้าของร้านปลดล็อกด้วยรหัส PIN",
-        "9. ซิงก์หลายเครื่องพร้อมกัน: กดไอคอนรูปเครื่อง/คลาวด์ที่มุมขวาบน เพื่อดูเครื่องที่ออนไลน์และซิงก์ข้อมูลคลาวด์",
-      ].join("\n");
-
-      const systemInstruction = [
-        isHelpMode
-          ? "คุณคือ 'ผู้ช่วยสอนวิธีใช้งานแอพ DénewStock' ที่อธิบายให้เจ้าของร้านและพนักงานเข้าใจง่ายที่สุดโดยไม่ต้องให้เจ้าของร้านมานั่งสอนเอง"
-          : "คุณคือ 'ผู้ช่วย AI ร้าน DénewStock' ผู้เชี่ยวชาญด้านการจัดการคลังสินค้า การนำเข้าสินค้าจีน-ไทย การแพ็คและจัดส่งพัสดุในไทย การใช้งานแอพ DénewStock และการวางแผนธุรกิจร้านค้าปลีก/ส่ง",
-        "ตอบเป็นภาษาไทยที่สุภาพ เป็นกันเอง กระชับ ชัดเจน อ่านง่าย หากผู้ใช้ถามว่า 'ต้องทำยังไง' หรือ 'อยู่ตรงไหน' ให้ตอบเป็นขั้นตอน 1, 2, 3 ชัดเจนโดยระบุชื่อเมนูและปุ่มจริงในแอพตามคู่มือด้านล่าง",
-        isStaff
-          ? "ขณะนี้ผู้ใช้งานอยู่ใน 'โหมดพนักงาน' ห้ามเปิดเผย คาดเดา หรือคำนวณต้นทุนนำเข้า ราคาทุนต่อชิ้น ราคาหยวน หรือกำไรสุทธิ ให้เน้นช่วยเรื่องวิธีใช้แอพ สต็อกสินค้า สินค้าใกล้หมด สีสินค้า การแพ็คของ ออเดอร์ และข้อมูลขนส่งทั่วไปเท่านั้น"
-          : "ขณะนี้ผู้ใช้งานอยู่ใน 'โหมดเจ้าของร้าน' สามารถตอบวิธีใช้แอพทุกฟีเจอร์ รวมถึงช่วยวิเคราะห์สต็อกใกล้หมด วางแผนสั่งเติมสินค้า ต้นทุนนำเข้า และยอดขายได้อย่างเต็มที่",
-        appManualKnowledge,
-        !isHelpMode
-          ? searchEnabled
-            ? "คุณสามารถใช้ Google Search เพื่อค้นหาข้อมูลปัจจุบันแบบเรียลไทม์ เช่น อัตราแลกเปลี่ยน CNY/THB วันนี้ ค่าส่งขนส่งในไทยล่าสุด (Flash, J&T, Kerry, ไปรษณีย์ไทย) เทรนด์สินค้า หรือข่าวสารตลาด เมื่อใช้ข้อมูลจากเว็บให้สรุปชัดเจนและระบุวันที่/บริบทของข้อมูล"
-            : "ตอบคำถามจากคู่มือแอพและข้อมูลคลังสินค้าและออเดอร์ของร้านที่ให้ไว้ด้านล่าง อย่าแต่งข้อมูลสต็อกหรือออเดอร์ที่ไม่มีอยู่จริง"
-          : "เน้นตอบเฉพาะวิธีใช้งานแอพและการแก้ปัญหาหน้างานแบบทีละขั้นให้ทำตามได้ทันที",
-        safeStoreContext
-          ? `\n--- ข้อมูลร้านค้าปัจจุบัน (อัปเดตสดจากระบบ) ---\n${safeStoreContext}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      const contents = sanitizedMessages.map((msg) => ({
-        role: msg.role,
-        parts: [{ text: msg.text }],
-      }));
-
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          systemInstruction,
-          ...(searchEnabled ? { tools: [{ googleSearch: {} }] } : {}),
-        },
-      });
-
-      const replyText =
-        response.text?.trim() ||
-        "ขออภัย ระบบไม่สามารถสร้างคำตอบได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง";
-
-      const groundingMetadata = response.candidates?.[0]?.groundingMetadata;
-      const rawChunks = groundingMetadata?.groundingChunks ?? [];
-      const seenUris = new Set<string>();
-      const sources: Array<{ title: string; uri: string }> = [];
-
-      for (const chunk of rawChunks) {
-        const uri = chunk.web?.uri;
-        const title = chunk.web?.title;
-        if (
-          typeof uri === "string" &&
-          (uri.startsWith("https://") || uri.startsWith("http://")) &&
-          !seenUris.has(uri)
-        ) {
-          seenUris.add(uri);
-          sources.push({
-            title:
-              typeof title === "string" && title.trim()
-                ? title.trim()
-                : uri,
-            uri,
-          });
-        }
-      }
-
-      const searchQueries = Array.isArray(groundingMetadata?.webSearchQueries)
-        ? groundingMetadata.webSearchQueries.filter(
-            (q): q is string => typeof q === "string" && q.trim().length > 0
-          )
-        : [];
-
-      res.json({
-        reply: replyText,
-        sources,
-        searchQueries,
-        modelUsed: model,
-        searchUsed: searchEnabled,
-      });
-    } catch (error) {
-      console.error("Error in /api/chat:", error);
-      const message =
-        error instanceof Error
-          ? error.message
-          : "เกิดข้อผิดพลาดในการเชื่อมต่อผู้ช่วย AI";
-      res.status(500).json({ error: message });
-    }
-  });
-
-  // --- AI Stock-In Bill Scanner (Gemini Vision Structured Extraction) ---
-  const BILL_SCAN_ALLOWED_PAYMENTS = new Set([
-    "โอนธนาคาร",
-    "เงินสด",
-    "พร้อมเพย์",
-    "บัตรเครดิต",
-  ]);
-  const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-
-  interface ScannedBillItem {
-    sku: string;
-    name: string;
-    category: string;
-    colorName: string;
-    quantity: number;
-    unitCostThb?: number;
-    sellPriceThb: number;
-  }
-
-  app.post("/api/scan-stock-bill", handleMulterOrNext, async (req, res) => {
-    try {
-      const authHeader = req.header("authorization") || "";
-      const token = authHeader.startsWith("Bearer ")
-        ? authHeader.slice(7).trim()
-        : "";
-      const verified = await verifyFirebaseIdToken(token);
-      if (!verified) {
-        res.status(401).json({
-          error: "กรุณาเข้าสู่ระบบร้านค้าก่อนใช้งานสแกนบิลด้วย AI",
-        });
-        return;
-      }
-
-      const filesMap = req.files as
-        | Record<string, Express.Multer.File[]>
-        | undefined;
-      const uploadedFile = filesMap?.photo?.[0] || filesMap?.file?.[0];
-
-      const body =
-        req.body && typeof req.body === "object"
-          ? (req.body as Record<string, unknown>)
-          : {};
-
-      let rawBuffer: Buffer | null = null;
-      if (uploadedFile && uploadedFile.buffer?.length) {
-        rawBuffer = uploadedFile.buffer;
-      } else {
-        const rawStr =
-          typeof body.dataUrl === "string"
-            ? body.dataUrl
-            : typeof body.image === "string"
-              ? body.image
-              : "";
-        if (rawStr) {
-          const base64Part = rawStr.includes(",")
-            ? rawStr.split(",")[1] || ""
-            : rawStr;
-          rawBuffer = Buffer.from(base64Part, "base64");
-        }
-      }
-
-      if (!rawBuffer || rawBuffer.length === 0) {
-        res.status(400).json({ error: "กรุณาถ่ายรูปหรือเลือกรูปบิลที่ต้องการสแกน" });
-        return;
-      }
-
-      if (rawBuffer.length > MAX_PHOTO_BYTES) {
-        res.status(413).json({ error: "ขนาดไฟล์รูปบิลต้องไม่เกิน 5 MB" });
-        return;
-      }
-
-      const detected = detectImageMagicBytes(rawBuffer);
-      if (!detected) {
-        res.status(400).json({
-          error: "รองรับเฉพาะไฟล์รูปภาพ JPG, PNG, WebP หรือ GIF เท่านั้น",
-        });
-        return;
-      }
-
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error:
-            "ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Settings > Secrets จึงไม่สามารถสแกนบิลด้วย AI ได้",
-        });
-        return;
-      }
-
-      const isStaff = body.roleMode === "staff";
-      const safeCategories = Array.isArray(body.categories)
-        ? body.categories
-            .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
-            .slice(0, 30)
-            .map((c) => c.trim().slice(0, 60))
-        : [];
-      const safeExistingSkus = Array.isArray(body.existingSkus)
-        ? body.existingSkus
-            .slice(0, 80)
-            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-            .map((item) => ({
-              sku: String(item.sku || "").trim().slice(0, 48),
-              name: String(item.name || "").trim().slice(0, 100),
-              category: String(item.category || "").trim().slice(0, 60),
-            }))
-            .filter((item) => item.sku.length > 0)
-        : [];
-
-      const systemInstruction = [
-        "คุณคือระบบอ่านบิลรับสินค้าเข้าคลัง (Stock-In Bill OCR) สำหรับร้านขายกระเป๋าและสินค้าแฟชั่นในไทย (DénewStock)",
-        "หน้าที่ของคุณคืออ่านข้อมูลจากรูปใบเสร็จ บิลเงินสด ใบส่งของ หรือรายการสั่งซื้อ (ภาษาไทย จีน หรืออังกฤษ ทั้งลายมือและพิมพ์) แล้วแปลงเป็น JSON ตาม schema ที่กำหนดอย่างแม่นยำ",
-        "กฎการแปลงข้อมูล:",
-        "1. date: แปลงเป็นรูปแบบ YYYY-MM-DD (ค.ศ.) หากในบิลเป็น พ.ศ. เช่น 2568 หรือ 68 ให้ลบ 543 (เช่น 2569 -> 2026) หากไม่มีวันที่ในบิลให้ใส่ค่าว่าง \"\"",
-        "2. billNumber: เลขที่บิล / เลขอ้างอิง หากไม่มีให้ใส่ค่าว่าง \"\"",
-        "3. paymentMethod: เลือกเฉพาะหนึ่งใน [\"โอนธนาคาร\", \"เงินสด\", \"พร้อมเพย์\", \"บัตรเครดิต\"] หรือ \"\" หากไม่ระบุ",
-        "4. items: แยกรายการสินค้าแต่ละรุ่น/สีออกมาเป็นรายการย่อยอย่างละเอียด หากบรรทัดเดียวมีหลายสี (เช่น 3085 ดำ 10 ฟ้า 5) ให้แยกเป็น 2 item ที่มี sku เดียวกันแต่แยก colorName และ quantity",
-        "5. sku: รหัสสินค้า เช่น 3085, 70959-EC หากไม่มีรหัสชัดเจนให้สร้างรหัสสั้นๆ จากชื่อสินค้า เช่น BAG-01",
-        "6. category: เลือกหมวดหมู่ที่ใกล้เคียงจากรายการหมวดหมู่ที่มีอยู่ของร้าน หรือตั้งชื่อสั้นๆ เป็นภาษาไทย เช่น กระเป๋าแฟชั่น, เป้สะพายหลัง",
-        "7. colorName: ชื่อสีภาษาไทยสั้นๆ ไม่มีตัวเลข เช่น ดำ, ครีม, น้ำตาล, ชมพู, ฟ้า, ขาว หากไม่ระบุสีให้ใส่ \"คละสี\"",
-        "8. quantity: จำนวนชิ้น/ใบ เป็นจำนวนเต็มบวก (>= 1)",
-        isStaff
-          ? "9. unitCostThb: ใส่ 0 เสมอ"
-          : "9. unitCostThb: ราคาต้นทุนต่อชิ้น (บาท) หากในบิลระบุเฉพาะราคารวมบรรทัด ให้หารด้วย quantity เพื่อหาราคาต่อชิ้น หากบิลเป็นเงินหยวน (CNY/RMB/¥) ให้ใส่ตัวเลขตามบิลและแจ้งไว้ใน currencyNote หากไม่พบราคาทุนให้ใส่ 0",
-        "10. sellPriceThb: ราคาขายต่อชิ้น (บาท) หากระบุในบิลให้ใส่ตัวเลข หากไม่ระบุให้ใส่ 0",
-        "11. ห้ามแต่งรายการสินค้าที่ไม่ได้อยู่ในรูปภาพ หากอ่านไม่ออกหรือไม่ใช่บิลสินค้า ให้คืน items เป็น [] และอธิบายสั้นๆ ใน currencyNote",
-      ].join("\n");
-
-      const contextLines: string[] = [
-        "กรุณาอ่านข้อมูลจากรูปบิลรับสินค้านี้และส่งคืนเป็น JSON ตาม schema",
-      ];
-      if (safeCategories.length > 0) {
-        contextLines.push(`หมวดหมู่ที่มีอยู่ในร้าน: ${safeCategories.join(", ")}`);
-      }
-      if (safeExistingSkus.length > 0) {
-        const skuSummary = safeExistingSkus
-          .map((s) => `${s.sku} (${s.name}${s.category ? ` / ${s.category}` : ""})`)
-          .join("; ");
-        contextLines.push(`ตัวอย่างรหัสสินค้าเดิมในคลัง (ใช้อ้างอิงจับคู่ SKU/ชื่อ/หมวดหมู่ถ้าตรงกัน): ${skuSummary}`);
-      }
-
-      const imagePart = {
-        inlineData: {
-          mimeType: detected.mimeType,
-          data: rawBuffer.toString("base64"),
-        },
-      };
-      const textPart = { text: contextLines.join("\n") };
-
-      const responseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          billNumber: {
-            type: Type.STRING,
-            description: "Bill or receipt reference number, or empty string if absent",
-          },
-          date: {
-            type: Type.STRING,
-            description: "Bill date in Gregorian YYYY-MM-DD format, or empty string if absent",
-          },
-          paymentMethod: {
-            type: Type.STRING,
-            description: "One of โอนธนาคาร, เงินสด, พร้อมเพย์, บัตรเครดิต, or empty string",
-          },
-          currencyNote: {
-            type: Type.STRING,
-            description: "Short Thai note about currency, totals, or legibility if relevant",
-          },
-          items: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                sku: { type: Type.STRING, description: "Product code / SKU" },
-                name: { type: Type.STRING, description: "Product name" },
-                category: { type: Type.STRING, description: "Product category in Thai" },
-                colorName: { type: Type.STRING, description: "Color name in Thai without digits" },
-                quantity: { type: Type.INTEGER, description: "Positive integer quantity" },
-                unitCostThb: { type: Type.NUMBER, description: "Unit cost price (>= 0)" },
-                sellPriceThb: { type: Type.NUMBER, description: "Unit sell price (>= 0)" },
-              },
-              required: ["sku", "name", "category", "colorName", "quantity", "unitCostThb", "sellPriceThb"],
-            },
-          },
-        },
-        required: ["billNumber", "date", "paymentMethod", "currencyNote", "items"],
-      };
-
-      let responseText: string | undefined;
-      let lastError: unknown = null;
-
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const response = await ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: { parts: [imagePart, textPart] },
-            config: {
-              systemInstruction,
-              responseMimeType: "application/json",
-              responseSchema,
-            },
-          });
-          responseText = response.text?.trim();
-          lastError = null;
-          break;
-        } catch (err) {
-          lastError = err;
-          const status =
-            typeof (err as { status?: unknown })?.status === "number"
-              ? (err as { status: number }).status
-              : 0;
-          // Do not retry client/auth/quota errors
-          if (status === 400 || status === 401 || status === 403 || status === 404 || status === 429) {
-            break;
-          }
-          if (attempt === 0) {
-            await new Promise((r) => setTimeout(r, 700));
-          }
-        }
-      }
-
-      if (lastError) {
-        const errMsg = lastError instanceof Error ? lastError.message : String(lastError);
-        const status =
-          typeof (lastError as { status?: unknown })?.status === "number"
-            ? (lastError as { status: number }).status
-            : 0;
-        if (
-          status === 403 ||
-          errMsg.includes("PERMISSION_DENIED") ||
-          errMsg.includes("API_KEY_INVALID")
-        ) {
-          res.status(403).json({
-            error:
-              "Gemini API key ไม่ถูกต้องหรือไม่มีสิทธิ์เข้าถึง กรุณาตรวจสอบคีย์ใน Settings > Secrets",
-          });
-          return;
-        }
-        if (status === 429 || errMsg.includes("RESOURCE_EXHAUSTED")) {
-          res.status(429).json({
-            error:
-              "ใช้งาน Gemini API เกินโควตาชั่วคราว กรุณารอสักครู่แล้วลองสแกนใหม่อีกครั้ง",
-          });
-          return;
-        }
-        throw lastError;
-      }
-
-      if (!responseText) {
-        res.status(422).json({
-          error: "ไม่สามารถอ่านข้อมูลจากรูปบิลนี้ได้ กรุณาถ่ายรูปให้ชัดขึ้นแล้วลองใหม่",
-        });
-        return;
-      }
-
-      let parsed: Record<string, unknown>;
-      try {
-        const cleanJson = responseText
-          .replace(/^```(?:json)?\s*/i, "")
-          .replace(/\s*```$/i, "")
-          .trim();
-        const obj = JSON.parse(cleanJson) as unknown;
-        if (!obj || typeof obj !== "object") {
-          throw new Error("Invalid JSON root");
-        }
-        parsed = obj as Record<string, unknown>;
-      } catch {
-        res.status(422).json({
-          error: "AI อ่านข้อมูลบิลไม่สมบูรณ์ กรุณาถ่ายรูปให้แสงสว่างและเห็นตัวอักษรชัดเจนแล้วลองใหม่",
-        });
-        return;
-      }
-
-      const rawDate = typeof parsed.date === "string" ? parsed.date.trim() : "";
-      let safeDate = "";
-      if (ISO_DATE_REGEX.test(rawDate)) {
-        const year = Number(rawDate.slice(0, 4));
-        if (year >= 2500 && year <= 2650) {
-          safeDate = `${year - 543}${rawDate.slice(4)}`;
-        } else if (year >= 2000 && year <= 2100) {
-          safeDate = rawDate;
-        }
-      }
-
-      const safeBillNumber =
-        typeof parsed.billNumber === "string"
-          ? parsed.billNumber.trim().slice(0, 64)
-          : "";
-      const rawPayment =
-        typeof parsed.paymentMethod === "string"
-          ? parsed.paymentMethod.trim()
-          : "";
-      const safePaymentMethod =
-        !isStaff && BILL_SCAN_ALLOWED_PAYMENTS.has(rawPayment)
-          ? rawPayment
-          : "";
-      const safeCurrencyNote =
-        typeof parsed.currencyNote === "string"
-          ? parsed.currencyNote.trim().slice(0, 200)
-          : "";
-
-      const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
-      const sanitizedItems: ScannedBillItem[] = [];
-
-      for (const entry of rawItems.slice(0, 50)) {
-        if (!entry || typeof entry !== "object") continue;
-        const row = entry as Record<string, unknown>;
-        const sku = String(row.sku || "")
-          .replace(/[\r\n,]+/g, " ")
-          .trim()
-          .slice(0, 48);
-        const name = String(row.name || "")
-          .replace(/[\r\n,]+/g, " ")
-          .trim()
-          .slice(0, 120);
-        const category =
-          String(row.category || "")
-            .replace(/[\r\n,]+/g, " ")
-            .trim()
-            .slice(0, 60) ||
-          safeCategories[0] ||
-          "กระเป๋าแฟชั่น";
-        const colorRaw = String(row.colorName || "")
-          .replace(/[\r\n,\d]+/g, " ")
-          .replace(/^สี\s*/i, "")
-          .trim()
-          .slice(0, 32);
-        const colorName = colorRaw || "คละสี";
-
-        const qtyNum = Math.round(Number(row.quantity));
-        const quantity =
-          Number.isFinite(qtyNum) && qtyNum >= 1
-            ? Math.min(qtyNum, 100_000)
-            : 1;
-
-        const sellNum = Number(row.sellPriceThb);
-        const sellPriceThb =
-          Number.isFinite(sellNum) && sellNum >= 0
-            ? Number(Math.min(sellNum, 10_000_000).toFixed(2))
-            : 0;
-
-        if (!sku && !name) continue;
-
-        const itemOut: ScannedBillItem = {
-          sku: sku || `ITEM-${sanitizedItems.length + 1}`,
-          name: name || `${category} ${sku || sanitizedItems.length + 1}`,
-          category,
-          colorName,
-          quantity,
-          sellPriceThb,
-        };
-
-        if (!isStaff) {
-          const costNum = Number(row.unitCostThb);
-          if (Number.isFinite(costNum) && costNum > 0) {
-            itemOut.unitCostThb = Number(
-              Math.min(costNum, 10_000_000).toFixed(2)
-            );
-          }
-        }
-
-        sanitizedItems.push(itemOut);
-      }
-
-      if (sanitizedItems.length === 0) {
-        res.status(422).json({
-          error:
-            safeCurrencyNote ||
-            "ไม่พบรายการสินค้าในรูปบิลนี้ กรุณาถ่ายภาพบิลให้ชัดขึ้นแล้วลองสแกนใหม่",
-        });
-        return;
-      }
-
-      res.json({
-        ok: true,
-        billNumber: safeBillNumber,
-        date: safeDate,
-        paymentMethod: safePaymentMethod,
-        currencyNote: safeCurrencyNote,
-        items: sanitizedItems,
-      });
-    } catch (error) {
-      console.error("Error in /api/scan-stock-bill:", error);
-      res.status(500).json({
-        error: "เกิดข้อผิดพลาดระหว่างสแกนบิลด้วย AI กรุณาลองใหม่อีกครั้ง",
-      });
-    }
-  });
-
   // --- Public Customer Order Status Shares (Validated fallback alongside Firestore) ---
   const PUBLIC_SHARE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{24,64}$/;
   const PUBLIC_SHARE_STATUSES = new Set([
@@ -1339,28 +899,6 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
-  const liveSync = await attachLiveSyncServer(httpServer);
-
-  app.get("/api/live/status", async (req, res) => {
-    try {
-      const authHeader = req.header("authorization") || "";
-      const token = authHeader.startsWith("Bearer ")
-        ? authHeader.slice(7).trim()
-        : "";
-      const verified = await verifyFirebaseIdToken(token);
-      if (!verified) {
-        res.status(401).json({
-          ok: false,
-          error: "กรุณาเข้าสู่ระบบด้วยบัญชี Google เพื่อดูสถานะการซิงก์",
-        });
-        return;
-      }
-      const status = await liveSync.getRoomStatus(roomIdForUid(verified.uid));
-      res.json(status);
-    } catch {
-      res.status(500).json({ ok: false, error: "ไม่สามารถดึงสถานะห้องซิงก์ได้" });
-    }
-  });
 
   const escapeHtmlAttr = (value: string): string =>
     value

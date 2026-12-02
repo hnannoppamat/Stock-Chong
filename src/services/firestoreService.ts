@@ -339,7 +339,7 @@ export async function ensureUserWorkspace(
   uid: string,
   defaultOwnerName: string,
   seedSnapshot?: LocalSeedSnapshot
-): Promise<void> {
+): Promise<WorkspaceDoc | null> {
   const workspacePath = `users/${uid}`;
   const workspaceRef = doc(db, "users", uid);
 
@@ -351,7 +351,7 @@ export async function ensureUserWorkspace(
   }
 
   if (snap.exists()) {
-    const data = snap.data();
+    const data = snap.data() as WorkspaceDoc;
     const existingCats: string[] = Array.isArray(data?.categories)
       ? data.categories.filter((c: unknown): c is string => typeof c === "string")
       : [];
@@ -373,11 +373,12 @@ export async function ensureUserWorkspace(
           categories: migratedCategories,
           updatedAt: serverTimestamp(),
         });
+        return { ...data, categories: migratedCategories };
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, workspacePath);
       }
     }
-    return;
+    return data;
   }
 
   const seedOwnerName = clampString(
@@ -601,6 +602,235 @@ export async function ensureUserWorkspace(
     await restBatch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `users/${uid}/orders`);
+  }
+
+  return {
+    uid,
+    ownerName: seedOwnerName,
+    ownerPin: seedOwnerPin,
+    promptPayId: seedPromptPayId,
+    promptPayName: seedPromptPayName,
+    roleMode: "staff",
+    categories: seedCategories,
+    exchangeRate: 4.95,
+    freightCost: 1250,
+    splitByQty: true,
+    autoSave: true,
+    seeded: true,
+  };
+}
+
+export async function fetchWorkspaceOnce(uid: string): Promise<WorkspaceDoc | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    return snap.exists() ? (snap.data() as WorkspaceDoc) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function fetchCustomersOnce(uid: string): Promise<Customer[]> {
+  const path = `users/${uid}/customers`;
+  const q = query(
+    collection(db, "users", uid, "customers"),
+    where("ownerUid", "==", uid)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const data = d.data();
+        const createdMillis =
+          data.createdAt && typeof data.createdAt.toMillis === "function"
+            ? data.createdAt.toMillis()
+            : 0;
+        return {
+          _sort: createdMillis,
+          customer: {
+            id: d.id,
+            name: String(data.name || ""),
+            phone:
+              typeof data.phone === "string" && data.phone.trim()
+                ? data.phone
+                : undefined,
+            lineId:
+              typeof data.lineId === "string" && data.lineId.trim()
+                ? data.lineId
+                : undefined,
+            email:
+              typeof data.email === "string" && data.email.trim()
+                ? data.email
+                : undefined,
+            address:
+              typeof data.address === "string" && data.address.trim()
+                ? data.address
+                : undefined,
+            note:
+              typeof data.note === "string" && data.note.trim()
+                ? data.note
+                : undefined,
+            createdAt: String(data.createdAtLabel || "วันนี้"),
+          } as Customer,
+        };
+      })
+      .sort((a, b) => b._sort - a._sort)
+      .map((entry) => entry.customer);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function fetchApprovalsOnce(
+  uid: string
+): Promise<StockApprovalRequest[]> {
+  const path = `users/${uid}/approvals`;
+  const q = query(
+    collection(db, "users", uid, "approvals"),
+    where("ownerUid", "==", uid)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => {
+      const data = d.data();
+      const rawReqColors = Array.isArray(data.requestedColors)
+        ? (data.requestedColors as Array<Record<string, unknown>>)
+            .slice(0, 20)
+            .filter(
+              (c) => c && typeof c.name === "string" && c.name.trim().length > 0
+            )
+            .map((c) => ({
+              name: String(c.name).trim().slice(0, 40),
+              hex:
+                typeof c.hex === "string" && c.hex.trim()
+                  ? c.hex.trim().slice(0, 16)
+                  : "#94A3B8",
+              currentStock: clampNumber(Number(c.currentStock ?? 0), 0, 1000000),
+              requestedStock: clampNumber(
+                Number(c.requestedStock ?? 0),
+                0,
+                1000000
+              ),
+            }))
+        : undefined;
+      return {
+        id: d.id,
+        productId: String(data.productId || ""),
+        productName: String(data.productName || ""),
+        sku: String(data.sku || ""),
+        requestedBy: String(data.requestedBy || "พนักงานหน้าร้าน"),
+        currentStock: Number(data.currentStock || 0),
+        requestedStock: Number(data.requestedStock || 0),
+        requestedColors:
+          rawReqColors && rawReqColors.length > 0 ? rawReqColors : undefined,
+        reason: String(data.reason || ""),
+        createdAt: String(data.createdAtLabel || ""),
+        status: data.status || "pending",
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function fetchNotificationsOnce(
+  uid: string
+): Promise<AppNotification[]> {
+  const path = `users/${uid}/notifications`;
+  const q = query(
+    collection(db, "users", uid, "notifications"),
+    where("ownerUid", "==", uid)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const data = d.data();
+        const createdMillis =
+          data.createdAt && typeof data.createdAt.toMillis === "function"
+            ? data.createdAt.toMillis()
+            : 0;
+        return {
+          _sort: createdMillis,
+          noti: {
+            id: d.id,
+            title: String(data.title || ""),
+            detail: String(data.detail || ""),
+            time: String(data.timeLabel || ""),
+            type: data.type || "system",
+            read: Boolean(data.read),
+          } as AppNotification,
+        };
+      })
+      .sort((a, b) => b._sort - a._sort)
+      .map((entry) => entry.noti);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function fetchStockInRecordsOnce(
+  uid: string
+): Promise<StockInRecord[]> {
+  const path = `users/${uid}/stockInRecords`;
+  const q = query(
+    collection(db, "users", uid, "stockInRecords"),
+    where("ownerUid", "==", uid)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const data = d.data();
+        const createdMillis =
+          data.createdAt && typeof data.createdAt.toMillis === "function"
+            ? data.createdAt.toMillis()
+            : 0;
+        return {
+          _sort: createdMillis,
+          record: {
+            id: d.id,
+            date: String(data.date || normalizeIsoDate("")),
+            receivedAtLabel: String(data.receivedAtLabel || ""),
+            createdAtMillis: createdMillis > 0 ? createdMillis : undefined,
+            billNumber: String(data.billNumber || "-"),
+            paymentMethod: (ALLOWED_PAYMENT_METHODS.includes(
+              data.paymentMethod as AccountingPaymentMethod
+            )
+              ? data.paymentMethod
+              : "โอนธนาคาร") as AccountingPaymentMethod,
+            totalUnits: Number(data.totalUnits || 0),
+            skuCount: Number(data.skuCount || 1),
+            totalCostThb:
+              typeof data.totalCostThb === "number"
+                ? data.totalCostThb
+                : undefined,
+            recordedBy: String(data.recordedBy || "อุปกรณ์ร้านค้า"),
+            receiptImageUrl:
+              typeof data.receiptImageUrl === "string" &&
+              data.receiptImageUrl.trim().length > 0
+                ? data.receiptImageUrl
+                : undefined,
+            items: Array.isArray(data.items)
+              ? (data.items as StockInRecordItem[])
+              : [],
+          } as StockInRecord,
+        };
+      })
+      .sort((a, b) => {
+        if (b.record.date !== a.record.date) {
+          return b.record.date.localeCompare(a.record.date);
+        }
+        return b._sort - a._sort;
+      })
+      .map((entry) => entry.record);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
   }
 }
 
@@ -2688,6 +2918,82 @@ export async function createIncomingShopOrderDoc(
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function fetchIncomingShopOrdersOnce(
+  uid: string,
+  shopToken: string
+): Promise<IncomingShopOrder[]> {
+  if (!isValidShareToken(shopToken)) return [];
+  const path = `publicShops/${shopToken}/incomingOrders`;
+  const q = query(
+    collection(db, "publicShops", shopToken, "incomingOrders"),
+    where("ownerUid", "==", uid)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const data = d.data();
+        const rawItems = Array.isArray(data.items) ? data.items : [];
+        return {
+          orderId: String(data.orderId || d.id),
+          shopToken,
+          ownerUid: String(data.ownerUid || uid),
+          shareToken: String(data.shareToken || ""),
+          customerName: String(data.customerName || "ลูกค้าออนไลน์"),
+          customerPhone: String(data.customerPhone || ""),
+          customerLineId:
+            typeof data.customerLineId === "string" && data.customerLineId.trim()
+              ? data.customerLineId
+              : undefined,
+          shippingOption:
+            data.shippingOption === "store_delivery" ||
+            data.shippingOption === "store_pickup"
+              ? (data.shippingOption as ShippingOption)
+              : "carrier",
+          shippingAddress:
+            typeof data.shippingAddress === "string" &&
+            data.shippingAddress.trim()
+              ? data.shippingAddress
+              : undefined,
+          note:
+            typeof data.note === "string" && data.note.trim()
+              ? data.note
+              : undefined,
+          totalThb: Number(data.totalThb || 0),
+          status:
+            data.status === "imported" || data.status === "rejected"
+              ? data.status
+              : "new",
+          createdAtLabel: String(data.createdAtLabel || "วันนี้"),
+          items: rawItems.slice(0, LIMITS.ORDER_ITEMS_MAX).map(
+            (item: Record<string, unknown>): IncomingShopOrderItem => ({
+              productId: String(item.productId || ""),
+              name: String(item.name || "สินค้า"),
+              sku: String(item.sku || "SKU"),
+              quantity: Math.max(1, Number(item.quantity || 1)),
+              unitPriceThb: Math.max(0, Number(item.unitPriceThb || 0)),
+              imageUrl: isSafePublicImageUrl(item.imageUrl)
+                ? item.imageUrl
+                : undefined,
+              colorName:
+                typeof item.colorName === "string" && item.colorName.trim()
+                  ? item.colorName
+                  : undefined,
+              colorHex:
+                typeof item.colorHex === "string" && item.colorHex.trim()
+                  ? item.colorHex
+                  : undefined,
+            })
+          ),
+        } as IncomingShopOrder;
+      })
+      .filter((o) => o.status === "new");
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
   }
 }
 

@@ -1337,11 +1337,11 @@ export function StockInModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-on-surface/50 backdrop-blur-[2px] flex items-end md:items-center justify-center p-0 md:p-4"
+      className="fixed inset-0 z-50 bg-on-surface/50 flex items-end md:items-center justify-center p-0 md:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl bg-surface-container-lowest rounded-t-3xl md:rounded-2xl shadow-2xl border border-outline-variant/40 max-h-[92vh] flex flex-col overflow-hidden"
+        className="w-full max-w-4xl bg-surface-container-lowest rounded-t-3xl md:rounded-2xl shadow-md border border-outline-variant/40 max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -1577,6 +1577,8 @@ export function StockInModal({
                       <img
                         src={receiptImageUrl}
                         alt="รูปบิลหลักฐาน"
+                        loading="lazy"
+                        decoding="async"
                         className="w-11 h-11 rounded-lg object-cover border border-outline-variant/50 shrink-0"
                       />
                     ) : (
@@ -1619,7 +1621,7 @@ export function StockInModal({
                         upload_file
                       </span>
                       <span>
-                        {isUploadingImage ? "กำลังอัปโหลด..." : "เลือกรูปบิล"}
+                        {isUploadingImage ? "กำลังย่อและอัปโหลดรูป..." : "เลือกรูปบิล"}
                       </span>
                     </button>
                     {receiptImageUrl && (
@@ -2410,7 +2412,7 @@ export function StockInModal({
                         </span>
                         <span>
                           {isUploadingImage
-                            ? "กำลังอัปโหลด..."
+                            ? "กำลังย่อและอัปโหลดรูป..."
                             : receiptImageUrl
                               ? "เปลี่ยนรูปบิล"
                               : "แนบรูปบิล"}

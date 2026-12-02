@@ -440,7 +440,6 @@ export function OverdueOrdersWidget({
                           fallbackUrls={resolvedImg.fallbackUrls}
                           alt={item.name}
                           emptyLabel="ไม่มีรูป"
-                          eager
                           className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
                         />
                         <div className="min-w-0">

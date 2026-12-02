@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { RoleMode, TabId } from "../types";
 
 interface BottomNavProps {
@@ -10,7 +11,7 @@ interface BottomNavProps {
   pendingApprovalsCount: number;
 }
 
-export function BottomNav({
+export const BottomNav = memo(function BottomNav({
   role,
   activeTab,
   onTabChange,
@@ -72,7 +73,7 @@ export function BottomNav({
   return (
     <nav
       aria-label="แถบนำทางล่าง"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-50 pb-safe bg-white/96 backdrop-blur-xl shadow-[0_-2px_14px_rgba(15,23,42,0.06)] border-t border-outline-variant/80 select-none"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-50 pb-safe bg-white border-t border-outline-variant select-none"
     >
       <div className="grid grid-cols-5 items-center h-[64px] px-1">
         {tabs.map((tab) => {
@@ -97,7 +98,7 @@ export function BottomNav({
                 tab.badgeTitle ? `${tab.label} (${tab.badgeTitle})` : tab.label
               }
               title={tab.badgeTitle}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-w-[44px] min-h-[52px] px-0.5 transition-all active:scale-95 cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 min-w-[44px] min-h-[52px] px-0.5 transition-colors active:scale-95 cursor-pointer ${
                 isActive
                   ? `${activeAccent.text} font-semibold`
                   : "text-on-surface-variant hover:text-on-surface"
@@ -118,14 +119,8 @@ export function BottomNav({
                 {tab.badge !== undefined && (
                   <span
                     aria-live={tab.id === "orders" ? "polite" : undefined}
-                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-error text-on-error ring-2 ring-surface text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm transition-transform"
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-error text-on-error ring-2 ring-surface text-[10px] font-bold flex items-center justify-center tabular-nums"
                   >
-                    {tab.highlightPulse && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-0 rounded-full bg-error/55 animate-ping"
-                      />
-                    )}
                     <span className="relative z-10">
                       {tab.badge > 99 ? "99+" : tab.badge}
                     </span>
@@ -141,4 +136,4 @@ export function BottomNav({
       </div>
     </nav>
   );
-}
+});
