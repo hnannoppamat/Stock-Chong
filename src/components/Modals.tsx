@@ -12,6 +12,7 @@ import {
   StockApprovalRequest,
 } from "../types";
 import { uploadPhoto } from "../utils/image";
+import { resolveOrderItemImage } from "../utils/orderItemImage";
 import { ResilientImage } from "./ResilientImage";
 
 const PRESET_COLORS: { name: string; hex: string }[] = [
@@ -681,7 +682,6 @@ export function AddProductModal({
                               <div className="flex items-center gap-1 flex-1 min-w-[140px]">
                                 <input
                                   type="text"
-                                  autoFocus
                                   maxLength={40}
                                   value={editingAddColorDraft}
                                   aria-label={`แก้ไขชื่อสี ${idx + 1}`}
@@ -999,7 +999,6 @@ export function AddCategoryModal({
             </label>
             <input
               type="text"
-              autoFocus
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
@@ -1773,7 +1772,6 @@ export function EditProductModal({
                                 <div className="flex items-center gap-1">
                                   <input
                                     type="text"
-                                    autoFocus
                                     maxLength={40}
                                     value={editingColorNameDraft}
                                     placeholder="พิมพ์ชื่อสีใหม่"
@@ -2544,12 +2542,14 @@ export function EditProductModal({
 
 interface PrintLabelModalProps {
   order: Order;
+  products?: ProductItem[];
   onClose: () => void;
   onPrinted: (orderId: string) => void;
 }
 
 export function PrintLabelModal({
   order,
+  products,
   onClose,
   onPrinted,
 }: PrintLabelModalProps) {
@@ -2618,24 +2618,42 @@ export function PrintLabelModal({
             </p>
           </div>
 
-          <div className="bg-surface-container-low rounded-lg p-2.5 text-[12px] flex flex-col gap-1">
+          <div className="bg-surface-container-low rounded-lg p-2.5 text-[12px] flex flex-col gap-1.5">
             <p className="font-semibold text-on-surface-variant text-[11px]">
-              รายการสินค้าในกล่อง
+              รายการสินค้าในกล่อง ({order.items.length} รายการ)
             </p>
-            {order.items.map((item, idx) => (
-              <div
-                key={`${item.sku}-${item.colorName || idx}`}
-                className="flex items-center justify-between gap-2"
-              >
-                <span className="truncate">
-                  {item.name}
-                  {item.colorName ? ` (สี${item.colorName})` : ""}
-                </span>
-                <span className="font-semibold tabular-nums shrink-0">
-                  x{item.quantity}
-                </span>
-              </div>
-            ))}
+            {order.items.map((item, idx) => {
+              const resolvedImg = resolveOrderItemImage(item, products);
+              return (
+                <div
+                  key={`${item.sku}-${item.colorName || idx}`}
+                  className="flex items-center justify-between gap-2 bg-white/90 p-1.5 rounded-md border border-outline-variant/25"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ResilientImage
+                      src={resolvedImg.src}
+                      fallbackSrc={resolvedImg.fallbackSrc}
+                      fallbackUrls={resolvedImg.fallbackUrls}
+                      alt={item.name}
+                      eager
+                      className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-on-surface">
+                        {item.name}
+                      </p>
+                      <p className="text-[10.5px] text-on-surface-variant truncate">
+                        {item.sku}
+                        {item.colorName ? ` · สี${item.colorName}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-semibold tabular-nums shrink-0">
+                    x{item.quantity}
+                  </span>
+                </div>
+              );
+            })}
           </div>
 
           <div className="pt-1 text-center">
@@ -2666,6 +2684,7 @@ export function PrintLabelModal({
 
 interface DeliveryConfirmModalProps {
   order: Order;
+  products?: ProductItem[];
   canEdit?: boolean;
   onClose: () => void;
   onConfirm: (payload: {
@@ -2686,6 +2705,7 @@ const DELIVERY_NOTE_PRESETS = [
 
 export function DeliveryConfirmModal({
   order,
+  products,
   canEdit = true,
   onClose,
   onConfirm,
@@ -2798,8 +2818,54 @@ export function DeliveryConfirmModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 pb-5">
+        {/* Order Items with Product Images */}
+        {order.items.length > 0 && (
+          <div className="mt-4 rounded-xl bg-surface-container-low border border-outline-variant/40 p-2.5 flex flex-col gap-1.5">
+            <span className="text-[11px] font-semibold text-on-surface-variant flex items-center gap-1">
+              <span className="material-symbols-outlined text-[15px] text-primary">
+                shopping_bag
+              </span>
+              <span>รายการสินค้าในออเดอร์ ({order.items.length} รายการ)</span>
+            </span>
+            <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto">
+              {order.items.map((item, idx) => {
+                const resolvedImg = resolveOrderItemImage(item, products);
+                return (
+                  <div
+                    key={`${order.id}-deliv-${item.sku}-${item.colorName || idx}`}
+                    className="flex items-center justify-between gap-2 bg-surface-container-lowest p-1.5 rounded-lg border border-outline-variant/30"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ResilientImage
+                        src={resolvedImg.src}
+                        fallbackSrc={resolvedImg.fallbackSrc}
+                        fallbackUrls={resolvedImg.fallbackUrls}
+                        alt={item.name}
+                        eager
+                        className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[12px] font-semibold text-on-surface truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-[10.5px] text-on-surface-variant truncate">
+                          {item.sku}
+                          {item.colorName ? ` · สี${item.colorName}` : ""}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11.5px] font-semibold text-on-surface tabular-nums shrink-0">
+                      x{item.quantity}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Mode Switcher */}
-        <div className="grid grid-cols-2 gap-1.5 bg-surface-container p-1 rounded-xl mt-4">
+        <div className="grid grid-cols-2 gap-1.5 bg-surface-container p-1 rounded-xl mt-3.5">
           <button
             type="button"
             disabled={isLocked}
@@ -3622,8 +3688,13 @@ export function CreateOrderModal({
                       <div className="flex items-center gap-2.5">
                         <ResilientImage
                           src={previewImg}
+                          fallbackUrls={[
+                            prod.imageUrl || "",
+                            ...(prod.colors ?? []).map((c) => c.imageUrl || ""),
+                          ]}
                           alt={prod.name}
-                          className={`w-12 h-12 rounded-lg object-cover bg-surface-container shrink-0 ${
+                          eager
+                          className={`w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0 border border-outline-variant/30 ${
                             isProductOutOfStock ? "grayscale opacity-70" : ""
                           }`}
                         />
@@ -3707,10 +3778,12 @@ export function CreateOrderModal({
                                 }`}
                               >
                                 {c.imageUrl ? (
-                                  <img
+                                  <ResilientImage
                                     src={c.imageUrl}
+                                    fallbackSrc={prod.imageUrl}
                                     alt={c.name}
-                                    className={`w-6 h-6 rounded-md object-cover border border-black/10 shrink-0 ${
+                                    eager
+                                    className={`w-10 h-10 rounded-lg object-cover border border-black/10 shrink-0 ${
                                       isColorOutOfStock
                                         ? "grayscale opacity-60"
                                         : ""
@@ -3718,7 +3791,7 @@ export function CreateOrderModal({
                                   />
                                 ) : (
                                   <span
-                                    className={`w-4 h-4 rounded-full border border-black/15 shrink-0 ${
+                                    className={`w-5 h-5 rounded-full border border-black/15 shrink-0 ${
                                       isColorOutOfStock ? "opacity-50" : ""
                                     }`}
                                     style={{ backgroundColor: c.hex }}
@@ -3831,16 +3904,21 @@ export function CreateOrderModal({
               </div>
 
               <div className="flex flex-col gap-1.5">
-                {draftItems.map((item, idx) => (
+                {draftItems.map((item, idx) => {
+                  const resolvedImg = resolveOrderItemImage(item, products);
+                  return (
                   <div
                     key={`${item.productId}-${item.colorName || idx}`}
                     className="flex items-center justify-between gap-2 bg-surface-container-lowest p-2 rounded-lg border border-outline-variant/30"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <ResilientImage
-                        src={item.imageUrl}
+                        src={resolvedImg.src}
+                        fallbackSrc={resolvedImg.fallbackSrc}
+                        fallbackUrls={resolvedImg.fallbackUrls}
                         alt={item.name}
-                        className="w-9 h-9 rounded-md object-cover bg-surface-container shrink-0"
+                        eager
+                        className="w-12 h-12 rounded-lg object-cover bg-surface-container shrink-0 border border-outline-variant/30"
                       />
                       <div className="min-w-0">
                         <p className="text-[12px] font-semibold text-on-surface truncate">
@@ -3883,7 +3961,8 @@ export function CreateOrderModal({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

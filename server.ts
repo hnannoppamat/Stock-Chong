@@ -2859,6 +2859,8 @@ async function startServer() {
         res
           .status(200)
           .setHeader("Content-Type", "text/html; charset=utf-8")
+          .setHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+          .setHeader("Pragma", "no-cache")
           .end(finalHtml);
       } catch (err) {
         next(err);
@@ -2868,7 +2870,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath, { index: false }));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(".html") || filePath.endsWith("sw.js")) {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+          }
+        },
+      })
+    );
     app.get("*", async (req, res) => {
       try {
         const rawHtml = await fs.readFile(
@@ -2879,8 +2890,11 @@ async function startServer() {
         res
           .status(200)
           .setHeader("Content-Type", "text/html; charset=utf-8")
+          .setHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+          .setHeader("Pragma", "no-cache")
           .end(finalHtml);
       } catch {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
         res.sendFile(path.join(distPath, "index.html"));
       }
     });

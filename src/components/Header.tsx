@@ -14,8 +14,6 @@ interface HeaderProps {
   onTabChange: (tab: TabId) => void;
   onEnterStaffMode: () => void;
   onOpenOwnerLogin: () => void;
-  onOpenAiChat: () => void;
-  isAiChatOpen: boolean;
   lowStockProducts: ProductItem[];
   onSelectLowStockProduct: (product: ProductItem) => void;
   notifications: AppNotification[];
@@ -57,8 +55,6 @@ export function Header({
   onTabChange,
   onEnterStaffMode,
   onOpenOwnerLogin,
-  onOpenAiChat,
-  isAiChatOpen,
   lowStockProducts,
   onSelectLowStockProduct,
   notifications,
@@ -289,22 +285,6 @@ export function Header({
               <span className="material-symbols-outlined text-[19px]">lock_open</span>
             </button>
           )}
-
-          <button
-            type="button"
-            aria-label="เปิดผู้ช่วย AI"
-            title="ผู้ช่วย AI"
-            onClick={onOpenAiChat}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer active:scale-95 border shrink-0 ${
-              isAiChatOpen
-                ? "bg-primary text-on-primary border-primary shadow-sm"
-                : "bg-secondary-container/80 text-on-secondary-container border-secondary/40 hover:bg-secondary-container"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[19px] material-symbols-filled">
-              auto_awesome
-            </span>
-          </button>
 
           <button
             type="button"

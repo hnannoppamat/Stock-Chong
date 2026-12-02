@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Order, PublicOrderShare } from "../types";
+import { Order, ProductItem, PublicOrderShare } from "../types";
+import { resolveOrderItemImage } from "../utils/orderItemImage";
 import {
   buildOrderShareTitle,
   buildOrderShareUrl,
@@ -9,9 +10,11 @@ import {
   PUBLIC_STATUS_META,
 } from "../utils/orderShare";
 import { PublicOrderStatusView } from "./PublicOrderStatusView";
+import { ResilientImage } from "./ResilientImage";
 
 interface ShareOrderModalProps {
   order: Order;
+  products?: ProductItem[];
   storeName: string;
   shareToken: string;
   publicShare: PublicOrderShare;
@@ -23,6 +26,7 @@ interface ShareOrderModalProps {
 
 export function ShareOrderModal({
   order,
+  products,
   storeName,
   shareToken,
   publicShare,
@@ -242,23 +246,77 @@ export function ShareOrderModal({
               </span>
             </div>
 
-            <div className="rounded-xl border border-outline-variant/50 bg-surface-container-low/65 overflow-hidden flex items-stretch">
-              <img
-                src="/og-preview.jpg?v=2"
-                alt="DénewStock Preview"
-                className="w-24 sm:w-28 object-cover shrink-0 bg-surface-container"
-              />
-              <div className="p-2.5 min-w-0 flex-1 flex flex-col justify-center gap-0.5">
-                <p className="text-[12.5px] font-bold text-on-surface line-clamp-2 leading-snug">
-                  {shareTitle} · DénewStock
-                </p>
-                <p className="text-[11px] text-on-surface-variant line-clamp-2 leading-snug tabular-nums">
-                  สรุปออเดอร์ของ{ownerLabel} · {totalQty} ชิ้น · ยอดรวม ฿
-                  {order.totalThb.toLocaleString()} · สถานะ: {statusMeta.shortLabel}
-                </p>
+            {(() => {
+              const firstResolved = order.items
+                .map((item) => resolveOrderItemImage(item, products))
+                .find((r) => Boolean(r.src));
+              return (
+                <div className="rounded-xl border border-outline-variant/50 bg-surface-container-low/65 overflow-hidden flex items-stretch">
+                  <ResilientImage
+                    src={firstResolved?.src || "/og-preview.jpg?v=2"}
+                    fallbackSrc={firstResolved?.fallbackSrc || "/og-preview.jpg?v=2"}
+                    alt={`สินค้าในออเดอร์ #${order.id}`}
+                    className="w-24 sm:w-28 h-24 object-cover shrink-0 bg-surface-container"
+                  />
+                  <div className="p-2.5 min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+                    <p className="text-[12.5px] font-bold text-on-surface line-clamp-2 leading-snug">
+                      {shareTitle} · DénewStock
+                    </p>
+                    <p className="text-[11px] text-on-surface-variant line-clamp-2 leading-snug tabular-nums">
+                      สรุปออเดอร์ของ{ownerLabel} · {totalQty} ชิ้น · ยอดรวม ฿
+                      {order.totalThb.toLocaleString()} · สถานะ: {statusMeta.shortLabel}
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Ordered Items Product Images Strip */}
+          {order.items.length > 0 && (
+            <div className="rounded-xl bg-surface-container-low/75 border border-outline-variant/45 p-3 flex flex-col gap-2">
+              <span className="text-[11.5px] font-semibold text-on-surface flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[15px] text-primary">
+                  shopping_bag
+                </span>
+                <span>สินค้าในออเดอร์นี้ ({order.items.length} รายการ · {totalQty} ชิ้น)</span>
+              </span>
+              <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
+                {order.items.map((item, idx) => {
+                  const resolvedImg = resolveOrderItemImage(item, products);
+                  return (
+                    <div
+                      key={`${order.id}-share-${item.sku}-${item.colorName || idx}`}
+                      className="flex items-center justify-between gap-2 bg-surface-container-lowest p-1.5 rounded-lg border border-outline-variant/30"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ResilientImage
+                          src={resolvedImg.src}
+                          fallbackSrc={resolvedImg.fallbackSrc}
+                          fallbackUrls={resolvedImg.fallbackUrls}
+                          alt={item.name}
+                          eager
+                          className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[12px] font-semibold text-on-surface truncate">
+                            {item.name}
+                          </p>
+                          <p className="text-[10.5px] text-on-surface-variant truncate">
+                            {item.sku}
+                            {item.colorName ? ` · สี${item.colorName}` : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11.5px] font-semibold text-on-surface tabular-nums shrink-0">
+                        x{item.quantity} · ฿{(item.quantity * item.unitPriceThb).toLocaleString()}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
-          </div>
+          )}
 
           {/* Editable Display Name for Share */}
           <div className="rounded-xl bg-surface-container-low/75 border border-outline-variant/45 p-3 flex flex-col gap-1.5">

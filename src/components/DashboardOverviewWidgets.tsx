@@ -1,5 +1,9 @@
 import { useMemo, useState } from "react";
 import { Order, OrderStatus, ProductItem, RoleMode } from "../types";
+import {
+  getOrdersPreviewImages,
+  resolveOrderItemImage,
+} from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { ResilientImage } from "./ResilientImage";
 
@@ -323,6 +327,11 @@ export function DashboardOverviewWidgets({
           {ORDER_STATUS_CONFIG.map((cfg) => {
             const bucket = ordersByStatus[cfg.id];
             const isSelected = selectedOrderStatus === cfg.id;
+            const previewImgs = getOrdersPreviewImages(
+              bucket.list,
+              products,
+              3
+            );
             return (
               <button
                 key={cfg.id}
@@ -372,10 +381,25 @@ export function DashboardOverviewWidgets({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-on-surface-variant">
-                  <span className="tabular-nums truncate">
-                    {bucket.totalItems.toLocaleString()} ชิ้น
-                  </span>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {previewImgs.length > 0 && (
+                      <div className="flex items-center -space-x-1.5 shrink-0">
+                        {previewImgs.map((img, i) => (
+                          <ResilientImage
+                            key={`${cfg.id}-thumb-${i}`}
+                            src={img.src}
+                            fallbackSrc={img.fallbackSrc}
+                            alt={img.alt}
+                            className="w-6 h-6 rounded-md object-cover border border-white shadow-2xs bg-surface-container shrink-0"
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <span className="tabular-nums truncate">
+                      {bucket.totalItems.toLocaleString()} ชิ้น
+                    </span>
+                  </div>
                   <span className={`${cfg.linkClass} font-semibold inline-flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform whitespace-nowrap shrink-0`}>
                     <span>ดูรายละเอียด</span>
                     <span className="material-symbols-outlined text-[14px]">
@@ -690,30 +714,56 @@ export function DashboardOverviewWidgets({
                         </div>
                       </div>
 
-                      <div className="border-t border-surface-container pt-2.5 flex flex-col gap-1.5">
-                        {order.items.map((item, idx) => (
-                          <div
-                            key={`${order.id}-${item.sku}-${item.colorName || idx}`}
-                            className="flex items-center justify-between gap-2 text-[12px]"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {item.colorHex && (
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
-                                  style={{ backgroundColor: item.colorHex }}
+                      <div className="border-t border-surface-container pt-2.5 flex flex-col gap-2">
+                        {order.items.map((item, idx) => {
+                          const resolvedImg = resolveOrderItemImage(
+                            item,
+                            products
+                          );
+                          return (
+                            <div
+                              key={`${order.id}-${item.sku}-${item.colorName || idx}`}
+                              className="flex items-center justify-between gap-2.5 text-[12px] bg-surface-container-low/70 p-1.5 rounded-lg border border-outline-variant/25"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <ResilientImage
+                                  src={resolvedImg.src}
+                                  fallbackSrc={resolvedImg.fallbackSrc}
+                                  fallbackUrls={resolvedImg.fallbackUrls}
+                                  alt={item.name}
+                                  emptyLabel="ไม่มีรูป"
+                                  eager
+                                  className="w-16 h-16 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/35"
                                 />
-                              )}
-                              <span className="text-on-surface truncate">
-                                {item.name}
-                                {item.colorName ? ` (${item.colorName})` : ""}
+                                <div className="min-w-0">
+                                  <p className="text-[12.5px] font-semibold text-on-surface truncate">
+                                    {item.name}
+                                  </p>
+                                  <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-on-surface-variant">
+                                    <span className="font-mono">{item.sku}</span>
+                                    {item.colorName && (
+                                      <span className="inline-flex items-center gap-1 text-on-surface font-medium">
+                                        <span>·</span>
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                                          style={{
+                                            backgroundColor:
+                                              item.colorHex || "#94a3b8",
+                                          }}
+                                        />
+                                        <span>สี{item.colorName}</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="text-on-surface-variant font-semibold tabular-nums whitespace-nowrap shrink-0">
+                                x{item.quantity} · ฿
+                                {(item.quantity * item.unitPriceThb).toLocaleString()}
                               </span>
                             </div>
-                            <span className="text-on-surface-variant tabular-nums whitespace-nowrap shrink-0">
-                              x{item.quantity} · ฿
-                              {(item.quantity * item.unitPriceThb).toLocaleString()}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
 
                       <div className="pt-2 border-t border-surface-container flex flex-wrap items-center justify-end gap-2">
@@ -1058,28 +1108,48 @@ export function DashboardOverviewWidgets({
                     ) : (
                       <div className="divide-y divide-surface-container rounded-xl border border-outline-variant/40 overflow-hidden">
                         {activeOrdersForSelectedProduct.map((ord) => {
-                          const matchingQty = ord.items
-                            .filter(
-                              (i) =>
-                                i.productId === selectedAlertProduct.id ||
-                                i.sku === selectedAlertProduct.sku
-                            )
-                            .reduce((s, i) => s + i.quantity, 0);
+                          const matchingItems = ord.items.filter(
+                            (i) =>
+                              i.productId === selectedAlertProduct.id ||
+                              i.sku === selectedAlertProduct.sku
+                          );
+                          const matchingQty = matchingItems.reduce(
+                            (s, i) => s + i.quantity,
+                            0
+                          );
+                          const firstMatch = matchingItems[0];
+                          const resolvedImg = firstMatch
+                            ? resolveOrderItemImage(firstMatch, products)
+                            : {
+                                src: selectedAlertProduct.imageUrl,
+                                fallbackSrc: undefined,
+                                fallbackUrls: [] as string[],
+                              };
                           const statusLabel =
                             ORDER_STATUS_CONFIG.find((c) => c.id === ord.status)
                               ?.label || ord.status;
                           return (
                             <div
                               key={ord.id}
-                              className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12px]"
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-[12px]"
                             >
-                              <div className="min-w-0">
-                                <p className="font-semibold text-on-surface truncate">
-                                  {ord.customerName}
-                                </p>
-                                <p className="text-[11px] text-on-surface-variant tabular-nums">
-                                  #{ord.id} · {statusLabel} · {ord.createdAt}
-                                </p>
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <ResilientImage
+                                  src={resolvedImg.src}
+                                  fallbackSrc={resolvedImg.fallbackSrc}
+                                  fallbackUrls={resolvedImg.fallbackUrls}
+                                  alt={selectedAlertProduct.name}
+                                  eager
+                                  className="w-9 h-9 rounded-md object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-on-surface truncate">
+                                    {ord.customerName}
+                                  </p>
+                                  <p className="text-[11px] text-on-surface-variant tabular-nums">
+                                    #{ord.id} · {statusLabel} · {ord.createdAt}
+                                  </p>
+                                </div>
                               </div>
                               <span className="font-bold text-primary tabular-nums whitespace-nowrap shrink-0">
                                 ใช้ {matchingQty} ชิ้น

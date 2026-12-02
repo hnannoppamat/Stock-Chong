@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Order, ProductItem, RoleMode } from "../types";
 import { exportStockAndSalesReportCsv } from "../utils/csvExport";
+import { resolveProductDisplayImage } from "../utils/orderItemImage";
 import { ResilientImage } from "./ResilientImage";
 
 type StockFilterMode = "all" | "low" | "normal" | "out";
@@ -1193,7 +1194,6 @@ export function InventoryView({
               value={newCategoryName}
               onChange={(e) => setNewCategoryName(e.target.value)}
               placeholder="ชื่อหมวดหมู่กระเป๋าใหม่ เช่น กระเป๋าคาดเอว..."
-              autoFocus
               className="flex-1 min-w-[200px] h-8 px-2.5 rounded-md bg-surface-container-lowest border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
             />
             <button
@@ -1244,7 +1244,6 @@ export function InventoryView({
                   }
                 }}
                 placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
-                autoFocus
                 className="flex-1 min-w-[160px] h-8 px-2.5 rounded-md bg-surface-container-lowest border border-primary/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
               />
               <button
@@ -1584,11 +1583,19 @@ export function InventoryView({
                               </span>
                             </span>
                           )}
-                          <ResilientImage
-                            src={product.imageUrl}
-                            alt={product.name}
-                            className="w-10 h-10 rounded-lg object-cover bg-surface-container shrink-0"
-                          />
+                          {(() => {
+                            const prodImg = resolveProductDisplayImage(product);
+                            return (
+                              <ResilientImage
+                                src={prodImg.src}
+                                fallbackSrc={prodImg.fallbackSrc}
+                                fallbackUrls={prodImg.fallbackUrls}
+                                alt={product.name}
+                                eager
+                                className="w-10 h-10 rounded-lg object-cover bg-surface-container shrink-0"
+                              />
+                            );
+                          })()}
                           <div className="min-w-0">
                             <p className="font-semibold text-on-surface truncate max-w-[240px]">
                               {renderHighlightedText(product.name, searchQuery)}
@@ -1759,12 +1766,19 @@ export function InventoryView({
               >
                 {/* Square Image Box */}
                 <div className="relative aspect-square w-full bg-surface-container overflow-hidden">
-                  <ResilientImage
-                    src={product.imageUrl}
-                    fallbackSrc={product.colors?.find((c) => c.imageUrl)?.imageUrl}
-                    alt={product.name}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                  />
+                  {(() => {
+                    const prodImg = resolveProductDisplayImage(product);
+                    return (
+                      <ResilientImage
+                        src={prodImg.src}
+                        fallbackSrc={prodImg.fallbackSrc}
+                        fallbackUrls={prodImg.fallbackUrls}
+                        alt={product.name}
+                        eager
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                    );
+                  })()}
 
                   {/* Top-Left Stock Status Badge (only when out of stock or <= 5) or Bulk Move Checkbox */}
                   {moveMode ? (

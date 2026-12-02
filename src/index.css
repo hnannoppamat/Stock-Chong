@@ -185,16 +185,36 @@
   }
 }
 
-/* Prevent iOS WebKit GPU memory spikes, fixed-bar flicker, and Jetsam tab reloads caused by stacked backdrop-filter layers */
+/* Prevent iOS WebKit GPU memory spikes, fixed-bar flicker, input auto-zoom, and Jetsam tab reloads */
 @supports (-webkit-touch-callout: none) {
   [class*="backdrop-blur"] {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+
+  header.fixed,
+  nav.fixed {
+    background-color: #ffffff !important;
+    -webkit-transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0);
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 
 [role="dialog"] [class*="overflow-y-auto"],
-[role="dialog"][class*="overflow-y-auto"] {
+[role="dialog"][class*="overflow-y-auto"],
+.fixed [class*="overflow-y-auto"],
+.fixed[class*="overflow-y-auto"] {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
+}
+
+body.modal-scroll-locked {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
 }

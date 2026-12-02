@@ -170,6 +170,15 @@ interface QueuedAction {
   syncedToCloud: boolean;
 }
 
+function isIOSBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return (
+    /iP(ad|hone|od)/i.test(ua) ||
+    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1)
+  );
+}
+
 export class LiveSyncClient {
   private ws: WebSocket | null = null;
   private closed = false;
@@ -177,10 +186,12 @@ export class LiveSyncClient {
   private forceTokenRefreshNext = false;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
+  private wakeTimer: number | null = null;
   private pingInterval: number | null = null;
   private pongTimeout: number | null = null;
   private pendingQueue: QueuedAction[] = [];
   private opts: LiveSyncClientOptions;
+  private readonly isIOS = isIOSBrowser();
 
   constructor(opts: LiveSyncClientOptions) {
     this.opts = opts;
@@ -247,24 +258,44 @@ export class LiveSyncClient {
     );
   }
 
-  private handleOnline = () => {
+  private scheduleWakeRecovery = (forceReconnect = false) => {
     if (this.closed) return;
-    if (!this.isSocketConnectingOrOpen()) {
-      this.reconnectAttempts = 0;
-      if (this.reconnectTimer !== null) {
-        window.clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-      this.connect();
-    } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.requestResync();
-      this.sendPing();
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (this.wakeTimer !== null) {
+      window.clearTimeout(this.wakeTimer);
     }
+    this.wakeTimer = window.setTimeout(() => {
+      this.wakeTimer = null;
+      if (this.closed) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      if (forceReconnect || !this.isSocketConnectingOrOpen()) {
+        this.reconnectAttempts = 0;
+        if (this.reconnectTimer !== null) {
+          window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        this.connect();
+      } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        // Verify socket health without triggering a redundant full state dump
+        this.sendPing();
+      }
+    }, this.isIOS ? 550 : 180);
+  };
+
+  private handleOnline = () => {
+    this.scheduleWakeRecovery(false);
   };
 
   private handleOffline = () => {
     if (this.closed) return;
     this.clearPingTimers();
+    if (this.wakeTimer !== null) {
+      window.clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -274,25 +305,17 @@ export class LiveSyncClient {
 
   private handleVisibilityChange = () => {
     if (this.closed || document.visibilityState !== "visible") return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    if (!this.isSocketConnectingOrOpen()) {
-      this.reconnectAttempts = 0;
-      if (this.reconnectTimer !== null) {
-        window.clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-      this.connect();
-    } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      // Immediately resync & verify socket health when user returns to tab
-      this.requestResync();
-      this.sendPing();
-    }
+    this.scheduleWakeRecovery(false);
   };
 
   private handlePageHide = () => {
     if (this.closed) return;
     // On iOS Safari, cleanly pause timers & close half-open socket when entering BFCache/background
     this.clearPingTimers();
+    if (this.wakeTimer !== null) {
+      window.clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -315,15 +338,7 @@ export class LiveSyncClient {
 
   private handlePageShow = (event: PageTransitionEvent) => {
     if (this.closed) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    if (event.persisted || !this.isSocketConnectingOrOpen()) {
-      this.reconnectAttempts = 0;
-      if (this.reconnectTimer !== null) {
-        window.clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-      this.connect();
-    }
+    this.scheduleWakeRecovery(Boolean(event.persisted));
   };
 
   private attachLifecycleListeners() {
@@ -384,7 +399,7 @@ export class LiveSyncClient {
           // ignore
         }
       }
-    }, 5500);
+    }, this.isIOS ? 12_000 : 6500);
   }
 
   private startPingLoop() {
@@ -394,7 +409,7 @@ export class LiveSyncClient {
       if (document.visibilityState === "visible") {
         this.sendPing();
       }
-    }, 15_000);
+    }, this.isIOS ? 25_000 : 15_000);
   }
 
   private buildWsUrl(): string {
@@ -678,6 +693,10 @@ export class LiveSyncClient {
     this.closed = true;
     this.detachLifecycleListeners();
     this.clearPingTimers();
+    if (this.wakeTimer !== null) {
+      window.clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

@@ -9,11 +9,18 @@ const DISMISS_KEY = "denewstock_pwa_banner_dismissed_v1";
 
 function detectStandalone(): boolean {
   if (typeof window === "undefined") return false;
-  return (
-    window.matchMedia("(display-mode: standalone)").matches ||
-    (window.navigator as Navigator & { standalone?: boolean }).standalone ===
+  try {
+    return (
+      Boolean(window.matchMedia?.("(display-mode: standalone)").matches) ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone ===
+        true
+    );
+  } catch {
+    return (
+      (window.navigator as Navigator & { standalone?: boolean }).standalone ===
       true
-  );
+    );
+  }
 }
 
 function detectIOS(): boolean {
@@ -58,9 +65,20 @@ export function usePWAInstall(): PWAInstallState {
   });
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia("(display-mode: standalone)");
+    let mediaQuery: MediaQueryList | null = null;
     const handleDisplayChange = () => setIsStandalone(detectStandalone());
-    mediaQuery.addEventListener?.("change", handleDisplayChange);
+    try {
+      mediaQuery = window.matchMedia?.("(display-mode: standalone)") ?? null;
+      if (mediaQuery) {
+        if (typeof mediaQuery.addEventListener === "function") {
+          mediaQuery.addEventListener("change", handleDisplayChange);
+        } else if (typeof mediaQuery.addListener === "function") {
+          mediaQuery.addListener(handleDisplayChange);
+        }
+      }
+    } catch {
+      // ignore restricted iOS WebView matchMedia errors
+    }
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -76,7 +94,17 @@ export function usePWAInstall(): PWAInstallState {
     window.addEventListener("appinstalled", handleAppInstalled);
 
     return () => {
-      mediaQuery.removeEventListener?.("change", handleDisplayChange);
+      if (mediaQuery) {
+        try {
+          if (typeof mediaQuery.removeEventListener === "function") {
+            mediaQuery.removeEventListener("change", handleDisplayChange);
+          } else if (typeof mediaQuery.removeListener === "function") {
+            mediaQuery.removeListener(handleDisplayChange);
+          }
+        } catch {
+          // ignore
+        }
+      }
       window.removeEventListener(
         "beforeinstallprompt",
         handleBeforeInstallPrompt

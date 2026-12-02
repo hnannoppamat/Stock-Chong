@@ -1,46 +1,69 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 interface ResilientImageProps {
   src?: string;
   fallbackSrc?: string;
+  fallbackUrls?: string[];
   alt: string;
   className?: string;
   fallbackIcon?: string;
+  emptyLabel?: string;
   eager?: boolean;
+  onUnavailable?: (unavailable: boolean) => void;
 }
 
 export function ResilientImage({
   src,
   fallbackSrc,
+  fallbackUrls,
   alt,
   className = "w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0",
   fallbackIcon = "inventory_2",
+  emptyLabel,
   eager = false,
+  onUnavailable,
 }: ResilientImageProps) {
-  const primarySrc = src?.trim() || "";
-  const secondarySrc =
-    fallbackSrc?.trim() && fallbackSrc.trim() !== primarySrc
-      ? fallbackSrc.trim()
-      : "";
+  const candidates = useMemo(() => {
+    const raw = [src, fallbackSrc, ...(fallbackUrls ?? [])];
+    const unique: string[] = [];
+    for (const item of raw) {
+      const cleaned = typeof item === "string" ? item.trim() : "";
+      if (cleaned && !unique.includes(cleaned)) {
+        unique.push(cleaned);
+      }
+    }
+    return unique;
+  }, [src, fallbackSrc, fallbackUrls]);
 
-  const [useFallback, setUseFallback] = useState(false);
-  const [hasError, setHasError] = useState(false);
+  const candidateKey = candidates.join("|");
+  const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
-    setUseFallback(false);
-    setHasError(false);
-  }, [primarySrc, secondarySrc]);
+    setActiveIndex(0);
+  }, [candidateKey]);
 
-  const activeSrc = useFallback ? secondarySrc : primarySrc || secondarySrc;
+  const activeSrc = candidates[activeIndex] || "";
+  const isUnavailable = !activeSrc;
 
-  if (!activeSrc || hasError) {
+  useEffect(() => {
+    onUnavailable?.(isUnavailable);
+  }, [isUnavailable, onUnavailable]);
+
+  if (isUnavailable) {
     return (
       <div
-        className={`${className} flex items-center justify-center bg-gradient-to-br from-surface-container-low to-surface-container text-primary`}
+        className={`${className} flex flex-col items-center justify-center gap-0.5 bg-gradient-to-br from-surface-container-low to-surface-container text-on-surface-variant`}
         role="img"
         aria-label={alt}
       >
-        <span className="material-symbols-outlined text-[24px]">{fallbackIcon}</span>
+        <span className="material-symbols-outlined text-[22px] text-primary/80">
+          {fallbackIcon}
+        </span>
+        {emptyLabel && (
+          <span className="text-[9.5px] font-semibold leading-tight text-center px-1">
+            {emptyLabel}
+          </span>
+        )}
       </div>
     );
   }
@@ -53,11 +76,7 @@ export function ResilientImage({
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => {
-        if (!useFallback && primarySrc && secondarySrc) {
-          setUseFallback(true);
-        } else {
-          setHasError(true);
-        }
+        setActiveIndex((prev) => prev + 1);
       }}
       className={className}
     />

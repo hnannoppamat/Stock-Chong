@@ -66,16 +66,31 @@ export function saveSoundPreferences(prefs: SoundAlertPreferences): void {
   }
 }
 
+let audioSuspendListenerAttached = false;
+
+function ensureBackgroundAudioSuspend(): void {
+  if (audioSuspendListenerAttached || typeof window === "undefined") return;
+  audioSuspendListenerAttached = true;
+  window.addEventListener("pagehide", () => {
+    if (sharedAudioCtx && sharedAudioCtx.state === "running") {
+      void sharedAudioCtx.suspend().catch(() => {});
+    }
+  });
+}
+
 /**
  * Unlocks the Web Audio context on the user's first pointer/key gesture
  * so real-time incoming alerts from other devices can play immediately.
+ * Returns true if the context is running (callers can stop re-invoking on every tap).
  */
-export function unlockAudioContext(): void {
+export function unlockAudioContext(): boolean {
   const ctx = getAudioContext();
+  if (!ctx) return false;
+  ensureBackgroundAudioSuspend();
+  if (ctx.state === "running") return true;
   // On iOS Safari, AudioContext state can be "suspended" or iOS-specific "interrupted"
-  if (ctx && ctx.state !== "running") {
-    void ctx.resume().catch(() => {});
-  }
+  void ctx.resume().catch(() => {});
+  return false;
 }
 
 interface ToneStep {

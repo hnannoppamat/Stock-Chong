@@ -55,16 +55,60 @@ function encodeImageSourceToDataUrl(
   }
 }
 
+function isIOSDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return (
+    /iP(ad|hone|od)/i.test(ua) ||
+    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1)
+  );
+}
+
 function readDataUrlFallback(file: File, maxChars: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
     reader.onload = () => {
       const result = String(reader.result || "");
-      resolve(result.length <= maxChars ? result : result.slice(0, maxChars));
+      if (!result || result.length > maxChars) {
+        reject(new Error("ไฟล์รูปภาพมีขนาดใหญ่เกินไป กรุณาเลือกรูปที่เล็กลง"));
+        return;
+      }
+      resolve(result);
     };
     reader.readAsDataURL(file);
   });
+}
+
+async function decodeWithImageBitmap(
+  file: File,
+  maxDimension: number,
+  maxChars: number
+): Promise<string | null> {
+  if (typeof createImageBitmap !== "function") return null;
+  let bitmap: ImageBitmap | null = null;
+  try {
+    // Native downscale decode avoids allocating full 12MP–48MP iPhone camera bitmaps in GPU RAM
+    bitmap = await createImageBitmap(file, {
+      resizeWidth: maxDimension,
+      resizeQuality: "medium",
+    });
+    return encodeImageSourceToDataUrl(
+      bitmap,
+      bitmap.width,
+      bitmap.height,
+      maxDimension,
+      maxChars
+    );
+  } catch {
+    return null;
+  } finally {
+    try {
+      bitmap?.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export async function readImageAsDataUrl(
@@ -72,7 +116,13 @@ export async function readImageAsDataUrl(
   maxDimension = 480,
   maxChars = 140000
 ): Promise<string> {
-  // Prefer createImageBitmap or ObjectURL so 12MP–48MP iPhone photos never spike JS string RAM
+  const safeMaxDim = isIOSDevice() ? Math.min(maxDimension, 800) : maxDimension;
+
+  // Prefer native downscaled ImageBitmap first on modern iOS Safari / Chrome
+  const fromBitmap = await decodeWithImageBitmap(file, safeMaxDim, maxChars);
+  if (fromBitmap) return fromBitmap;
+
+  // Fallback to ObjectURL + Image so 12MP–48MP photos never spike JS string RAM
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
     const objectUrl = URL.createObjectURL(file);
     try {
@@ -85,6 +135,7 @@ export async function readImageAsDataUrl(
           window.clearTimeout(timeoutId);
           img.onload = null;
           img.onerror = null;
+          img.src = "";
           resolve(val);
         };
         const timeoutId = window.setTimeout(() => finish(null), 15000);
@@ -94,7 +145,7 @@ export async function readImageAsDataUrl(
             img,
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
-            maxDimension,
+            safeMaxDim,
             maxChars
           );
           finish(encoded);
@@ -118,7 +169,18 @@ function recompressDataUrl(
   if (dataUrl.length <= maxChars) return Promise.resolve(dataUrl);
   return new Promise((resolve) => {
     const img = new Image();
-    img.onerror = () => resolve(dataUrl.slice(0, maxChars));
+    let settled = false;
+    const finish = (val: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      img.src = "";
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(""), 10000);
+    img.onerror = () => finish("");
     img.onload = () => {
       const encoded = encodeImageSourceToDataUrl(
         img,
@@ -127,7 +189,7 @@ function recompressDataUrl(
         maxDimension,
         maxChars
       );
-      resolve(encoded || dataUrl.slice(0, maxChars));
+      finish(encoded || "");
     };
     img.src = dataUrl;
   });
@@ -156,6 +218,27 @@ export interface PhotoUploadResult {
   storage: "imgbb_cdn" | "server_storage" | "local_fallback";
 }
 
+let cachedExternalCdnReady: boolean | null = null;
+
+async function isPermanentExternalCdnReady(): Promise<boolean> {
+  if (cachedExternalCdnReady !== null) return cachedExternalCdnReady;
+  try {
+    const res = await fetch("/api/photos/status", {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { provider?: string };
+      cachedExternalCdnReady = data.provider === "imgbb_cdn";
+      return cachedExternalCdnReady;
+    }
+  } catch {
+    // Offline or unreachable
+  }
+  cachedExternalCdnReady = false;
+  return false;
+}
+
 export async function uploadPhoto(
   file: File,
   options?: {
@@ -165,66 +248,105 @@ export async function uploadPhoto(
   }
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
-  const maxDimension = Math.min(options?.maxDimension ?? 960, 1080);
-  const maxFallbackChars = options?.maxFallbackChars ?? 135000;
+  const defaultChars =
+    folder === "colors"
+      ? 42000
+      : folder === "products"
+        ? 85000
+        : 90000;
+  const maxFallbackChars = Math.min(
+    options?.maxFallbackChars ?? defaultChars,
+    folder === "colors" ? 65000 : 120000
+  );
+  const maxDimension = isIOSDevice()
+    ? Math.min(options?.maxDimension ?? 680, 680)
+    : Math.min(options?.maxDimension ?? 800, 800);
 
-  // Compress image cleanly on client canvas once (low-memory ObjectURL path for iOS Safari)
+  // Compress image cleanly on client canvas once (low-memory ImageBitmap/ObjectURL path for iOS Safari)
   const compressedDataUrl = await readImageAsDataUrl(
     file,
     maxDimension,
-    Math.max(maxFallbackChars, 420000)
+    Math.max(maxFallbackChars, 180000)
   );
 
-  try {
-    const blob = dataUrlToBlob(compressedDataUrl);
-    let response: Response;
-
-    if (blob) {
-      const formData = new FormData();
-      formData.append("photo", blob, `upload-${Date.now()}.jpg`);
-      formData.append("folder", folder);
-      response = await fetch("/api/upload-photo", {
-        method: "POST",
-        body: formData,
-      });
-    } else {
-      response = await fetch("/api/upload-photo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataUrl: compressedDataUrl,
-          folder,
-        }),
-      });
-    }
-
-    if (response.ok) {
-      const data = (await response.json()) as {
-        ok?: boolean;
-        url?: string;
-        storage?: "imgbb_cdn" | "server_storage";
-      };
-      if (data.ok && typeof data.url === "string" && data.url.length > 0) {
-        return {
-          url: data.url,
-          uploadedOnline: true,
-          storage: data.storage || "server_storage",
-        };
+  // Only upload to server when a permanent external CDN (ImgBB) is configured.
+  // Local container disk (/api/photos/...) is ephemeral and gets wiped on restart,
+  // whereas compact JPEG data URLs persist permanently in Firestore across all devices.
+  const useExternalCdn = await isPermanentExternalCdnReady();
+  if (useExternalCdn) {
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const uploadTimeout = window.setTimeout(() => {
+      try {
+        controller?.abort();
+      } catch {
+        // ignore
       }
+    }, 15_000);
+
+    try {
+      const blob = dataUrlToBlob(compressedDataUrl);
+      let response: Response;
+
+      if (blob) {
+        const formData = new FormData();
+        formData.append("photo", blob, `upload-${Date.now()}.jpg`);
+        formData.append("folder", folder);
+        response = await fetch("/api/upload-photo", {
+          method: "POST",
+          body: formData,
+          signal: controller?.signal,
+        });
+      } else {
+        response = await fetch("/api/upload-photo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dataUrl: compressedDataUrl,
+            folder,
+          }),
+          signal: controller?.signal,
+        });
+      }
+
+      if (response.ok) {
+        const data = (await response.json()) as {
+          ok?: boolean;
+          url?: string;
+          storage?: "imgbb_cdn" | "server_storage";
+        };
+        if (
+          data.ok &&
+          data.storage === "imgbb_cdn" &&
+          typeof data.url === "string" &&
+          data.url.startsWith("https://")
+        ) {
+          return {
+            url: data.url,
+            uploadedOnline: true,
+            storage: "imgbb_cdn",
+          };
+        }
+      }
+    } catch {
+      // Fallback smoothly to permanent compact JPEG data URL
+    } finally {
+      window.clearTimeout(uploadTimeout);
     }
-  } catch {
-    // Offline or API unreachable: fall back smoothly to compact inline thumbnail
   }
 
-  // Reuse already-compressed data URL instead of decoding the raw 12MP iPhone file a second time
+  // Fit cleanly within Firestore size budget so it syncs permanently to every device
   const compactFallback = await recompressDataUrl(
     compressedDataUrl,
-    Math.min(maxDimension, 480),
+    Math.min(maxDimension, folder === "colors" ? 420 : 640),
     maxFallbackChars
   );
+  if (!compactFallback) {
+    throw new Error("ไม่สามารถย่อขนาดรูปภาพได้ กรุณาลองใหม่อีกครั้ง");
+  }
   return {
     url: compactFallback,
-    uploadedOnline: false,
+    uploadedOnline: true,
     storage: "local_fallback",
   };
 }

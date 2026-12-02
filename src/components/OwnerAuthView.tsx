@@ -356,7 +356,6 @@ export function OwnerAuthView({
               >
                 <input
                   type="text"
-                  autoFocus
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
                   placeholder="ระบุชื่อเจ้าของร้าน"

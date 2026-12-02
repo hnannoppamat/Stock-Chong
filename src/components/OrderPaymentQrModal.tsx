@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
-import { Order, RoleMode } from "../types";
+import { Order, ProductItem, RoleMode } from "../types";
+import { resolveOrderItemImage } from "../utils/orderItemImage";
 import {
   generatePromptPayPayload,
   normalizePromptPayDigits,
   parsePromptPayTarget,
 } from "../utils/promptpay";
+import { ResilientImage } from "./ResilientImage";
 
 interface OrderPaymentQrModalProps {
   order: Order;
+  products?: ProductItem[];
   role: RoleMode;
   ownerName: string;
   promptPayId: string;
@@ -25,6 +28,7 @@ interface OrderPaymentQrModalProps {
 
 export function OrderPaymentQrModal({
   order,
+  products,
   role,
   ownerName,
   promptPayId,
@@ -523,33 +527,56 @@ export function OrderPaymentQrModal({
               </div>
 
               {/* Quick Order Items Recap */}
-              <div className="rounded-xl bg-surface-container-low p-3 flex flex-col gap-1.5">
+              <div className="rounded-xl bg-surface-container-low p-3 flex flex-col gap-2">
                 <div className="flex items-center justify-between text-[11px] text-on-surface-variant font-semibold">
-                  <span>รายการในออเดอร์ #{order.id}</span>
+                  <span>รายการในออเดอร์ #{order.id} ({order.items.length} รายการ)</span>
                   <span className="tabular-nums">
                     รวม ฿{order.totalThb.toLocaleString()}
                   </span>
                 </div>
-                {order.items.slice(0, 4).map((item, idx) => (
-                  <div
-                    key={`${item.sku}-${item.colorName || idx}`}
-                    className="flex items-center justify-between gap-2 text-[12px]"
-                  >
-                    <span className="text-on-surface truncate">
-                      {item.name}
-                      {item.colorName ? ` (${item.colorName})` : ""} x
-                      {item.quantity}
-                    </span>
-                    <span className="text-on-surface-variant tabular-nums shrink-0">
-                      ฿{(item.quantity * item.unitPriceThb).toLocaleString()}
-                    </span>
-                  </div>
-                ))}
-                {order.items.length > 4 && (
-                  <p className="text-[11px] text-on-surface-variant">
-                    + อีก {order.items.length - 4} รายการ
-                  </p>
-                )}
+                <div className="flex flex-col gap-1.5">
+                  {order.items.map((item, idx) => {
+                    const resolvedImg = resolveOrderItemImage(item, products);
+                    return (
+                      <div
+                        key={`${item.sku}-${item.colorName || idx}`}
+                        className="flex items-center justify-between gap-2.5 text-[12px] bg-surface-container-lowest/90 p-1.5 rounded-lg border border-outline-variant/25"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ResilientImage
+                            src={resolvedImg.src}
+                            fallbackSrc={resolvedImg.fallbackSrc}
+                            alt={item.name}
+                            className="w-9 h-9 rounded-md object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-[12px] font-medium text-on-surface truncate">
+                              {item.name}
+                            </p>
+                            <div className="flex items-center gap-1 text-[10.5px] text-on-surface-variant">
+                              {item.colorName && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span
+                                    className="w-2 h-2 rounded-full border border-black/15 shrink-0"
+                                    style={{
+                                      backgroundColor: item.colorHex || "#94a3b8",
+                                    }}
+                                  />
+                                  <span>สี{item.colorName}</span>
+                                  <span>·</span>
+                                </span>
+                              )}
+                              <span className="tabular-nums">x{item.quantity}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-on-surface font-semibold tabular-nums shrink-0">
+                          ฿{(item.quantity * item.unitPriceThb).toLocaleString()}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Action Buttons: Save PNG + Copy Payment Text + Record into Accounting */}

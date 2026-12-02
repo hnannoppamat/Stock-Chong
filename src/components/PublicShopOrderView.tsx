@@ -595,26 +595,65 @@ export function PublicShopOrderView({
               รายการที่สั่งซื้อ ({confirmedOrder.order.items.length} รายการ)
             </h2>
             <div className="flex flex-col gap-2">
-              {confirmedOrder.order.items.map((item, idx) => (
-                <div
-                  key={`${item.productId}-${item.colorName || idx}`}
-                  className="flex items-center justify-between gap-2 text-[13px] py-1.5 border-b border-surface-container last:border-b-0"
-                >
-                  <div className="min-w-0">
-                    <p className="font-semibold text-on-surface truncate">
-                      {item.name}
-                    </p>
-                    <p className="text-[11.5px] text-on-surface-variant">
-                      {item.sku}
-                      {item.colorName ? ` · สี${item.colorName}` : ""} · x
-                      {item.quantity}
-                    </p>
+              {confirmedOrder.order.items.map((item, idx) => {
+                const matchedProd = catalog?.products.find(
+                  (p) => p.id === item.productId || p.sku === item.sku
+                );
+                const matchedColor = item.colorName
+                  ? matchedProd?.colors?.find(
+                      (c) =>
+                        c.name.trim().toLowerCase() ===
+                        item.colorName?.trim().toLowerCase()
+                    )
+                  : undefined;
+                const imgSrc =
+                  item.imageUrl ||
+                  matchedColor?.imageUrl ||
+                  matchedProd?.imageUrl;
+                const fallbackSrc =
+                  matchedProd?.imageUrl && matchedProd.imageUrl !== imgSrc
+                    ? matchedProd.imageUrl
+                    : undefined;
+                return (
+                  <div
+                    key={`${item.productId}-${item.colorName || idx}`}
+                    className="flex items-center justify-between gap-2.5 text-[13px] py-2 border-b border-surface-container last:border-b-0"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ResilientImage
+                        src={imgSrc}
+                        fallbackSrc={fallbackSrc}
+                        alt={item.name}
+                        className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-on-surface truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-[11.5px] text-on-surface-variant flex items-center gap-1 flex-wrap">
+                          <span>{item.sku}</span>
+                          {item.colorName && (
+                            <span className="inline-flex items-center gap-1">
+                              <span>·</span>
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                                style={{
+                                  backgroundColor: item.colorHex || "#94a3b8",
+                                }}
+                              />
+                              <span>สี{item.colorName}</span>
+                            </span>
+                          )}
+                          <span>· x{item.quantity}</span>
+                        </p>
+                      </div>
+                    </div>
+                    <span className="font-bold text-on-surface tabular-nums shrink-0">
+                      ฿{(item.quantity * item.unitPriceThb).toLocaleString()}
+                    </span>
                   </div>
-                  <span className="font-bold text-on-surface tabular-nums shrink-0">
-                    ฿{(item.quantity * item.unitPriceThb).toLocaleString()}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 

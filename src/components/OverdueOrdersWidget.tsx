@@ -1,9 +1,12 @@
 import { useMemo, useState } from "react";
-import { Order, OrderStatus } from "../types";
+import { Order, OrderStatus, ProductItem } from "../types";
+import { resolveOrderItemImage } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel, getPublicShippingLabel } from "../utils/orderShare";
+import { ResilientImage } from "./ResilientImage";
 
 interface OverdueOrdersWidgetProps {
   orders: Order[];
+  products?: ProductItem[];
   nowMs: number;
   onNavigateOrdersWithTab: (tab: OrderStatus) => void;
   onConfirmPack: (orderId: string) => void;
@@ -157,6 +160,7 @@ interface OverdueEntry {
 
 export function OverdueOrdersWidget({
   orders,
+  products,
   nowMs,
   onNavigateOrdersWithTab,
   onConfirmPack,
@@ -372,14 +376,8 @@ export function OverdueOrdersWidget({
             order.carrierName,
             order.courier
           );
-          const itemPreview = order.items
-            .slice(0, 2)
-            .map(
-              (item) =>
-                `${item.name}${item.colorName ? ` (${item.colorName})` : ""} ×${item.quantity}`
-            )
-            .join(", ");
-          const extraItemsCount = Math.max(0, order.items.length - 2);
+          const visibleItems = order.items.slice(0, 3);
+          const extraItemsCount = Math.max(0, order.items.length - 3);
 
           return (
             <div
@@ -387,7 +385,7 @@ export function OverdueOrdersWidget({
               className="rounded-xl bg-white border border-[#fed7aa]/90 hover:border-[#f59e0b] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs transition-colors"
             >
               {/* Left: Order info */}
-              <div className="min-w-0 flex-1 flex flex-col gap-1">
+              <div className="min-w-0 flex-1 flex flex-col gap-1.5">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span
                     className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold tabular-nums inline-flex items-center gap-1 ${
@@ -423,14 +421,45 @@ export function OverdueOrdersWidget({
                   </span>
                   <span className="text-[11px] text-on-surface-variant tabular-nums">
                     ({totalPieces} ใบ{order.createdAt ? ` · สั่งเมื่อ ${order.createdAt}` : ""})
+                    {shippingLabel ? ` · ${shippingLabel}` : ""}
                   </span>
                 </div>
 
-                <p className="text-[11.5px] text-on-surface-variant truncate">
-                  {itemPreview || "รายการสินค้า"}
-                  {extraItemsCount > 0 ? ` +อีก ${extraItemsCount} รายการ` : ""}
-                  {shippingLabel ? ` · ${shippingLabel}` : ""}
-                </p>
+                {/* Product Thumbnails & Names Strip */}
+                <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                  {visibleItems.map((item, itemIdx) => {
+                    const resolvedImg = resolveOrderItemImage(item, products);
+                    return (
+                      <div
+                        key={`${order.id}-${item.sku}-${item.colorName || itemIdx}`}
+                        className="flex items-center gap-1.5 bg-[#fffbf5] border border-[#fed7aa]/70 rounded-lg pr-2 pl-1 py-1 max-w-full"
+                      >
+                        <ResilientImage
+                          src={resolvedImg.src}
+                          fallbackSrc={resolvedImg.fallbackSrc}
+                          fallbackUrls={resolvedImg.fallbackUrls}
+                          alt={item.name}
+                          emptyLabel="ไม่มีรูป"
+                          eager
+                          className="w-12 h-12 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[11.5px] font-semibold text-on-surface truncate max-w-[160px]">
+                            {item.name}
+                          </p>
+                          <p className="text-[10px] text-on-surface-variant tabular-nums truncate">
+                            {item.colorName ? `สี${item.colorName} · ` : ""}×{item.quantity}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {extraItemsCount > 0 && (
+                    <span className="px-2 py-1 rounded-lg bg-[#ffedd5] text-[#9a3412] text-[10.5px] font-bold tabular-nums">
+                      +อีก {extraItemsCount} รายการ
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Right: Immediate Staff Action Controls */}

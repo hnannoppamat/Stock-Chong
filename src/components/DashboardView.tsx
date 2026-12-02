@@ -399,6 +399,7 @@ export function DashboardView({
       {/* Overdue Orders (> 1 Day) Summary & Quick Action Section */}
       <OverdueOrdersWidget
         orders={orders}
+        products={products}
         nowMs={nowMs}
         onNavigateOrdersWithTab={onNavigateOrdersWithTab}
         onConfirmPack={onConfirmPack}

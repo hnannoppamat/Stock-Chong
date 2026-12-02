@@ -50,22 +50,56 @@ if (typeof window !== "undefined") {
       name === "AbortError" ||
       msg.includes("Load failed") ||
       msg.includes("Failed to fetch") ||
-      msg.includes("The operation was aborted")
+      msg.includes("The operation was aborted") ||
+      msg.includes("ResizeObserver loop")
     ) {
       event.preventDefault();
+    }
+  });
+
+  // Guard against benign iOS Safari ResizeObserver loop errors and stale dynamic-import crashes
+  window.addEventListener("error", (event) => {
+    const msg = String(event.message || "");
+    if (msg.includes("ResizeObserver loop")) {
+      event.preventDefault();
+      return;
+    }
+    if (
+      msg.includes("Importing a module script failed") ||
+      msg.includes("Failed to fetch dynamically imported module")
+    ) {
+      try {
+        if (!window.sessionStorage.getItem(PRELOAD_RELOAD_KEY)) {
+          window.sessionStorage.setItem(PRELOAD_RELOAD_KEY, "1");
+          window.location.reload();
+        }
+      } catch {
+        // ignore
+      }
     }
   });
 
   // Recover cleanly if a suspended iOS PWA/Safari tab requests an outdated JS chunk after deploy
   window.addEventListener("vite:preloadError", (event) => {
     event.preventDefault();
-    try {
-      if (!window.sessionStorage.getItem(PRELOAD_RELOAD_KEY)) {
-        window.sessionStorage.setItem(PRELOAD_RELOAD_KEY, "1");
+    const reloadOnce = () => {
+      try {
+        if (!window.sessionStorage.getItem(PRELOAD_RELOAD_KEY)) {
+          window.sessionStorage.setItem(PRELOAD_RELOAD_KEY, "1");
+          window.location.reload();
+        }
+      } catch {
         window.location.reload();
       }
-    } catch {
-      window.location.reload();
+    };
+    if ("caches" in window) {
+      void window.caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
+        .catch(() => {})
+        .finally(reloadOnce);
+    } else {
+      reloadOnce();
     }
   });
 }

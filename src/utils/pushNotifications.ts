@@ -10,12 +10,20 @@ const PUSH_PREF_KEY = "denewstock_push_low_stock_v1";
 const SESSION_INITIAL_PUSH_KEY = "denewstock_push_low_stock_sent_session_v1";
 
 export function isPushNotificationSupported(): boolean {
-  return typeof window !== "undefined" && "Notification" in window;
+  try {
+    return typeof window !== "undefined" && "Notification" in window;
+  } catch {
+    return false;
+  }
 }
 
 export function getPushPermissionState(): PushPermissionState {
   if (!isPushNotificationSupported()) return "unsupported";
-  return Notification.permission as PushPermissionState;
+  try {
+    return Notification.permission as PushPermissionState;
+  } catch {
+    return "unsupported";
+  }
 }
 
 export function loadPushEnabledPreference(): boolean {

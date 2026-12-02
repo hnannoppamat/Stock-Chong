@@ -168,7 +168,7 @@ function sanitizeColors(colors?: ProductColorVariant[]): ProductColorVariant[] |
     if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
       clean.stock = clampNumber(Math.round(c.stock), 0, 1000000);
     }
-    if (typeof c.imageUrl === "string" && c.imageUrl.length > 0 && c.imageUrl.length <= 45000) {
+    if (typeof c.imageUrl === "string" && c.imageUrl.length > 0 && c.imageUrl.length <= 85000) {
       clean.imageUrl = c.imageUrl;
     }
     return clean;

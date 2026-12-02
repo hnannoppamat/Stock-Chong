@@ -3,9 +3,15 @@ import {
   CourierName,
   Order,
   OrdersTab,
+  ProductItem,
   RoleMode,
   ShippingOption,
 } from "../types";
+import { uploadPhoto } from "../utils/image";
+import {
+  getOrdersPreviewImages,
+  resolveOrderItemImage,
+} from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { ResilientImage } from "./ResilientImage";
 import { WeeklySalesChart } from "./WeeklySalesChart";
@@ -13,6 +19,7 @@ import { WeeklySalesChart } from "./WeeklySalesChart";
 interface OrdersViewProps {
   role: RoleMode;
   orders: Order[];
+  products?: ProductItem[];
   activeOrderTab: OrdersTab;
   onTabChange: (tab: OrdersTab) => void;
   onOpenCreateOrder: () => void;
@@ -35,6 +42,11 @@ interface OrdersViewProps {
   onOpenShareOrder: (order: Order) => void;
   onOpenDeliveryConfirm: (order: Order) => void;
   onDeleteOrder: (orderId: string) => void;
+  onAttachItemImage?: (
+    orderId: string,
+    itemIndex: number,
+    imageUrl: string
+  ) => void;
 }
 
 const COURIERS: CourierName[] = [
@@ -156,6 +168,7 @@ const ORDER_STATUS_META: Record<
 export function OrdersView({
   role,
   orders,
+  products,
   activeOrderTab,
   onTabChange,
   onOpenCreateOrder,
@@ -170,9 +183,29 @@ export function OrdersView({
   onOpenShareOrder,
   onOpenDeliveryConfirm,
   onDeleteOrder,
+  onAttachItemImage,
 }: OrdersViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const attachPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const attachPhotoTargetRef = useRef<{
+    orderId: string;
+    itemIndex: number;
+    hasColor: boolean;
+  } | null>(null);
+  const [uploadingPhotoKey, setUploadingPhotoKey] = useState<string | null>(
+    null
+  );
+  const [failedImageSignatures, setFailedImageSignatures] = useState<
+    Record<string, string>
+  >({});
+  const [previewItemImage, setPreviewItemImage] = useState<{
+    src: string;
+    fallbackSrc?: string;
+    fallbackUrls?: string[];
+    title: string;
+    subtitle?: string;
+  } | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
     null
   );
@@ -216,6 +249,23 @@ export function OrdersView({
   const packingOrders = orders.filter((o) => o.status === "packing");
   const readyToShipOrders = orders.filter((o) => o.status === "ready_to_ship");
   const shippedOrders = orders.filter((o) => o.status === "shipped");
+
+  const pendingPreviewImgs = useMemo(
+    () => getOrdersPreviewImages(pendingOrders, products, 3),
+    [pendingOrders, products]
+  );
+  const packingPreviewImgs = useMemo(
+    () => getOrdersPreviewImages(packingOrders, products, 3),
+    [packingOrders, products]
+  );
+  const readyToShipPreviewImgs = useMemo(
+    () => getOrdersPreviewImages(readyToShipOrders, products, 3),
+    [readyToShipOrders, products]
+  );
+  const shippedPreviewImgs = useMemo(
+    () => getOrdersPreviewImages(shippedOrders, products, 3),
+    [shippedOrders, products]
+  );
 
   const uniqueCustomerNames = useMemo(() => {
     const seen = new Set<string>();
@@ -375,8 +425,55 @@ export function OrdersView({
     onTabChange(status);
   };
 
+  const handleTriggerAttachPhoto = (
+    orderId: string,
+    itemIndex: number,
+    hasColor: boolean
+  ) => {
+    if (!onAttachItemImage) return;
+    attachPhotoTargetRef.current = { orderId, itemIndex, hasColor };
+    attachPhotoInputRef.current?.click();
+  };
+
+  const handleAttachPhotoFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    const target = attachPhotoTargetRef.current;
+    e.target.value = "";
+    if (!file || !target || !onAttachItemImage) return;
+    const key = `${target.orderId}:${target.itemIndex}`;
+    setUploadingPhotoKey(key);
+    try {
+      const result = await uploadPhoto(file, {
+        folder: target.hasColor ? "colors" : "products",
+        maxDimension: target.hasColor ? 480 : 680,
+        maxFallbackChars: target.hasColor ? 42000 : 85000,
+      });
+      onAttachItemImage(target.orderId, target.itemIndex, result.url);
+      setFailedImageSignatures((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    } catch {
+      // Ignore invalid/unreadable file
+    } finally {
+      setUploadingPhotoKey(null);
+      attachPhotoTargetRef.current = null;
+    }
+  };
+
   return (
     <div className="flex flex-col w-full gap-4 pb-6">
+      <input
+        ref={attachPhotoInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleAttachPhotoFileChange}
+      />
       {/* Top-of-Page Real-Time Customer & Order Search Bar */}
       <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
         <div
@@ -517,9 +614,25 @@ export function OrdersView({
                 <span className="text-[20px] text-tertiary font-bold tabular-nums">
                   +{pendingOrders.length}
                 </span>
-                <span className="text-[10px] text-on-tertiary-fixed/80">
-                  เข้าใหม่ล่าสุด
-                </span>
+                {pendingPreviewImgs.length > 0 ? (
+                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
+                    {pendingPreviewImgs.map((img, i) => (
+                      <ResilientImage
+                        key={`pending-prev-${i}-${img.src}`}
+                        src={img.src}
+                        fallbackSrc={img.fallbackSrc}
+                        fallbackUrls={img.fallbackUrls}
+                        alt={img.alt}
+                        eager
+                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-on-tertiary-fixed/80">
+                    เข้าใหม่ล่าสุด
+                  </span>
+                )}
               </button>
 
               <button
@@ -538,9 +651,25 @@ export function OrdersView({
                 <span className="text-[20px] text-on-surface font-bold tabular-nums">
                   {packingOrders.length}
                 </span>
-                <span className="text-[10px] text-on-surface-variant">
-                  กำลังจัดของ
-                </span>
+                {packingPreviewImgs.length > 0 ? (
+                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
+                    {packingPreviewImgs.map((img, i) => (
+                      <ResilientImage
+                        key={`packing-prev-${i}-${img.src}`}
+                        src={img.src}
+                        fallbackSrc={img.fallbackSrc}
+                        fallbackUrls={img.fallbackUrls}
+                        alt={img.alt}
+                        eager
+                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-on-surface-variant">
+                    กำลังจัดของ
+                  </span>
+                )}
               </button>
 
               <button
@@ -559,9 +688,25 @@ export function OrdersView({
                 <span className="text-[20px] text-primary font-bold tabular-nums">
                   {readyToShipOrders.length}
                 </span>
-                <span className="text-[10px] text-on-primary-fixed/80">
-                  เลือกวิธีจัดส่ง
-                </span>
+                {readyToShipPreviewImgs.length > 0 ? (
+                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
+                    {readyToShipPreviewImgs.map((img, i) => (
+                      <ResilientImage
+                        key={`rts-prev-${i}-${img.src}`}
+                        src={img.src}
+                        fallbackSrc={img.fallbackSrc}
+                        fallbackUrls={img.fallbackUrls}
+                        alt={img.alt}
+                        eager
+                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-on-primary-fixed/80">
+                    เลือกวิธีจัดส่ง
+                  </span>
+                )}
               </button>
 
               <button
@@ -580,9 +725,25 @@ export function OrdersView({
                 <span className="text-[20px] text-secondary font-bold tabular-nums">
                   {shippedOrders.length}
                 </span>
-                <span className="text-[10px] text-on-secondary-container/80">
-                  รายการวันนี้
-                </span>
+                {shippedPreviewImgs.length > 0 ? (
+                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
+                    {shippedPreviewImgs.map((img, i) => (
+                      <ResilientImage
+                        key={`shipped-prev-${i}-${img.src}`}
+                        src={img.src}
+                        fallbackSrc={img.fallbackSrc}
+                        fallbackUrls={img.fallbackUrls}
+                        alt={img.alt}
+                        eager
+                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-on-secondary-container/80">
+                    รายการวันนี้
+                  </span>
+                )}
               </button>
             </div>
           </div>
@@ -776,9 +937,11 @@ export function OrdersView({
                           <span>{orderTypeLabel}</span>
                         </span>
                       )}
-                      <span className="text-[11px] text-on-surface-variant tabular-nums">
-                        · หยิบแล้ว {pickedCount}/{order.items.length}
-                      </span>
+                      {order.status === "pending" && (
+                        <span className="text-[11px] text-on-surface-variant tabular-nums">
+                          · หยิบแล้ว {pickedCount}/{order.items.length}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 text-on-surface-variant">
@@ -842,70 +1005,191 @@ export function OrdersView({
                 </div>
 
                 {/* Order Items Checklist */}
-                <div className="bg-surface-container-low rounded-lg p-2.5 flex flex-col gap-2">
-                  {order.items.map((item, itemIdx) => (
-                    <div
-                      key={`${order.id}-${item.sku}-${item.colorName || itemIdx}`}
-                      className={`flex items-center gap-2.5 bg-surface-container-lowest/90 p-2 rounded-lg border transition-colors ${
-                        item.picked
-                          ? "border-secondary/40"
-                          : "border-outline-variant/35"
-                      }`}
-                    >
-                      <ResilientImage
-                        src={item.imageUrl}
-                        alt={item.name}
-                        className="w-11 h-11 rounded-lg object-cover shrink-0 bg-surface-container"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-[13px] font-medium text-on-surface truncate">
-                          {item.name}
-                        </p>
-                        <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[11px] text-on-surface-variant">
-                          <span>{item.sku}</span>
-                          {item.colorName && (
-                            <span className="inline-flex items-center gap-1 text-on-surface font-medium">
-                              <span>·</span>
-                              <span
-                                className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
-                                style={{
-                                  backgroundColor: item.colorHex || "#94a3b8",
-                                }}
-                              />
-                              <span>สี{item.colorName}</span>
+                <div className="bg-surface-container-low rounded-lg p-2.5 flex flex-col gap-2.5">
+                  {order.items.map((item, itemIdx) => {
+                    const resolvedImg = resolveOrderItemImage(item, products);
+                    const isPendingOrder = order.status === "pending";
+                    const itemPhotoKey = `${order.id}:${itemIdx}`;
+                    const imageSignature = [
+                      resolvedImg.src || "",
+                      ...resolvedImg.fallbackUrls,
+                    ].join("|");
+                    const isImageMissing =
+                      !resolvedImg.src ||
+                      failedImageSignatures[itemPhotoKey] === imageSignature;
+                    const isUploadingThisPhoto =
+                      uploadingPhotoKey === itemPhotoKey;
+
+                    return (
+                      <div
+                        key={`${order.id}-${item.sku}-${item.colorName || itemIdx}`}
+                        className={`flex items-center gap-3 bg-surface-container-lowest/95 p-2.5 rounded-xl border transition-colors ${
+                          isPendingOrder && item.picked
+                            ? "border-secondary/45"
+                            : "border-outline-variant/35"
+                        }`}
+                      >
+                        {isImageMissing && onAttachItemImage ? (
+                          <button
+                            type="button"
+                            disabled={isUploadingThisPhoto}
+                            onClick={() =>
+                              handleTriggerAttachPhoto(
+                                order.id,
+                                itemIdx,
+                                Boolean(item.colorName)
+                              )
+                            }
+                            title="แตะเพื่อเพิ่มรูปสินค้าให้พนักงานดูตอนหยิบ"
+                            className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 bg-tertiary-fixed/40 hover:bg-tertiary-fixed/70 border-2 border-dashed border-tertiary/55 flex flex-col items-center justify-center gap-1 text-tertiary cursor-pointer transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[24px]">
+                              {isUploadingThisPhoto ? "progress_activity" : "add_a_photo"}
                             </span>
-                          )}
+                            <span className="text-[10.5px] font-bold leading-tight text-center px-1">
+                              {isUploadingThisPhoto ? "กำลังบันทึก..." : "เพิ่มรูปสินค้า"}
+                            </span>
+                            {item.colorHex && (
+                              <span
+                                className="absolute bottom-1.5 right-1.5 w-3.5 h-3.5 rounded-full border-2 border-white shadow-xs"
+                                style={{ backgroundColor: item.colorHex }}
+                              />
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!resolvedImg.src) return;
+                              setPreviewItemImage({
+                                src: resolvedImg.src,
+                                fallbackSrc: resolvedImg.fallbackSrc,
+                                fallbackUrls: resolvedImg.fallbackUrls,
+                                title: item.name,
+                                subtitle: [
+                                  item.sku,
+                                  item.colorName ? `สี${item.colorName}` : "",
+                                  `x${item.quantity}`,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · "),
+                              });
+                            }}
+                            disabled={!resolvedImg.src}
+                            title={
+                              resolvedImg.src
+                                ? "แตะเพื่อดูรูปสินค้าขนาดใหญ่"
+                                : item.name
+                            }
+                            className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 bg-surface-container border border-outline-variant/40 shadow-2xs ${
+                              resolvedImg.src
+                                ? "cursor-pointer hover:ring-2 hover:ring-primary/50 transition-all"
+                                : "cursor-default"
+                            }`}
+                          >
+                            <ResilientImage
+                              src={resolvedImg.src}
+                              fallbackSrc={resolvedImg.fallbackSrc}
+                              fallbackUrls={resolvedImg.fallbackUrls}
+                              alt={item.name}
+                              emptyLabel="ไม่มีรูป"
+                              eager
+                              onUnavailable={(unavailable) => {
+                                setFailedImageSignatures((prev) => {
+                                  if (unavailable) {
+                                    if (prev[itemPhotoKey] === imageSignature) {
+                                      return prev;
+                                    }
+                                    return {
+                                      ...prev,
+                                      [itemPhotoKey]: imageSignature,
+                                    };
+                                  }
+                                  if (!prev[itemPhotoKey]) return prev;
+                                  const next = { ...prev };
+                                  delete next[itemPhotoKey];
+                                  return next;
+                                });
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                            {resolvedImg.src && !isImageMissing && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute top-1 right-1 w-5 h-5 rounded-md bg-black/50 text-white flex items-center justify-center backdrop-blur-[1px]"
+                              >
+                                <span className="material-symbols-outlined text-[13px]">
+                                  zoom_in
+                                </span>
+                              </span>
+                            )}
+                            {item.colorHex && (
+                              <span
+                                className="absolute bottom-1.5 right-1.5 w-3.5 h-3.5 rounded-full border-2 border-white shadow-xs"
+                                style={{ backgroundColor: item.colorHex }}
+                                title={
+                                  item.colorName
+                                    ? `สี${item.colorName}`
+                                    : undefined
+                                }
+                              />
+                            )}
+                          </button>
+                        )}
+                        <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-[14px] font-semibold text-on-surface leading-snug line-clamp-2 min-w-0">
+                              {item.name}
+                            </p>
+                            <span className="px-2 py-0.5 rounded-md bg-primary-fixed/75 text-on-primary-fixed text-[12.5px] font-bold tabular-nums shrink-0">
+                              x{item.quantity}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11.5px] text-on-surface-variant min-w-0">
+                              <span className="font-mono">{item.sku}</span>
+                              {item.colorName && (
+                                <span className="inline-flex items-center gap-1 text-on-surface font-semibold bg-surface-container px-1.5 py-0.5 rounded-md">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                                    style={{
+                                      backgroundColor:
+                                        item.colorHex || "#94a3b8",
+                                    }}
+                                  />
+                                  <span>สี{item.colorName}</span>
+                                </span>
+                              )}
+                            </div>
+                            {isPendingOrder && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onToggleItemPicked(order.id, itemIdx)
+                                }
+                                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold active:scale-[0.98] transition-transform cursor-pointer shrink-0 ${
+                                  item.picked
+                                    ? "bg-secondary-container text-on-secondary-container"
+                                    : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                                }`}
+                              >
+                                <span className="material-symbols-outlined text-[15px]">
+                                  {item.picked
+                                    ? "check_circle"
+                                    : "radio_button_unchecked"}
+                                </span>
+                                <span>
+                                  {item.picked
+                                    ? `จัดแล้ว (${item.quantity}/${item.quantity})`
+                                    : `รอหยิบ (0/${item.quantity})`}
+                                </span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="px-2 py-0.5 rounded-md bg-surface-container text-[12px] font-semibold text-on-surface tabular-nums">
-                          x{item.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onToggleItemPicked(order.id, itemIdx)
-                          }
-                          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold active:scale-[0.98] transition-transform cursor-pointer ${
-                            item.picked
-                              ? "bg-secondary-container text-on-secondary-container"
-                              : "bg-surface-container text-on-surface-variant hover:text-on-surface"
-                          }`}
-                        >
-                          <span className="material-symbols-outlined text-[15px]">
-                            {item.picked
-                              ? "check_circle"
-                              : "radio_button_unchecked"}
-                          </span>
-                          <span>
-                            {item.picked
-                              ? `จัดแล้ว (${item.quantity}/${item.quantity})`
-                              : `รอหยิบ (0/${item.quantity})`}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* Ready-to-Ship Fulfillment Options: ส่งถึงหน้าร้าน / ส่งขนส่ง (พร้อมระบุขนส่ง) / มารับหน้าร้าน */}
@@ -1334,6 +1618,56 @@ export function OrdersView({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Product Image Preview Lightbox */}
+      {previewItemImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`รูปภาพสินค้า ${previewItemImage.title}`}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setPreviewItemImage(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-surface-container-lowest rounded-2xl overflow-hidden shadow-2xl border border-outline-variant/40 flex flex-col"
+          >
+            <div className="px-4 py-3 border-b border-surface-container flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[14px] font-bold text-on-surface truncate">
+                  {previewItemImage.title}
+                </p>
+                {previewItemImage.subtitle && (
+                  <p className="text-[11.5px] text-on-surface-variant truncate">
+                    {previewItemImage.subtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewItemImage(null)}
+                aria-label="ปิดหน้าต่างรูปสินค้า"
+                className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center gap-1 text-[12px] font-semibold shrink-0 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  close
+                </span>
+                <span>ปิด</span>
+              </button>
+            </div>
+            <div className="bg-surface-container-low p-3 flex items-center justify-center">
+              <ResilientImage
+                src={previewItemImage.src}
+                fallbackSrc={previewItemImage.fallbackSrc}
+                fallbackUrls={previewItemImage.fallbackUrls}
+                alt={previewItemImage.title}
+                eager
+                className="w-full max-h-[65vh] rounded-xl object-contain bg-white"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

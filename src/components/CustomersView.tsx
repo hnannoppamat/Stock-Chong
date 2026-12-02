@@ -1,11 +1,14 @@
 import { useMemo, useState } from "react";
-import { Customer, Order, OrderStatus, RoleMode } from "../types";
+import { Customer, Order, OrderStatus, ProductItem, RoleMode } from "../types";
 import { LIMITS } from "../services/firestoreService";
+import { resolveOrderItemImage } from "../utils/orderItemImage";
+import { ResilientImage } from "./ResilientImage";
 
 interface CustomersViewProps {
   role: RoleMode;
   customers: Customer[];
   orders: Order[];
+  products?: ProductItem[];
   onCreateCustomer: (
     data: Omit<Customer, "id" | "createdAt">
   ) => void;
@@ -134,7 +137,6 @@ function CustomerFormModal({
             <input
               type="text"
               required
-              autoFocus
               maxLength={LIMITS.CUSTOMER_NAME_MAX}
               value={name}
               onChange={(e) => {
@@ -246,6 +248,7 @@ export function CustomersView({
   role,
   customers,
   orders,
+  products,
   onCreateCustomer,
   onUpdateCustomer,
   onDeleteCustomer,
@@ -868,37 +871,54 @@ export function CustomersView({
                             </div>
                           </div>
 
-                          <div className="flex flex-col gap-1 pt-1.5 border-t border-outline-variant/25">
-                            {order.items.map((item, idx) => (
-                              <div
-                                key={`${order.id}-${idx}`}
-                                className="flex items-center justify-between gap-2 text-[12px]"
-                              >
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-on-surface truncate">
-                                    {item.name}
+                          <div className="flex flex-col gap-1.5 pt-2 border-t border-outline-variant/25">
+                            {order.items.map((item, idx) => {
+                              const resolvedImg = resolveOrderItemImage(
+                                item,
+                                products
+                              );
+                              return (
+                                <div
+                                  key={`${order.id}-${idx}`}
+                                  className="flex items-center justify-between gap-2.5 text-[12px] bg-surface-container-lowest/85 p-1.5 rounded-lg border border-outline-variant/25"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <ResilientImage
+                                      src={resolvedImg.src}
+                                      fallbackSrc={resolvedImg.fallbackSrc}
+                                      alt={item.name}
+                                      className="w-10 h-10 rounded-lg object-cover shrink-0 bg-surface-container border border-outline-variant/30"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-on-surface font-medium truncate">
+                                        {item.name}
+                                      </p>
+                                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[10.5px] text-on-surface-variant">
+                                        <span className="font-mono">{item.sku}</span>
+                                        {item.colorName && (
+                                          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-surface-container text-[10.5px] text-on-surface-variant shrink-0">
+                                            <span
+                                              className="w-2 h-2 rounded-full border border-black/15"
+                                              style={{
+                                                backgroundColor:
+                                                  item.colorHex || "#94a3b8",
+                                              }}
+                                            />
+                                            <span>{item.colorName}</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span className="text-on-surface-variant font-semibold tabular-nums shrink-0">
+                                    x{item.quantity} · ฿
+                                    {(
+                                      item.quantity * item.unitPriceThb
+                                    ).toLocaleString()}
                                   </span>
-                                  {item.colorName && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-surface-container text-[10.5px] text-on-surface-variant shrink-0">
-                                      <span
-                                        className="w-2 h-2 rounded-full border border-black/15"
-                                        style={{
-                                          backgroundColor:
-                                            item.colorHex || "#94a3b8",
-                                        }}
-                                      />
-                                      <span>{item.colorName}</span>
-                                    </span>
-                                  )}
                                 </div>
-                                <span className="text-on-surface-variant tabular-nums shrink-0">
-                                  x{item.quantity} · ฿
-                                  {(
-                                    item.quantity * item.unitPriceThb
-                                  ).toLocaleString()}
-                                </span>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
 
                           {(order.trackingCode ||
