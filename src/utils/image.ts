@@ -1,28 +1,62 @@
-const TARGET_MAX_DIMENSION = 1200;
-const TARGET_IMAGE_QUALITY = 0.86;
-const MIN_IMAGE_QUALITY = 0.64;
-const TARGET_UPLOAD_MAX_BYTES = 280 * 1024; // ~180-280 KB crisp photo for ImgBB & fast iPad loading
-const TARGET_UPLOAD_MAX_CHARS = 400_000;
+const TARGET_MAX_DIMENSION = 1600;
+const TARGET_JPEG_QUALITY = 0.85;
+const MIN_JPEG_QUALITY = 0.65;
+const TARGET_UPLOAD_MAX_BYTES = 500 * 1024; // ~350-500 KB ultra-crisp 1600px JPEG for ImgBB
+const TARGET_UPLOAD_MAX_CHARS = 700_000;
 
-let cachedPreferredMime: "image/webp" | "image/jpeg" | null = null;
+const THUMB_FRAGMENT_PREFIX = "#thumb=";
 
-function getPreferredOutputMime(): "image/webp" | "image/jpeg" {
-  if (cachedPreferredMime) return cachedPreferredMime;
-  try {
-    const testCanvas = document.createElement("canvas");
-    testCanvas.width = 2;
-    testCanvas.height = 2;
-    const dataUrl = testCanvas.toDataURL("image/webp", 0.85);
-    releaseCanvasMemory(testCanvas);
-    if (dataUrl.startsWith("data:image/webp")) {
-      cachedPreferredMime = "image/webp";
-      return cachedPreferredMime;
-    }
-  } catch {
-    // Fallback cleanly to JPEG (e.g. iOS Safari canvas encoder)
+/**
+ * Encodes both full high-res ImgBB URL (1600px) and fast medium/thumb URL
+ * into a single standard HTTPS URL string using a `#thumb=` fragment.
+ * Keeps existing Firebase schema & firestore.rules 100% intact while
+ * letting grids load lightweight thumbnails and lightboxes load full 1600px images.
+ */
+export function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
+  const cleanFull = fullUrl.trim().split("#")[0] || "";
+  if (!cleanFull) return "";
+  const cleanThumb = thumbUrl ? thumbUrl.trim().split("#")[0] : "";
+  if (
+    cleanThumb &&
+    cleanThumb !== cleanFull &&
+    cleanThumb.startsWith("https://")
+  ) {
+    return `${cleanFull}${THUMB_FRAGMENT_PREFIX}${encodeURIComponent(cleanThumb)}`;
   }
-  cachedPreferredMime = "image/jpeg";
-  return cachedPreferredMime;
+  return cleanFull;
+}
+
+/**
+ * Extracts the fast lightweight thumbnail/medium URL for product grids & tables.
+ * Falls back transparently to the plain URL for older images without `#thumb=`.
+ */
+export function getThumbnailImageUrl(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  const hashIdx = trimmed.indexOf(THUMB_FRAGMENT_PREFIX);
+  if (hashIdx >= 0) {
+    const encoded = trimmed.slice(hashIdx + THUMB_FRAGMENT_PREFIX.length);
+    try {
+      const decoded = decodeURIComponent(encoded).trim();
+      if (decoded.startsWith("https://")) return decoded;
+    } catch {
+      // Ignore malformed fragment and fall back to base URL
+    }
+    return trimmed.slice(0, hashIdx);
+  }
+  return trimmed;
+}
+
+/**
+ * Extracts the ultra-crisp 1600px full-resolution URL for zoomable lightbox viewing.
+ */
+export function getFullResImageUrl(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  const hashIdx = trimmed.indexOf(THUMB_FRAGMENT_PREFIX);
+  return hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
 }
 
 function releaseCanvasMemory(canvas: HTMLCanvasElement): void {
@@ -59,15 +93,14 @@ function estimateBase64Bytes(dataUrl: string): number {
   return Math.ceil(((dataUrl.length - commaIdx - 1) * 3) / 4);
 }
 
-function encodeImageSourceToDataUrl(
+function encodeImageSourceToJpegDataUrl(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   maxDimension: number,
   initialQuality: number,
   maxBytes?: number,
-  maxChars?: number,
-  forceJpeg = false
+  maxChars?: number
 ): string | null {
   const { width, height } = computeResizedDimensions(
     srcWidth,
@@ -87,14 +120,20 @@ function encodeImageSourceToDataUrl(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
-    // Two-step progressive downscaling when shrinking large phone/iPad photos (>1.9x)
-    // produces noticeably sharper edges & textures without hurting speed or iOS RAM.
+    // Two-step progressive downscaling for large camera photos (>1.9x target)
+    // keeps fine textures & edges razor sharp while staying safe on iOS RAM.
     const maxSrc = Math.max(srcWidth, srcHeight);
     const maxDst = Math.max(width, height);
     if (maxSrc > maxDst * 1.9) {
-      const midScale = Math.min(1.6, (2000 / Math.max(1, maxDst)));
-      const midW = Math.min(srcWidth, Math.max(width + 1, Math.round(width * midScale)));
-      const midH = Math.min(srcHeight, Math.max(height + 1, Math.round(height * midScale)));
+      const midScale = Math.min(1.5, 2200 / Math.max(1, maxDst));
+      const midW = Math.min(
+        srcWidth,
+        Math.max(width + 1, Math.round(width * midScale))
+      );
+      const midH = Math.min(
+        srcHeight,
+        Math.max(height + 1, Math.round(height * midScale))
+      );
       stepCanvas = document.createElement("canvas");
       stepCanvas.width = midW;
       stepCanvas.height = midH;
@@ -113,19 +152,19 @@ function encodeImageSourceToDataUrl(
       ctx.drawImage(source, 0, 0, width, height);
     }
 
-    const mime = forceJpeg ? "image/jpeg" : getPreferredOutputMime();
-    const minQuality = maxChars !== undefined && maxChars <= 160_000 ? 0.48 : MIN_IMAGE_QUALITY;
+    const minQuality =
+      maxChars !== undefined && maxChars <= 160_000 ? 0.48 : MIN_JPEG_QUALITY;
     let quality = initialQuality;
-    let output = canvas.toDataURL(mime, quality);
+    let output = canvas.toDataURL("image/jpeg", quality);
 
-    // Fine 0.04 quality steps preserve crisp product detail while staying lightweight
+    // Fine 0.04 quality stepping keeps compressed JPEG crisp within ~350-500KB budget
     while (
       quality > minQuality &&
       ((maxBytes !== undefined && estimateBase64Bytes(output) > maxBytes) ||
         (maxChars !== undefined && output.length > maxChars))
     ) {
       quality = Math.max(minQuality, Number((quality - 0.04).toFixed(2)));
-      output = canvas.toDataURL(mime, quality);
+      output = canvas.toDataURL("image/jpeg", quality);
     }
 
     return output;
@@ -161,7 +200,7 @@ async function decodeAndCompressFile(
   maxBytes?: number,
   maxChars?: number
 ): Promise<string | null> {
-  // Prefer ObjectURL + ImageElement + HTML5 Canvas so exact aspect ratio & target resolution are respected without upscaling
+  // Prefer ObjectURL + ImageElement + HTML5 Canvas so aspect ratio & max 1600px are preserved without upscaling
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
     const objectUrl = URL.createObjectURL(file);
     try {
@@ -180,7 +219,7 @@ async function decodeAndCompressFile(
         const timeoutId = window.setTimeout(() => finish(null), 15000);
         img.onerror = () => finish(null);
         img.onload = () => {
-          const encoded = encodeImageSourceToDataUrl(
+          const encoded = encodeImageSourceToJpegDataUrl(
             img,
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
@@ -204,7 +243,7 @@ async function decodeAndCompressFile(
     let bitmap: ImageBitmap | null = null;
     try {
       bitmap = await createImageBitmap(file);
-      return encodeImageSourceToDataUrl(
+      return encodeImageSourceToJpegDataUrl(
         bitmap,
         bitmap.width,
         bitmap.height,
@@ -236,7 +275,7 @@ export async function readImageAsDataUrl(
   const compressed = await decodeAndCompressFile(
     file,
     safeMaxDim,
-    TARGET_IMAGE_QUALITY,
+    TARGET_JPEG_QUALITY,
     TARGET_UPLOAD_MAX_BYTES,
     maxChars
   );
@@ -265,7 +304,7 @@ function recompressDataUrl(
     const timer = window.setTimeout(() => finish(""), 10000);
     img.onerror = () => finish("");
     img.onload = () => {
-      const encoded = encodeImageSourceToDataUrl(
+      const encoded = encodeImageSourceToJpegDataUrl(
         img,
         img.naturalWidth || img.width,
         img.naturalHeight || img.height,
@@ -280,19 +319,16 @@ function recompressDataUrl(
   });
 }
 
-function dataUrlToBlob(dataUrl: string): { blob: Blob; ext: string } | null {
+function dataUrlToBlob(dataUrl: string): Blob | null {
   const parts = dataUrl.split(",");
   if (parts.length !== 2) return null;
   try {
-    const mimeMatch = parts[0].match(/data:([^;]+);base64/i);
-    const mimeType = mimeMatch?.[1] || "image/jpeg";
-    const ext = mimeType === "image/webp" ? "webp" : "jpg";
     const binary = atob(parts[1]);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return { blob: new Blob([bytes], { type: mimeType }), ext };
+    return new Blob([bytes], { type: "image/jpeg" });
   } catch {
     return null;
   }
@@ -300,6 +336,8 @@ function dataUrlToBlob(dataUrl: string): { blob: Blob; ext: string } | null {
 
 export interface PhotoUploadResult {
   url: string;
+  fullUrl?: string;
+  thumbUrl?: string;
   uploadedOnline: boolean;
   storage: "imgbb_cdn" | "server_storage" | "local_fallback";
 }
@@ -347,15 +385,15 @@ export async function uploadPhoto(
     folder === "colors"
       ? 72000
       : folder === "products"
-        ? 135000
-        : 135000;
+        ? 145000
+        : 145000;
   const maxFallbackChars = Math.min(
     options?.maxFallbackChars ?? defaultChars,
     folder === "colors" ? 85000 : 155000
   );
 
-  // Resize client-side via 2-step high-quality HTML5 Canvas (up to 1200px, keeping aspect ratio)
-  // and encode at sharp 0.86 quality (~180-280KB) BEFORE uploading to ImgBB
+  // Resize client-side via HTML5 Canvas to max 1600px (keeping aspect ratio)
+  // and JPEG 0.85 (~350-500KB) BEFORE uploading to ImgBB
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
@@ -367,7 +405,7 @@ export async function uploadPhoto(
     TARGET_UPLOAD_MAX_CHARS
   );
 
-  // Upload ONLY the optimized crisp image to ImgBB (using existing IMGBB_API_KEY on server)
+  // Upload ONLY the compressed 1600px JPEG to ImgBB (using existing IMGBB_API_KEY on server)
   const useExternalCdn = await isPermanentExternalCdnReady();
   if (useExternalCdn) {
     const controller =
@@ -378,19 +416,15 @@ export async function uploadPhoto(
       } catch {
         // ignore
       }
-    }, 15_000);
+    }, 18_000);
 
     try {
-      const converted = dataUrlToBlob(compressedDataUrl);
+      const blob = dataUrlToBlob(compressedDataUrl);
       let response: Response;
 
-      if (converted) {
+      if (blob) {
         const formData = new FormData();
-        formData.append(
-          "photo",
-          converted.blob,
-          `upload-${Date.now()}.${converted.ext}`
-        );
+        formData.append("photo", blob, `upload-${Date.now()}.jpg`);
         formData.append("folder", folder);
         response = await fetch("/api/upload-photo", {
           method: "POST",
@@ -413,6 +447,7 @@ export async function uploadPhoto(
         const data = (await response.json()) as {
           ok?: boolean;
           url?: string;
+          thumbUrl?: string;
           storage?: "imgbb_cdn" | "server_storage";
         };
         if (
@@ -421,15 +456,23 @@ export async function uploadPhoto(
           typeof data.url === "string" &&
           data.url.startsWith("https://")
         ) {
+          const fullUrl = data.url;
+          const thumbUrl =
+            typeof data.thumbUrl === "string" &&
+            data.thumbUrl.startsWith("https://")
+              ? data.thumbUrl
+              : fullUrl;
           return {
-            url: data.url,
+            url: encodeDualImageUrl(fullUrl, thumbUrl),
+            fullUrl,
+            thumbUrl,
             uploadedOnline: true,
             storage: "imgbb_cdn",
           };
         }
       }
     } catch {
-      // Fallback smoothly to permanent compact data URL
+      // Fallback smoothly to permanent compact JPEG data URL
     } finally {
       window.clearTimeout(uploadTimeout);
     }
@@ -446,6 +489,8 @@ export async function uploadPhoto(
   }
   return {
     url: compactFallback,
+    fullUrl: compactFallback,
+    thumbUrl: compactFallback,
     uploadedOnline: true,
     storage: "local_fallback",
   };

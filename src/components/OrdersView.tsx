@@ -21,6 +21,7 @@ import {
   resolveOrderItemImage,
 } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
+import { ImageLightboxModal } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 import { WeeklySalesChart } from "./WeeklySalesChart";
@@ -505,7 +506,7 @@ export const OrdersView = memo(function OrdersView({
     try {
       const result = await uploadPhoto(file, {
         folder: target.hasColor ? "colors" : "products",
-        maxDimension: target.hasColor ? 960 : 1200,
+        maxDimension: 1600,
         maxFallbackChars: target.hasColor ? 75000 : 145000,
       });
       onAttachItemImage(target.orderId, target.itemIndex, result.url);
@@ -1693,53 +1694,23 @@ export const OrdersView = memo(function OrdersView({
         </div>
       )}
 
-      {/* Product Image Preview Lightbox */}
+      {/* Full-Screen 1600px Pinch-to-Zoom Product Image Lightbox */}
       {previewItemImage && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`รูปภาพสินค้า ${previewItemImage.title}`}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-          onClick={() => setPreviewItemImage(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-surface-container-lowest rounded-2xl overflow-hidden shadow-md border border-outline-variant/50 flex flex-col"
-          >
-            <div className="px-4 py-3 border-b border-surface-container flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[14px] font-bold text-on-surface truncate">
-                  {previewItemImage.title}
-                </p>
-                {previewItemImage.subtitle && (
-                  <p className="text-[11.5px] text-on-surface-variant truncate">
-                    {previewItemImage.subtitle}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewItemImage(null)}
-                aria-label="ปิดหน้าต่างรูปสินค้า"
-                className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center gap-1 text-[12px] font-semibold shrink-0 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[18px]">
-                  close
-                </span>
-                <span>ปิด</span>
-              </button>
-            </div>
-            <div className="bg-surface-container-low p-3 flex items-center justify-center">
-              <ResilientImage
-                src={previewItemImage.src}
-                fallbackSrc={previewItemImage.fallbackSrc}
-                fallbackUrls={previewItemImage.fallbackUrls}
-                alt={previewItemImage.title}
-                className="w-full max-h-[65vh] rounded-xl object-contain bg-white"
-              />
-            </div>
-          </div>
-        </div>
+        <ImageLightboxModal
+          images={[
+            {
+              url: previewItemImage.src,
+              fallbackUrls: [
+                ...(previewItemImage.fallbackSrc ? [previewItemImage.fallbackSrc] : []),
+                ...(previewItemImage.fallbackUrls ?? []),
+              ],
+              label: previewItemImage.title,
+              subtitle: previewItemImage.subtitle,
+            },
+          ]}
+          initialIndex={0}
+          onClose={() => setPreviewItemImage(null)}
+        />
       )}
     </div>
   );

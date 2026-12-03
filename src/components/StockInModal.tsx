@@ -1199,8 +1199,8 @@ export function StockInModal({
     try {
       const uploaded = await uploadPhoto(file, {
         folder: "receipts",
-        maxDimension: 1200,
-        maxFallbackChars: 135000,
+        maxDimension: 1600,
+        maxFallbackChars: 145000,
       });
       setReceiptImageUrl(uploaded.url);
       onNotify?.("แนบรูปภาพหลักฐานเรียบร้อยแล้ว", "photo_camera");

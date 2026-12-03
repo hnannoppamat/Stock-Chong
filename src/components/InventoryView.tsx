@@ -10,6 +10,7 @@ import {
 import { Order, ProductItem, RoleMode } from "../types";
 import { exportStockAndSalesReportCsv } from "../utils/csvExport";
 import { resolveProductDisplayImage } from "../utils/orderItemImage";
+import { ImageLightboxModal, LightboxImageItem } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 
@@ -157,6 +158,32 @@ export const InventoryView = memo(function InventoryView({
   const [selectedMoveIds, setSelectedMoveIds] = useState<string[]>([]);
   const [bulkTargetCategory, setBulkTargetCategory] = useState<string>("");
   const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
+  const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[] | null>(null);
+
+  const openProductLightbox = (product: ProductItem) => {
+    const items: LightboxImageItem[] = [];
+    const seen = new Set<string>();
+    const pushImg = (url: string | undefined, label: string, subtitle?: string) => {
+      const cleaned = typeof url === "string" ? url.trim() : "";
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      items.push({ url: cleaned, label, subtitle });
+    };
+    const subtitle = `SKU: ${product.sku} · ฿${product.sellPriceThb.toLocaleString()} · คงเหลือ ${product.stock} ชิ้น`;
+    pushImg(product.imageUrl, product.name, subtitle);
+    if (product.colors) {
+      product.colors.forEach((c) => {
+        pushImg(
+          c.imageUrl,
+          `${product.name} — สี${c.name}`,
+          `SKU: ${product.sku} · สี${c.name}${typeof c.stock === "number" ? ` (เหลือ ${c.stock})` : ""}`
+        );
+      });
+    }
+    if (items.length > 0) {
+      setLightboxItems(items);
+    }
+  };
 
   const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<
     string | null
@@ -1629,13 +1656,26 @@ export const InventoryView = memo(function InventoryView({
                           {(() => {
                             const prodImg = resolveProductDisplayImage(product);
                             return (
-                              <ResilientImage
-                                src={prodImg.src}
-                                fallbackSrc={prodImg.fallbackSrc}
-                                fallbackUrls={prodImg.fallbackUrls}
-                                alt={product.name}
-                                className="w-10 h-10 rounded-lg object-cover bg-surface-container shrink-0"
-                              />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  if (!moveMode && prodImg.src) {
+                                    e.stopPropagation();
+                                    openProductLightbox(product);
+                                  }
+                                }}
+                                aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
+                                title="แตะเพื่อซูมดูรูปชัด 1600px"
+                                className="relative w-10 h-10 rounded-lg overflow-hidden bg-surface-container shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-primary/50"
+                              >
+                                <ResilientImage
+                                  src={prodImg.src}
+                                  fallbackSrc={prodImg.fallbackSrc}
+                                  fallbackUrls={prodImg.fallbackUrls}
+                                  alt={product.name}
+                                  className="w-full h-full object-cover bg-surface-container"
+                                />
+                              </button>
                             );
                           })()}
                           <div className="min-w-0">
@@ -1822,18 +1862,43 @@ export const InventoryView = memo(function InventoryView({
                         : "border border-outline-variant/40 hover:border-primary/40 hover:shadow-sm"
                 }`}
               >
-                {/* Square Image Box */}
-                <div className="relative aspect-square w-full bg-surface-container overflow-hidden">
+                {/* Square Image Box (tap to zoom 1600px full-screen lightbox) */}
+                <div
+                  className={`relative aspect-square w-full bg-surface-container overflow-hidden ${
+                    !moveMode ? "cursor-zoom-in" : ""
+                  }`}
+                  onClick={(e) => {
+                    if (!moveMode) {
+                      const prodImg = resolveProductDisplayImage(product);
+                      if (prodImg.src) {
+                        e.stopPropagation();
+                        openProductLightbox(product);
+                      }
+                    }
+                  }}
+                >
                   {(() => {
                     const prodImg = resolveProductDisplayImage(product);
                     return (
-                      <ResilientImage
-                        src={prodImg.src}
-                        fallbackSrc={prodImg.fallbackSrc}
-                        fallbackUrls={prodImg.fallbackUrls}
-                        alt={product.name}
-                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                      />
+                      <>
+                        <ResilientImage
+                          src={prodImg.src}
+                          fallbackSrc={prodImg.fallbackSrc}
+                          fallbackUrls={prodImg.fallbackUrls}
+                          alt={product.name}
+                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                        {!moveMode && prodImg.src && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute bottom-2 right-2 w-7 h-7 rounded-lg bg-black/55 text-white flex items-center justify-center"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">
+                              zoom_in
+                            </span>
+                          </span>
+                        )}
+                      </>
                     );
                   })()}
 
@@ -2184,6 +2249,15 @@ export const InventoryView = memo(function InventoryView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full-Screen 1600px Pinch-to-Zoom Product Lightbox */}
+      {lightboxItems && lightboxItems.length > 0 && (
+        <ImageLightboxModal
+          images={lightboxItems}
+          initialIndex={0}
+          onClose={() => setLightboxItems(null)}
+        />
       )}
     </div>
   );

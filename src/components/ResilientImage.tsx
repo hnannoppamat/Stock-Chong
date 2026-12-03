@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
+import { getFullResImageUrl, getThumbnailImageUrl } from "../utils/image";
 
 interface ResilientImageProps {
   src?: string;
@@ -9,6 +10,12 @@ interface ResilientImageProps {
   fallbackIcon?: string;
   emptyLabel?: string;
   eager?: boolean;
+  /**
+   * "thumb" (default): uses ImgBB's lightweight medium/thumb URL for fast low-RAM grids & tables,
+   * automatically falling back to the full 1600px URL if needed.
+   * "full": loads the ultra-crisp 1600px full-resolution URL directly.
+   */
+  variant?: "thumb" | "full";
   onUnavailable?: (unavailable: boolean) => void;
 }
 
@@ -21,19 +28,32 @@ export const ResilientImage = memo(function ResilientImage({
   fallbackIcon = "inventory_2",
   emptyLabel,
   eager = false,
+  variant = "thumb",
   onUnavailable,
 }: ResilientImageProps) {
   const candidates = useMemo(() => {
     const raw = [src, fallbackSrc, ...(fallbackUrls ?? [])];
     const unique: string[] = [];
+    const pushUnique = (u: string) => {
+      if (u && !unique.includes(u)) {
+        unique.push(u);
+      }
+    };
     for (const item of raw) {
-      const cleaned = typeof item === "string" ? item.trim() : "";
-      if (cleaned && !unique.includes(cleaned)) {
-        unique.push(cleaned);
+      if (typeof item !== "string" || !item.trim()) continue;
+      if (variant === "full") {
+        pushUnique(getFullResImageUrl(item));
+      } else {
+        const thumb = getThumbnailImageUrl(item);
+        const full = getFullResImageUrl(item);
+        pushUnique(thumb);
+        if (full && full !== thumb) {
+          pushUnique(full);
+        }
       }
     }
     return unique;
-  }, [src, fallbackSrc, fallbackUrls]);
+  }, [src, fallbackSrc, fallbackUrls, variant]);
 
   const candidateKey = candidates.join("|");
   const [activeIndex, setActiveIndex] = useState(0);

@@ -336,7 +336,7 @@ async function startServer() {
   async function tryUploadToImgbb(
     buf: Buffer,
     name: string
-  ): Promise<string | null> {
+  ): Promise<{ url: string; thumbUrl: string } | null> {
     const apiKey = process.env.IMGBB_API_KEY?.trim();
     if (!apiKey) return null;
     try {
@@ -349,17 +349,29 @@ async function startServer() {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(12000),
         }
       );
       if (!res.ok) return null;
       const json = (await res.json()) as {
         success?: boolean;
-        data?: { url?: string; display_url?: string };
+        data?: {
+          url?: string;
+          display_url?: string;
+          medium?: { url?: string };
+          thumb?: { url?: string };
+        };
       };
-      const url = json.data?.url || json.data?.display_url;
-      if (typeof url === "string" && url.startsWith("https://")) {
-        return url;
+      const fullUrl = json.data?.url || json.data?.display_url;
+      if (typeof fullUrl === "string" && fullUrl.startsWith("https://")) {
+        const candidateThumb =
+          json.data?.medium?.url || json.data?.thumb?.url || fullUrl;
+        const thumbUrl =
+          typeof candidateThumb === "string" &&
+          candidateThumb.startsWith("https://")
+            ? candidateThumb
+            : fullUrl;
+        return { url: fullUrl, thumbUrl };
       }
       return null;
     } catch {
@@ -440,13 +452,14 @@ async function startServer() {
       const filename = `${id}.${detected.ext}`;
 
       // Try optional permanent CDN first if IMGBB_API_KEY is configured
-      const cdnUrl = await tryUploadToImgbb(rawBuffer, id);
-      if (cdnUrl) {
+      const cdnResult = await tryUploadToImgbb(rawBuffer, id);
+      if (cdnResult) {
         res.status(201).json({
           ok: true,
           id,
           filename,
-          url: cdnUrl,
+          url: cdnResult.url,
+          thumbUrl: cdnResult.thumbUrl,
           mimeType: detected.mimeType,
           size: rawBuffer.length,
           storage: "imgbb_cdn",
