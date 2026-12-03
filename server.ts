@@ -357,7 +357,7 @@ async function startServer() {
         success?: boolean;
         data?: { url?: string; display_url?: string };
       };
-      const url = json.data?.display_url || json.data?.url;
+      const url = json.data?.url || json.data?.display_url;
       if (typeof url === "string" && url.startsWith("https://")) {
         return url;
       }

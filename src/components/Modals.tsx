@@ -91,8 +91,8 @@ export function AddProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 960,
-        maxFallbackChars: 135000,
+        maxDimension: 1200,
+        maxFallbackChars: 145000,
       });
       setImageUrl(result.url);
     } catch {
@@ -166,8 +166,8 @@ export function AddProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 420,
-        maxFallbackChars: 40000,
+        maxDimension: 960,
+        maxFallbackChars: 75000,
       });
       setSelectedColors((prev) =>
         prev.map((c, idx) =>
@@ -1220,8 +1220,8 @@ export function EditProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 960,
-        maxFallbackChars: 135000,
+        maxDimension: 1200,
+        maxFallbackChars: 145000,
       });
       setImageUrl(result.url);
     } catch {
@@ -1243,8 +1243,8 @@ export function EditProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 420,
-        maxFallbackChars: 40000,
+        maxDimension: 960,
+        maxFallbackChars: 75000,
       });
       setEditableColors((prev) =>
         prev.map((c, idx) =>
@@ -2745,8 +2745,8 @@ export function DeliveryConfirmModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "delivery",
-        maxDimension: 1024,
-        maxFallbackChars: 135000,
+        maxDimension: 1200,
+        maxFallbackChars: 145000,
       });
       setProofImage(result.url);
       setError("");

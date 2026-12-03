@@ -20,6 +20,7 @@ export const ResilientImage = memo(function ResilientImage({
   className = "w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0",
   fallbackIcon = "inventory_2",
   emptyLabel,
+  eager = false,
   onUnavailable,
 }: ResilientImageProps) {
   const candidates = useMemo(() => {
@@ -71,8 +72,9 @@ export const ResilientImage = memo(function ResilientImage({
     <img
       src={activeSrc}
       alt={alt}
-      loading="lazy"
+      loading={eager ? "eager" : "lazy"}
       decoding="async"
+      fetchPriority={eager ? "high" : "auto"}
       referrerPolicy="no-referrer"
       onError={() => {
         setActiveIndex((prev) => prev + 1);

@@ -1,6 +1,29 @@
-const TARGET_MAX_DIMENSION = 800;
-const TARGET_JPEG_QUALITY = 0.75;
-const TARGET_UPLOAD_MAX_BYTES = 200 * 1024; // ~200 KB max compressed JPEG for ImgBB
+const TARGET_MAX_DIMENSION = 1200;
+const TARGET_IMAGE_QUALITY = 0.86;
+const MIN_IMAGE_QUALITY = 0.64;
+const TARGET_UPLOAD_MAX_BYTES = 280 * 1024; // ~180-280 KB crisp photo for ImgBB & fast iPad loading
+const TARGET_UPLOAD_MAX_CHARS = 400_000;
+
+let cachedPreferredMime: "image/webp" | "image/jpeg" | null = null;
+
+function getPreferredOutputMime(): "image/webp" | "image/jpeg" {
+  if (cachedPreferredMime) return cachedPreferredMime;
+  try {
+    const testCanvas = document.createElement("canvas");
+    testCanvas.width = 2;
+    testCanvas.height = 2;
+    const dataUrl = testCanvas.toDataURL("image/webp", 0.85);
+    releaseCanvasMemory(testCanvas);
+    if (dataUrl.startsWith("data:image/webp")) {
+      cachedPreferredMime = "image/webp";
+      return cachedPreferredMime;
+    }
+  } catch {
+    // Fallback cleanly to JPEG (e.g. iOS Safari canvas encoder)
+  }
+  cachedPreferredMime = "image/jpeg";
+  return cachedPreferredMime;
+}
 
 function releaseCanvasMemory(canvas: HTMLCanvasElement): void {
   try {
@@ -36,14 +59,15 @@ function estimateBase64Bytes(dataUrl: string): number {
   return Math.ceil(((dataUrl.length - commaIdx - 1) * 3) / 4);
 }
 
-function encodeImageSourceToJpegDataUrl(
+function encodeImageSourceToDataUrl(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   maxDimension: number,
   initialQuality: number,
   maxBytes?: number,
-  maxChars?: number
+  maxChars?: number,
+  forceJpeg = false
 ): string | null {
   const { width, height } = computeResizedDimensions(
     srcWidth,
@@ -52,6 +76,7 @@ function encodeImageSourceToJpegDataUrl(
   );
 
   const canvas = document.createElement("canvas");
+  let stepCanvas: HTMLCanvasElement | null = null;
   try {
     canvas.width = width;
     canvas.height = height;
@@ -61,19 +86,46 @@ function encodeImageSourceToJpegDataUrl(
     ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, 0, 0, width, height);
 
+    // Two-step progressive downscaling when shrinking large phone/iPad photos (>1.9x)
+    // produces noticeably sharper edges & textures without hurting speed or iOS RAM.
+    const maxSrc = Math.max(srcWidth, srcHeight);
+    const maxDst = Math.max(width, height);
+    if (maxSrc > maxDst * 1.9) {
+      const midScale = Math.min(1.6, (2000 / Math.max(1, maxDst)));
+      const midW = Math.min(srcWidth, Math.max(width + 1, Math.round(width * midScale)));
+      const midH = Math.min(srcHeight, Math.max(height + 1, Math.round(height * midScale)));
+      stepCanvas = document.createElement("canvas");
+      stepCanvas.width = midW;
+      stepCanvas.height = midH;
+      const stepCtx = stepCanvas.getContext("2d");
+      if (stepCtx) {
+        stepCtx.fillStyle = "#ffffff";
+        stepCtx.fillRect(0, 0, midW, midH);
+        stepCtx.imageSmoothingEnabled = true;
+        stepCtx.imageSmoothingQuality = "high";
+        stepCtx.drawImage(source, 0, 0, midW, midH);
+        ctx.drawImage(stepCanvas, 0, 0, width, height);
+      } else {
+        ctx.drawImage(source, 0, 0, width, height);
+      }
+    } else {
+      ctx.drawImage(source, 0, 0, width, height);
+    }
+
+    const mime = forceJpeg ? "image/jpeg" : getPreferredOutputMime();
+    const minQuality = maxChars !== undefined && maxChars <= 160_000 ? 0.48 : MIN_IMAGE_QUALITY;
     let quality = initialQuality;
-    let output = canvas.toDataURL("image/jpeg", quality);
+    let output = canvas.toDataURL(mime, quality);
 
-    // Keep compressed JPEG cleanly within target size budget (100-200KB) if a very detailed image exceeds it
+    // Fine 0.04 quality steps preserve crisp product detail while staying lightweight
     while (
-      quality > 0.3 &&
+      quality > minQuality &&
       ((maxBytes !== undefined && estimateBase64Bytes(output) > maxBytes) ||
         (maxChars !== undefined && output.length > maxChars))
     ) {
-      quality = Math.max(0.3, Number((quality - 0.1).toFixed(2)));
-      output = canvas.toDataURL("image/jpeg", quality);
+      quality = Math.max(minQuality, Number((quality - 0.04).toFixed(2)));
+      output = canvas.toDataURL(mime, quality);
     }
 
     return output;
@@ -81,6 +133,7 @@ function encodeImageSourceToJpegDataUrl(
     return null;
   } finally {
     // Immediately free iOS Safari canvas backing memory to prevent WebKit tab crashes
+    if (stepCanvas) releaseCanvasMemory(stepCanvas);
     releaseCanvasMemory(canvas);
   }
 }
@@ -108,7 +161,7 @@ async function decodeAndCompressFile(
   maxBytes?: number,
   maxChars?: number
 ): Promise<string | null> {
-  // Prefer ObjectURL + ImageElement + HTML5 Canvas so exact aspect ratio & max 800px are respected without upscaling
+  // Prefer ObjectURL + ImageElement + HTML5 Canvas so exact aspect ratio & target resolution are respected without upscaling
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
     const objectUrl = URL.createObjectURL(file);
     try {
@@ -127,7 +180,7 @@ async function decodeAndCompressFile(
         const timeoutId = window.setTimeout(() => finish(null), 15000);
         img.onerror = () => finish(null);
         img.onload = () => {
-          const encoded = encodeImageSourceToJpegDataUrl(
+          const encoded = encodeImageSourceToDataUrl(
             img,
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
@@ -151,7 +204,7 @@ async function decodeAndCompressFile(
     let bitmap: ImageBitmap | null = null;
     try {
       bitmap = await createImageBitmap(file);
-      return encodeImageSourceToJpegDataUrl(
+      return encodeImageSourceToDataUrl(
         bitmap,
         bitmap.width,
         bitmap.height,
@@ -177,13 +230,13 @@ async function decodeAndCompressFile(
 export async function readImageAsDataUrl(
   file: File,
   maxDimension = TARGET_MAX_DIMENSION,
-  maxChars = 280000
+  maxChars = TARGET_UPLOAD_MAX_CHARS
 ): Promise<string> {
   const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
   const compressed = await decodeAndCompressFile(
     file,
     safeMaxDim,
-    TARGET_JPEG_QUALITY,
+    TARGET_IMAGE_QUALITY,
     TARGET_UPLOAD_MAX_BYTES,
     maxChars
   );
@@ -212,12 +265,12 @@ function recompressDataUrl(
     const timer = window.setTimeout(() => finish(""), 10000);
     img.onerror = () => finish("");
     img.onload = () => {
-      const encoded = encodeImageSourceToJpegDataUrl(
+      const encoded = encodeImageSourceToDataUrl(
         img,
         img.naturalWidth || img.width,
         img.naturalHeight || img.height,
         maxDimension,
-        TARGET_JPEG_QUALITY,
+        0.82,
         undefined,
         maxChars
       );
@@ -227,16 +280,19 @@ function recompressDataUrl(
   });
 }
 
-function dataUrlToBlob(dataUrl: string): Blob | null {
+function dataUrlToBlob(dataUrl: string): { blob: Blob; ext: string } | null {
   const parts = dataUrl.split(",");
   if (parts.length !== 2) return null;
   try {
+    const mimeMatch = parts[0].match(/data:([^;]+);base64/i);
+    const mimeType = mimeMatch?.[1] || "image/jpeg";
+    const ext = mimeType === "image/webp" ? "webp" : "jpg";
     const binary = atob(parts[1]);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return new Blob([bytes], { type: "image/jpeg" });
+    return { blob: new Blob([bytes], { type: mimeType }), ext };
   } catch {
     return null;
   }
@@ -289,17 +345,17 @@ export async function uploadPhoto(
   const folder = options?.folder || "general";
   const defaultChars =
     folder === "colors"
-      ? 42000
+      ? 72000
       : folder === "products"
-        ? 85000
-        : 90000;
+        ? 135000
+        : 135000;
   const maxFallbackChars = Math.min(
     options?.maxFallbackChars ?? defaultChars,
-    folder === "colors" ? 65000 : 120000
+    folder === "colors" ? 85000 : 155000
   );
 
-  // Always resize client-side via HTML5 Canvas to max 800px (keeping aspect ratio)
-  // and compress to JPEG 0.75 (~100-200KB) BEFORE uploading to ImgBB
+  // Resize client-side via 2-step high-quality HTML5 Canvas (up to 1200px, keeping aspect ratio)
+  // and encode at sharp 0.86 quality (~180-280KB) BEFORE uploading to ImgBB
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
@@ -308,10 +364,10 @@ export async function uploadPhoto(
   const compressedDataUrl = await readImageAsDataUrl(
     file,
     maxDimension,
-    280000
+    TARGET_UPLOAD_MAX_CHARS
   );
 
-  // Upload ONLY the compressed JPEG to ImgBB (using existing IMGBB_API_KEY on server)
+  // Upload ONLY the optimized crisp image to ImgBB (using existing IMGBB_API_KEY on server)
   const useExternalCdn = await isPermanentExternalCdnReady();
   if (useExternalCdn) {
     const controller =
@@ -325,12 +381,16 @@ export async function uploadPhoto(
     }, 15_000);
 
     try {
-      const blob = dataUrlToBlob(compressedDataUrl);
+      const converted = dataUrlToBlob(compressedDataUrl);
       let response: Response;
 
-      if (blob) {
+      if (converted) {
         const formData = new FormData();
-        formData.append("photo", blob, `upload-${Date.now()}.jpg`);
+        formData.append(
+          "photo",
+          converted.blob,
+          `upload-${Date.now()}.${converted.ext}`
+        );
         formData.append("folder", folder);
         response = await fetch("/api/upload-photo", {
           method: "POST",
@@ -369,7 +429,7 @@ export async function uploadPhoto(
         }
       }
     } catch {
-      // Fallback smoothly to permanent compact JPEG data URL
+      // Fallback smoothly to permanent compact data URL
     } finally {
       window.clearTimeout(uploadTimeout);
     }
@@ -378,7 +438,7 @@ export async function uploadPhoto(
   // Fit cleanly within Firestore size budget if ImgBB is unavailable
   const compactFallback = await recompressDataUrl(
     compressedDataUrl,
-    Math.min(maxDimension, folder === "colors" ? 420 : 640),
+    Math.min(maxDimension, folder === "colors" ? 640 : 880),
     maxFallbackChars
   );
   if (!compactFallback) {

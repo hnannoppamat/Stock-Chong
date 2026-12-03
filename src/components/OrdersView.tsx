@@ -505,8 +505,8 @@ export const OrdersView = memo(function OrdersView({
     try {
       const result = await uploadPhoto(file, {
         folder: target.hasColor ? "colors" : "products",
-        maxDimension: target.hasColor ? 480 : 680,
-        maxFallbackChars: target.hasColor ? 42000 : 85000,
+        maxDimension: target.hasColor ? 960 : 1200,
+        maxFallbackChars: target.hasColor ? 75000 : 145000,
       });
       onAttachItemImage(target.orderId, target.itemIndex, result.url);
       setFailedImageSignatures((prev) => {
