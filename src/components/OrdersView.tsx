@@ -239,6 +239,10 @@ export const OrdersView = memo(function OrdersView({
   const [carrierErrorByOrder, setCarrierErrorByOrder] = useState<
     Record<string, string>
   >({});
+  const [photoAlert, setPhotoAlert] = useState<{
+    type: "warning" | "error";
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -503,21 +507,31 @@ export const OrdersView = memo(function OrdersView({
     if (!file || !target || !onAttachItemImage) return;
     const key = `${target.orderId}:${target.itemIndex}`;
     setUploadingPhotoKey(key);
+    setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: target.hasColor ? "colors" : "products",
         maxDimension: 1600,
-        maxFallbackChars: target.hasColor ? 75000 : 145000,
+        maxFallbackChars: target.hasColor ? 72000 : 140000,
       });
       onAttachItemImage(target.orderId, target.itemIndex, result.url);
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
       setFailedImageSignatures((prev) => {
         if (!prev[key]) return prev;
         const next = { ...prev };
         delete next[key];
         return next;
       });
-    } catch {
-      // Ignore invalid/unreadable file
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปสินค้าไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
     } finally {
       setUploadingPhotoKey(null);
       attachPhotoTargetRef.current = null;
@@ -533,6 +547,29 @@ export const OrdersView = memo(function OrdersView({
         className="hidden"
         onChange={handleAttachPhotoFileChange}
       />
+      {photoAlert && (
+        <div
+          role="alert"
+          className={`rounded-xl px-3.5 py-2.5 text-[12px] leading-snug flex items-start gap-2 border ${
+            photoAlert.type === "error"
+              ? "bg-error-container/50 border-error/40 text-error"
+              : "bg-amber-50 border-amber-300/80 text-amber-900"
+          }`}
+        >
+          <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">
+            {photoAlert.type === "error" ? "error" : "warning"}
+          </span>
+          <span className="flex-1">{photoAlert.message}</span>
+          <button
+            type="button"
+            onClick={() => setPhotoAlert(null)}
+            aria-label="ปิดการแจ้งเตือน"
+            className="text-current opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            <span className="material-symbols-outlined text-[16px]">close</span>
+          </button>
+        </div>
+      )}
       {/* Top-of-Page Real-Time Customer & Order Search Bar */}
       <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
         <div

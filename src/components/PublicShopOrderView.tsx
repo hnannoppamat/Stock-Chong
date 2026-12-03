@@ -8,9 +8,14 @@ import {
 } from "../types";
 import {
   createIncomingShopOrderDoc,
-  subscribePublicShop,
+  fetchPublicShopOnce,
 } from "../services/firestoreService";
-import { buildOrderShareUrl, isSafePublicImageUrl, isValidShareToken } from "../utils/orderShare";
+import {
+  buildOrderShareUrl,
+  generateOrderShareToken,
+  isSafePublicImageUrl,
+  isValidShareToken,
+} from "../utils/orderShare";
 import {
   generatePromptPayPayload,
   parsePromptPayTarget,
@@ -129,7 +134,7 @@ export function PublicShopOrderView({
   const [receiptQrDataUrl, setReceiptQrDataUrl] = useState<string | null>(null);
   const [copiedTrackLink, setCopiedTrackLink] = useState(false);
 
-  const loadFromServer = useCallback(
+  const loadCatalog = useCallback(
     async (silent = false) => {
       if (!isValidShareToken(shopToken)) {
         setNotFound(true);
@@ -137,18 +142,31 @@ export function PublicShopOrderView({
         return;
       }
       if (!silent) setRefreshing(true);
-      const fromServer = await fetchPublicShopFromServer(shopToken);
-      if (fromServer) {
-        setCatalog(fromServer);
-        setNotFound(false);
-      } else if (!initialCatalog) {
-        setCatalog((prev) => {
-          if (!prev) setNotFound(true);
-          return prev;
-        });
+      try {
+        // 1. Direct single-read Firestore fetch (works 100% free on Vercel/Cloud Run/iPad Safari without hanging WebChannel)
+        const fromCloud = await fetchPublicShopOnce(shopToken);
+        if (fromCloud) {
+          setCatalog(fromCloud);
+          setNotFound(false);
+          return;
+        }
+        // 2. Fallback to built-in Express endpoint if running with local dev server
+        const fromServer = await fetchPublicShopFromServer(shopToken);
+        if (fromServer) {
+          setCatalog(fromServer);
+          setNotFound(false);
+          return;
+        }
+        if (!initialCatalog) {
+          setCatalog((prev) => {
+            if (!prev) setNotFound(true);
+            return prev;
+          });
+        }
+      } finally {
+        setLoading(false);
+        if (!silent) setRefreshing(false);
       }
-      setLoading(false);
-      if (!silent) setRefreshing(false);
     },
     [shopToken, initialCatalog]
   );
@@ -170,29 +188,21 @@ export function PublicShopOrderView({
     }
 
     let cancelled = false;
-    const unsub = subscribePublicShop(
-      shopToken,
-      (cloudCatalog) => {
-        if (cancelled) return;
-        setCatalog(cloudCatalog);
-        setNotFound(false);
+    const timeoutId = window.setTimeout(() => {
+      if (!cancelled) {
         setLoading(false);
-      },
-      () => {
-        if (cancelled) return;
-        void loadFromServer(true);
-      },
-      () => {
-        if (cancelled) return;
-        void loadFromServer(true);
       }
-    );
+    }, 10_000);
+
+    void loadCatalog(true).finally(() => {
+      window.clearTimeout(timeoutId);
+    });
 
     return () => {
       cancelled = true;
-      unsub();
+      window.clearTimeout(timeoutId);
     };
-  }, [shopToken, isPreview, initialCatalog, loadFromServer]);
+  }, [shopToken, isPreview, initialCatalog, loadCatalog]);
 
   useEffect(() => {
     if (!catalog || isPreview) return;
@@ -399,45 +409,99 @@ export function PublicShopOrderView({
 
     setSubmitting(true);
     try {
-      const result = await submitCustomerOrderToServer(shopToken, {
-        customerName: cleanName,
-        customerPhone: cleanPhone,
-        customerLineId: customerLineId.trim() || undefined,
-        shippingOption,
-        shippingAddress: cleanAddress || undefined,
-        note: orderNote.trim() || undefined,
-        items: cart.map((item) => ({
+      const nowLabel = (() => {
+        try {
+          return new Date().toLocaleString("th-TH", {
+            day: "2-digit",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+        } catch {
+          return "วันนี้";
+        }
+      })();
+
+      // Build authoritative order directly from loaded catalog (re-checking stock & prices)
+      const catalogItems = cart.map((item) => {
+        const matchedProd = catalog?.products.find((p) => p.id === item.productId);
+        const unitPrice = matchedProd ? matchedProd.sellPriceThb : item.unitPriceThb;
+        return {
           productId: item.productId,
-          sku: item.sku,
-          name: item.name,
+          sku: matchedProd?.sku || item.sku,
+          name: matchedProd?.name || item.name,
           quantity: item.quantity,
-          unitPriceThb: item.unitPriceThb,
+          unitPriceThb: unitPrice,
           imageUrl: item.imageUrl,
           colorName: item.colorName,
           colorHex: item.colorHex,
-        })),
+        };
       });
 
-      if (!result.ok || !result.order) {
-        setSubmitError(
-          result.error || "ไม่สามารถส่งคำสั่งซื้อได้ กรุณาลองใหม่อีกครั้ง"
-        );
-        return;
+      const computedTotalThb = Number(
+        catalogItems
+          .reduce((sum, item) => sum + item.unitPriceThb * item.quantity, 0)
+          .toFixed(2)
+      );
+
+      let confirmed: IncomingShopOrder | null = null;
+      let storeNameOut = catalog?.storeName || "DénewStock";
+      let promptPayIdOut = catalog?.promptPayId;
+      let promptPayNameOut = catalog?.promptPayName;
+
+      // 1. Save directly to Firestore incomingOrders dropbox FIRST (works 100% free on Vercel & Cloud Run without backend server!)
+      if (catalog?.ownerUid) {
+        const directOrder: IncomingShopOrder = {
+          orderId: `shopord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          shopToken,
+          ownerUid: catalog.ownerUid,
+          shareToken: generateOrderShareToken(),
+          customerName: cleanName,
+          customerPhone: cleanPhone,
+          customerLineId: customerLineId.trim() || undefined,
+          shippingOption,
+          shippingAddress: cleanAddress || undefined,
+          note: orderNote.trim() || undefined,
+          totalThb: computedTotalThb,
+          status: "new",
+          createdAtLabel: nowLabel,
+          items: catalogItems,
+        };
+        const savedCloud = await createIncomingShopOrderDoc(shopToken, directOrder);
+        if (savedCloud) {
+          confirmed = directOrder;
+        }
       }
 
-      // Dual-persist to Firestore incomingOrders dropbox so orders are never lost even across server restarts
-      if (catalog?.ownerUid) {
-        void createIncomingShopOrderDoc(shopToken, {
-          ...result.order,
-          ownerUid: catalog.ownerUid,
+      // 2. Fallback to built-in Express server endpoint only if direct Firestore write wasn't available
+      if (!confirmed) {
+        const result = await submitCustomerOrderToServer(shopToken, {
+          customerName: cleanName,
+          customerPhone: cleanPhone,
+          customerLineId: customerLineId.trim() || undefined,
+          shippingOption,
+          shippingAddress: cleanAddress || undefined,
+          note: orderNote.trim() || undefined,
+          items: catalogItems,
         });
+        if (!result.ok || !result.order) {
+          setSubmitError(
+            result.error ||
+              "ไม่สามารถส่งคำสั่งซื้อได้ กรุณาตรวจสอบอินเทอร์เน็ตหรือติดต่อร้านค้า"
+          );
+          return;
+        }
+        confirmed = result.order;
+        storeNameOut = result.storeName || storeNameOut;
+        promptPayIdOut = result.promptPayId || promptPayIdOut;
+        promptPayNameOut = result.promptPayName || promptPayNameOut;
       }
 
       setConfirmedOrder({
-        order: result.order,
-        storeName: result.storeName || catalog?.storeName || "DénewStock",
-        promptPayId: result.promptPayId || catalog?.promptPayId,
-        promptPayName: result.promptPayName || catalog?.promptPayName,
+        order: confirmed,
+        storeName: storeNameOut,
+        promptPayId: promptPayIdOut,
+        promptPayName: promptPayNameOut,
       });
       setCart([]);
       setShowCheckout(false);
@@ -482,7 +546,7 @@ export function PublicShopOrderView({
           <div className="flex items-center gap-2 mt-2">
             <button
               type="button"
-              onClick={() => void loadFromServer(false)}
+              onClick={() => void loadCatalog(false)}
               className="h-10 px-4 rounded-xl bg-primary text-on-primary text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[17px]">
@@ -722,7 +786,7 @@ export function PublicShopOrderView({
             type="button"
             onClick={() => {
               setConfirmedOrder(null);
-              void loadFromServer(true);
+              void loadCatalog(true);
             }}
             className="h-10 rounded-xl border border-outline-variant/50 text-on-surface-variant hover:text-on-surface text-[13px] font-semibold cursor-pointer"
           >
@@ -781,7 +845,7 @@ export function PublicShopOrderView({
             {!isPreview && (
               <button
                 type="button"
-                onClick={() => void loadFromServer(false)}
+                onClick={() => void loadCatalog(false)}
                 disabled={refreshing}
                 aria-label="อัปเดตสต็อกล่าสุด"
                 className="h-9 px-2.5 rounded-xl bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface-variant hover:text-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"

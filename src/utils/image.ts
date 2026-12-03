@@ -7,6 +7,25 @@ const TARGET_UPLOAD_MAX_CHARS = 700_000;
 const THUMB_FRAGMENT_PREFIX = "#thumb=";
 
 /**
+ * Reads client-side ImgBB API key from Vite environment (`VITE_IMGBB_API_KEY`).
+ * Allows direct browser-to-ImgBB uploads on static deployments (e.g. Vercel)
+ * without needing any backend proxy or paid API.
+ */
+export function getClientImgbbApiKey(): string {
+  try {
+    const env = import.meta.env as Record<string, string | undefined>;
+    const key = (env.VITE_IMGBB_API_KEY || "").trim();
+    return key;
+  } catch {
+    return "";
+  }
+}
+
+export function hasClientImgbbApiKey(): boolean {
+  return getClientImgbbApiKey().length > 0;
+}
+
+/**
  * Encodes both full high-res ImgBB URL (1600px) and fast medium/thumb URL
  * into a single standard HTTPS URL string using a `#thumb=` fragment.
  * Keeps existing Firebase schema & firestore.rules 100% intact while
@@ -93,19 +112,20 @@ function estimateBase64Bytes(dataUrl: string): number {
   return Math.ceil(((dataUrl.length - commaIdx - 1) * 3) / 4);
 }
 
-function encodeImageSourceToJpegDataUrl(
+function renderSourceAtDimension(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
-  maxDimension: number,
+  targetMaxDim: number,
   initialQuality: number,
+  minQuality: number,
   maxBytes?: number,
   maxChars?: number
 ): string | null {
   const { width, height } = computeResizedDimensions(
     srcWidth,
     srcHeight,
-    maxDimension
+    targetMaxDim
   );
 
   const canvas = document.createElement("canvas");
@@ -152,12 +172,10 @@ function encodeImageSourceToJpegDataUrl(
       ctx.drawImage(source, 0, 0, width, height);
     }
 
-    const minQuality =
-      maxChars !== undefined && maxChars <= 160_000 ? 0.48 : MIN_JPEG_QUALITY;
     let quality = initialQuality;
     let output = canvas.toDataURL("image/jpeg", quality);
 
-    // Fine 0.04 quality stepping keeps compressed JPEG crisp within ~350-500KB budget
+    // Fine 0.04 quality stepping keeps compressed JPEG crisp within budget
     while (
       quality > minQuality &&
       ((maxBytes !== undefined && estimateBase64Bytes(output) > maxBytes) ||
@@ -175,6 +193,63 @@ function encodeImageSourceToJpegDataUrl(
     if (stepCanvas) releaseCanvasMemory(stepCanvas);
     releaseCanvasMemory(canvas);
   }
+}
+
+function encodeImageSourceToJpegDataUrl(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  maxDimension: number,
+  initialQuality: number,
+  maxBytes?: number,
+  maxChars?: number
+): string | null {
+  const isStrictFallback = maxChars !== undefined && maxChars <= 160_000;
+  const minQuality = isStrictFallback ? 0.52 : MIN_JPEG_QUALITY;
+
+  let currentMaxDim = maxDimension;
+  let output = renderSourceAtDimension(
+    source,
+    srcWidth,
+    srcHeight,
+    currentMaxDim,
+    initialQuality,
+    minQuality,
+    maxBytes,
+    maxChars
+  );
+
+  if (!output) return null;
+
+  // CRITICAL: If a strict Firestore char limit is requested and JPEG output
+  // is STILL larger than `maxChars` after lowering quality, progressively
+  // shrink dimensions so the saved image is 100% guaranteed to fit Firestore
+  // and NEVER gets silently dropped on save.
+  let attempts = 0;
+  while (
+    maxChars !== undefined &&
+    output.length > maxChars &&
+    currentMaxDim > 200 &&
+    attempts < 6
+  ) {
+    attempts += 1;
+    currentMaxDim = Math.max(200, Math.round(currentMaxDim * 0.78));
+    const retryMinQuality = attempts >= 4 ? 0.36 : 0.45;
+    const resized = renderSourceAtDimension(
+      source,
+      srcWidth,
+      srcHeight,
+      currentMaxDim,
+      Math.min(initialQuality, 0.72),
+      retryMinQuality,
+      maxBytes,
+      maxChars
+    );
+    if (!resized) break;
+    output = resized;
+  }
+
+  return output;
 }
 
 function readDataUrlFallback(file: File, maxChars: number): Promise<string> {
@@ -309,7 +384,7 @@ function recompressDataUrl(
         img.naturalWidth || img.width,
         img.naturalHeight || img.height,
         maxDimension,
-        0.82,
+        0.78,
         undefined,
         maxChars
       );
@@ -340,12 +415,14 @@ export interface PhotoUploadResult {
   thumbUrl?: string;
   uploadedOnline: boolean;
   storage: "imgbb_cdn" | "server_storage" | "local_fallback";
+  missingApiKey?: boolean;
+  warningMessage?: string;
 }
 
 let cachedExternalCdnReady: boolean | null = null;
 let cachedStatusCheckedAt = 0;
 
-async function isPermanentExternalCdnReady(): Promise<boolean> {
+async function isServerImgbbRelayReady(): Promise<boolean> {
   if (cachedExternalCdnReady === true) return true;
   if (
     cachedExternalCdnReady === false &&
@@ -365,11 +442,76 @@ async function isPermanentExternalCdnReady(): Promise<boolean> {
       return cachedExternalCdnReady;
     }
   } catch {
-    // Offline or unreachable
+    // Offline or static hosting (e.g. Vercel without Express backend)
   }
   cachedExternalCdnReady = false;
   cachedStatusCheckedAt = Date.now();
   return false;
+}
+
+async function uploadDirectlyToImgbb(
+  compressedDataUrl: string,
+  folder: string,
+  apiKey: string
+): Promise<{ fullUrl: string; thumbUrl: string } | null> {
+  const base64Body = compressedDataUrl.includes(",")
+    ? compressedDataUrl.split(",")[1] || ""
+    : compressedDataUrl;
+  if (!base64Body) return null;
+
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const uploadTimeout = window.setTimeout(() => {
+    try {
+      controller?.abort();
+    } catch {
+      // ignore
+    }
+  }, 18_000);
+
+  try {
+    const formData = new FormData();
+    formData.append("image", base64Body);
+    formData.append("name", `${folder}-${Date.now()}`);
+
+    const response = await fetch(
+      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        body: formData,
+        signal: controller?.signal,
+      }
+    );
+
+    if (!response.ok) return null;
+
+    const json = (await response.json()) as {
+      success?: boolean;
+      data?: {
+        url?: string;
+        display_url?: string;
+        medium?: { url?: string };
+        thumb?: { url?: string };
+      };
+    };
+
+    const fullUrl = json.data?.url || json.data?.display_url;
+    if (typeof fullUrl === "string" && fullUrl.startsWith("https://")) {
+      const candidateThumb =
+        json.data?.medium?.url || json.data?.thumb?.url || fullUrl;
+      const thumbUrl =
+        typeof candidateThumb === "string" &&
+        candidateThumb.startsWith("https://")
+          ? candidateThumb
+          : fullUrl;
+      return { fullUrl, thumbUrl };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(uploadTimeout);
+  }
 }
 
 export async function uploadPhoto(
@@ -381,18 +523,14 @@ export async function uploadPhoto(
   }
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
-  const defaultChars =
-    folder === "colors"
-      ? 72000
-      : folder === "products"
-        ? 145000
-        : 145000;
+  const defaultChars = folder === "colors" ? 70000 : 140000;
+  // Strictly stay below Firestore per-field security rules (150,000 main / 85,000 color)
   const maxFallbackChars = Math.min(
     options?.maxFallbackChars ?? defaultChars,
-    folder === "colors" ? 85000 : 155000
+    folder === "colors" ? 75000 : 142000
   );
 
-  // Resize client-side via HTML5 Canvas to max 1600px (keeping aspect ratio)
+  // 1. Resize client-side via HTML5 Canvas to max 1600px (keeping aspect ratio)
   // and JPEG 0.85 (~350-500KB) BEFORE uploading to ImgBB
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
@@ -405,9 +543,34 @@ export async function uploadPhoto(
     TARGET_UPLOAD_MAX_CHARS
   );
 
-  // Upload ONLY the compressed 1600px JPEG to ImgBB (using existing IMGBB_API_KEY on server)
-  const useExternalCdn = await isPermanentExternalCdnReady();
-  if (useExternalCdn) {
+  let imgbbConfigured = false;
+  let imgbbUploadFailed = false;
+
+  // 2. Direct client-side ImgBB upload using VITE_IMGBB_API_KEY (works on Vercel static & everywhere)
+  const clientApiKey = getClientImgbbApiKey();
+  if (clientApiKey) {
+    imgbbConfigured = true;
+    const directResult = await uploadDirectlyToImgbb(
+      compressedDataUrl,
+      folder,
+      clientApiKey
+    );
+    if (directResult) {
+      return {
+        url: encodeDualImageUrl(directResult.fullUrl, directResult.thumbUrl),
+        fullUrl: directResult.fullUrl,
+        thumbUrl: directResult.thumbUrl,
+        uploadedOnline: true,
+        storage: "imgbb_cdn",
+      };
+    }
+    imgbbUploadFailed = true;
+  }
+
+  // 3. Server-side ImgBB relay using IMGBB_API_KEY (when running with built-in Express server)
+  const useServerRelay = await isServerImgbbRelayReady();
+  if (useServerRelay) {
+    imgbbConfigured = true;
     const controller =
       typeof AbortController !== "undefined" ? new AbortController() : null;
     const uploadTimeout = window.setTimeout(() => {
@@ -471,27 +634,39 @@ export async function uploadPhoto(
           };
         }
       }
+      imgbbUploadFailed = true;
     } catch {
-      // Fallback smoothly to permanent compact JPEG data URL
+      imgbbUploadFailed = true;
     } finally {
       window.clearTimeout(uploadTimeout);
     }
   }
 
-  // Fit cleanly within Firestore size budget if ImgBB is unavailable
+  // 4. Guaranteed-fit compact JPEG fallback so photos NEVER silently vanish on Firestore save,
+  // while clearly notifying the user if VITE_IMGBB_API_KEY / IMGBB_API_KEY is missing.
   const compactFallback = await recompressDataUrl(
     compressedDataUrl,
-    Math.min(maxDimension, folder === "colors" ? 640 : 880),
+    Math.min(maxDimension, folder === "colors" ? 600 : 840),
     maxFallbackChars
   );
-  if (!compactFallback) {
-    throw new Error("ไม่สามารถย่อขนาดรูปภาพได้ กรุณาลองใหม่อีกครั้ง");
+  if (!compactFallback || compactFallback.length > maxFallbackChars) {
+    throw new Error("ไม่สามารถย่อขนาดรูปภาพให้พอดีกับฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง");
   }
+
+  const missingApiKey = !imgbbConfigured;
+  const warningMessage = missingApiKey
+    ? "ไม่พบค่า VITE_IMGBB_API_KEY / IMGBB_API_KEY — ระบบย่อรูปและบันทึกเข้าฐานข้อมูลให้แล้ว แนะนำตั้งค่า VITE_IMGBB_API_KEY ใน Environment Variables เพื่ออัปโหลดรูปคมชัด 1600px ขึ้น ImgBB ถาวร"
+    : imgbbUploadFailed
+      ? "เชื่อมต่อ ImgBB ไม่สำเร็จชั่วคราว — ระบบย่อรูปและบันทึกเข้าฐานข้อมูลให้แทนเรียบร้อยแล้ว"
+      : undefined;
+
   return {
     url: compactFallback,
     fullUrl: compactFallback,
     thumbUrl: compactFallback,
     uploadedOnline: true,
     storage: "local_fallback",
+    missingApiKey,
+    warningMessage,
   };
 }

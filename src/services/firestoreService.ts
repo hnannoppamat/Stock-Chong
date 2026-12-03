@@ -160,6 +160,7 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 
 function sanitizeColors(colors?: ProductColorVariant[]): ProductColorVariant[] | undefined {
   if (!Array.isArray(colors) || colors.length === 0) return undefined;
+  let remainingInlineBudget = 700_000;
   return colors.slice(0, 20).map((c) => {
     const clean: ProductColorVariant = {
       name: clampString(c.name, 40, "สีทั่วไป"),
@@ -168,8 +169,18 @@ function sanitizeColors(colors?: ProductColorVariant[]): ProductColorVariant[] |
     if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
       clean.stock = clampNumber(Math.round(c.stock), 0, 1000000);
     }
-    if (typeof c.imageUrl === "string" && c.imageUrl.length > 0 && c.imageUrl.length <= 85000) {
-      clean.imageUrl = c.imageUrl;
+    if (typeof c.imageUrl === "string") {
+      const trimmedUrl = c.imageUrl.trim();
+      if (trimmedUrl.startsWith("https://") && trimmedUrl.length <= 4000) {
+        clean.imageUrl = trimmedUrl;
+      } else if (
+        trimmedUrl.length > 0 &&
+        trimmedUrl.length <= 85000 &&
+        trimmedUrl.length <= remainingInlineBudget
+      ) {
+        clean.imageUrl = trimmedUrl;
+        remainingInlineBudget -= trimmedUrl.length;
+      }
     }
     return clean;
   });
@@ -2675,60 +2686,88 @@ export function subscribePublicOrderShare(
 function sanitizePublicShopProducts(
   products: PublicShopProduct[]
 ): PublicShopProduct[] {
-  return products.slice(0, 120).map((p) => {
-    const clean: PublicShopProduct = {
-      id: sanitizeDocId(p.id),
-      name: clampString(p.name, LIMITS.PRODUCT_NAME_MAX, "สินค้า"),
-      sku: clampString(p.sku, LIMITS.SKU_MAX, "SKU"),
-      category: clampString(p.category, LIMITS.CATEGORY_MAX, "ทั่วไป"),
-      stock: Math.round(clampNumber(p.stock, 0, 1000000)),
-      sellPriceThb: Number(clampNumber(p.sellPriceThb, 0, 10000000).toFixed(2)),
-    };
-    if (isSafePublicImageUrl(p.imageUrl)) {
-      clean.imageUrl = p.imageUrl.trim();
+  let inlineImageBudget = 280_000;
+  const keepSafeImage = (raw: unknown): string | undefined => {
+    if (!isSafePublicImageUrl(raw)) return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("https://") || trimmed.startsWith("/api/photos/")) {
+      return trimmed.slice(0, 2000);
     }
-    if (Array.isArray(p.colors) && p.colors.length > 0) {
-      const cleanColors: PublicShopColorOption[] = p.colors
-        .slice(0, 20)
-        .filter((c) => c && typeof c.name === "string" && c.name.trim())
-        .map((c) => {
-          const item: PublicShopColorOption = {
-            name: c.name.trim().slice(0, 40),
-            hex:
-              typeof c.hex === "string" && c.hex.trim()
-                ? c.hex.trim().slice(0, 16)
-                : "#94a3b8",
-          };
-          if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
-            item.stock = Math.round(clampNumber(c.stock, 0, 1000000));
-          }
-          if (isSafePublicImageUrl(c.imageUrl)) {
-            item.imageUrl = c.imageUrl.trim();
-          }
-          return item;
-        });
-      if (cleanColors.length > 0) clean.colors = cleanColors;
+    if (trimmed.startsWith("data:image/")) {
+      if (trimmed.length <= 24_000 && inlineImageBudget - trimmed.length >= 0) {
+        inlineImageBudget -= trimmed.length;
+        return trimmed;
+      }
+      return undefined;
     }
-    return clean;
-  });
+    return undefined;
+  };
+
+  return products
+    .slice(0, 120)
+    .map((p) => {
+      const clean: PublicShopProduct = {
+        id: sanitizeDocId(p.id),
+        name: clampString(p.name, LIMITS.PRODUCT_NAME_MAX, "สินค้า"),
+        sku: clampString(p.sku, LIMITS.SKU_MAX, "SKU"),
+        category: clampString(p.category, LIMITS.CATEGORY_MAX, "ทั่วไป"),
+        stock: Math.round(clampNumber(p.stock, 0, 1000000)),
+        sellPriceThb: Number(clampNumber(p.sellPriceThb, 0, 10000000).toFixed(2)),
+      };
+      const safeMainImg = keepSafeImage(p.imageUrl);
+      if (safeMainImg) {
+        clean.imageUrl = safeMainImg;
+      }
+      if (Array.isArray(p.colors) && p.colors.length > 0) {
+        const cleanColors: PublicShopColorOption[] = p.colors
+          .slice(0, 20)
+          .filter((c) => c && typeof c.name === "string" && c.name.trim())
+          .map((c) => {
+            const item: PublicShopColorOption = {
+              name: c.name.trim().slice(0, 40),
+              hex:
+                typeof c.hex === "string" && c.hex.trim()
+                  ? c.hex.trim().slice(0, 16)
+                  : "#94a3b8",
+            };
+            if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
+              item.stock = Math.round(clampNumber(c.stock, 0, 1000000));
+            }
+            const safeColorImg = keepSafeImage(c.imageUrl);
+            if (safeColorImg) {
+              item.imageUrl = safeColorImg;
+            }
+            return item;
+          });
+        if (cleanColors.length > 0) clean.colors = cleanColors;
+      }
+      return clean;
+    })
+    .filter((p) => p.id.length > 0);
 }
 
 export async function upsertPublicShopDoc(
   uid: string,
   catalog: PublicShopCatalog
-): Promise<void> {
-  if (!isValidShareToken(catalog.shopToken)) return;
+): Promise<boolean> {
+  if (!isValidShareToken(catalog.shopToken) || !uid) return false;
   const token = catalog.shopToken;
   const path = `publicShops/${token}`;
   const ref = doc(db, "publicShops", token);
 
   const safeCategories = (catalog.categories || [])
-    .slice(0, LIMITS.CATEGORIES_COUNT_MAX)
-    .map((c) => clampString(c, LIMITS.CATEGORY_MAX));
+    .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+    .map((c) => clampString(c, LIMITS.CATEGORY_MAX))
+    .filter((c) => c.length > 0)
+    .slice(0, LIMITS.CATEGORIES_COUNT_MAX);
   const safeProducts = sanitizePublicShopProducts(catalog.products || []);
 
   const mutableFields = stripUndefined({
-    storeName: clampString(catalog.storeName || "DénewStock", LIMITS.OWNER_NAME_MAX),
+    storeName: clampString(
+      catalog.storeName || "DénewStock",
+      LIMITS.OWNER_NAME_MAX,
+      "DénewStock"
+    ),
     enabled: Boolean(catalog.enabled),
     promptPayId:
       typeof catalog.promptPayId === "string" && catalog.promptPayId.trim()
@@ -2746,7 +2785,8 @@ export async function upsertPublicShopDoc(
     products: safeProducts,
     updatedAtLabel: clampString(
       catalog.updatedAtLabel || "อัปเดตล่าสุด",
-      LIMITS.LABEL_MAX
+      LIMITS.LABEL_MAX,
+      "อัปเดตล่าสุด"
     ),
   });
 
@@ -2769,8 +2809,73 @@ export async function upsertPublicShopDoc(
         updatedAt: serverTimestamp(),
       });
     }
+    return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+function mapPublicShopSnap(
+  shopToken: string,
+  data: Record<string, unknown>
+): PublicShopCatalog {
+  const rawProducts = Array.isArray(data.products) ? data.products : [];
+  const mappedProducts: PublicShopProduct[] = rawProducts
+    .slice(0, 120)
+    .map((p: Record<string, unknown>) => ({
+      id: String(p.id || ""),
+      name: String(p.name || "สินค้า"),
+      sku: String(p.sku || "SKU"),
+      category: String(p.category || "ทั่วไป"),
+      stock: Math.max(0, Number(p.stock || 0)),
+      sellPriceThb: Math.max(0, Number(p.sellPriceThb || 0)),
+      imageUrl: isSafePublicImageUrl(p.imageUrl) ? p.imageUrl : undefined,
+      colors: Array.isArray(p.colors)
+        ? (p.colors as PublicShopColorOption[])
+        : undefined,
+    }))
+    .filter((p) => p.id.length > 0);
+
+  return {
+    shopToken,
+    ownerUid: String(data.ownerUid || ""),
+    storeName: String(data.storeName || "DénewStock"),
+    enabled: data.enabled !== false,
+    promptPayId:
+      typeof data.promptPayId === "string" && data.promptPayId.trim()
+        ? data.promptPayId
+        : undefined,
+    promptPayName:
+      typeof data.promptPayName === "string" && data.promptPayName.trim()
+        ? data.promptPayName
+        : undefined,
+    shopWelcomeNote:
+      typeof data.shopWelcomeNote === "string" && data.shopWelcomeNote.trim()
+        ? data.shopWelcomeNote
+        : undefined,
+    categories: Array.isArray(data.categories)
+      ? data.categories
+          .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          .slice(0, LIMITS.CATEGORIES_COUNT_MAX)
+      : [],
+    products: mappedProducts,
+    updatedAtLabel: String(data.updatedAtLabel || "อัปเดตล่าสุด"),
+  };
+}
+
+export async function fetchPublicShopOnce(
+  shopToken: string
+): Promise<PublicShopCatalog | null> {
+  if (!isValidShareToken(shopToken)) return null;
+  const path = `publicShops/${shopToken}`;
+  try {
+    const snap = await getDoc(doc(db, "publicShops", shopToken));
+    if (!snap.exists()) return null;
+    return mapPublicShopSnap(shopToken, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
   }
 }
 

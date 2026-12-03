@@ -43,7 +43,15 @@ export function getShopTokenFromLocation(): string | null {
   if (typeof window === "undefined") return null;
   try {
     const params = new URLSearchParams(window.location.search);
-    const raw = params.get("shop")?.trim() || "";
+    let raw = params.get("shop")?.trim() || "";
+    if (!raw && window.location.hash) {
+      const hashStr = window.location.hash.replace(/^#/, "");
+      const hashParams = new URLSearchParams(
+        hashStr.startsWith("?") ? hashStr.slice(1) : hashStr
+      );
+      raw = hashParams.get("shop")?.trim() || "";
+    }
+    raw = raw.replace(/[^a-zA-Z0-9_-]+$/g, "");
     return isValidShareToken(raw) ? raw : null;
   } catch {
     return null;

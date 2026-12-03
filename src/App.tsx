@@ -122,6 +122,7 @@ import {
   OrderItem,
   OrdersTab,
   ProductItem,
+  PublicShopCatalog,
   RoleMode,
   ShippingOption,
   StockApprovalColorChange,
@@ -2120,9 +2121,7 @@ function DenewStockApp() {
           stock: updatedItem.stock,
           sellPriceThb: updatedItem.sellPriceThb,
           landedCostThb: updatedItem.landedCostThb,
-          ...(updatedItem.imageUrl !== undefined
-            ? { imageUrl: updatedItem.imageUrl }
-            : {}),
+          imageUrl: updatedItem.imageUrl ?? "",
           ...(updatedItem.colors !== undefined
             ? { colors: updatedItem.colors }
             : {}),
@@ -2187,9 +2186,7 @@ function DenewStockApp() {
           category: updated.category,
           sellPriceThb: updated.sellPriceThb,
           lowThreshold: updated.lowThreshold,
-          ...(updated.imageUrl !== undefined
-            ? { imageUrl: updated.imageUrl }
-            : {}),
+          imageUrl: updated.imageUrl ?? "",
           ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
           updatedAtLabel: "เมื่อสักครู่",
         }),
@@ -2403,59 +2400,8 @@ function DenewStockApp() {
     return nextToken;
   };
 
-  const handleOpenShareShopLink = () => {
-    ensureShopToken();
-    setShowShareShopLinkModal(true);
-  };
-
-  const handleToggleShopEnabled = (enabled: boolean) => {
-    const activeToken = ensureShopToken();
-    setShopEnabled(enabled);
-    if (cloudUser) {
-      runCloudWrite(
-        updateWorkspaceSettings(cloudUser.uid, {
-          shopToken: activeToken,
-          shopEnabled: enabled,
-        })
-      );
-    }
-    showToast(
-      enabled
-        ? "เปิดรับออเดอร์จากลิงก์สั่งซื้อลูกค้าแล้ว"
-        : "ปิดรับออเดอร์จากลิงก์ชั่วคราวแล้ว",
-      enabled ? "storefront" : "pause_circle"
-    );
-  };
-
-  const handleRegenerateShopToken = () => {
-    if (role !== "owner") return;
-    const nextToken = generateShopToken();
-    setShopToken(nextToken);
-    if (cloudUser) {
-      runCloudWrite(
-        updateWorkspaceSettings(cloudUser.uid, {
-          shopToken: nextToken,
-          shopEnabled,
-        })
-      );
-    }
-    showToast("สร้างลิงก์สั่งซื้อลูกค้าใหม่เรียบร้อยแล้ว", "autorenew");
-  };
-
-  // Auto-sync public inventory-only storefront catalog ONLY when its public payload actually changed
-  useEffect(() => {
-    if (!cloudUser || !isValidShareToken(shopToken) || products.length === 0) return;
-    const payload = buildPublicShopPayload({
-      shopToken,
-      ownerUid: cloudUser.uid,
-      storeName: ownerName || "DénewStock",
-      enabled: shopEnabled,
-      promptPayId,
-      promptPayName,
-      categories,
-      products,
-    });
-    const sig = JSON.stringify({
+  const computePublicShopSig = (payload: PublicShopCatalog): string =>
+    JSON.stringify({
       shopToken: payload.shopToken,
       storeName: payload.storeName,
       enabled: payload.enabled,
@@ -2473,6 +2419,112 @@ function DenewStockApp() {
         p.colors?.map((c) => `${c.name}:${c.stock ?? ""}:${c.imageUrl || ""}`).join("|") || "",
       ]),
     });
+
+  const syncPublicShopNow = async (opts?: {
+    token?: string;
+    enabled?: boolean;
+    force?: boolean;
+  }): Promise<boolean> => {
+    const activeUser = cloudUserRef.current;
+    const activeToken = opts?.token || shopToken;
+    const activeEnabled =
+      typeof opts?.enabled === "boolean" ? opts.enabled : shopEnabled;
+    if (!activeUser || !isValidShareToken(activeToken)) return false;
+    if (!opts?.force && products.length === 0) return false;
+
+    const payload = buildPublicShopPayload({
+      shopToken: activeToken,
+      ownerUid: activeUser.uid,
+      storeName: ownerName || "DénewStock",
+      enabled: activeEnabled,
+      promptPayId,
+      promptPayName,
+      categories,
+      products,
+    });
+    const sig = computePublicShopSig(payload);
+    if (!opts?.force && sig === lastSyncedShopSigRef.current) return true;
+
+    setIsSyncingPublicShop(true);
+    try {
+      let idToken: string | null = null;
+      try {
+        idToken = await activeUser.getIdToken();
+      } catch {
+        idToken = null;
+      }
+      const [cloudOk] = await Promise.all([
+        upsertPublicShopDoc(activeUser.uid, payload).catch(() => false),
+        syncPublicShopToServer(payload, { notifyEnabled: false }, idToken).catch(
+          () => false
+        ),
+      ]);
+      if (cloudOk) {
+        lastSyncedShopSigRef.current = sig;
+      }
+      return cloudOk;
+    } finally {
+      setIsSyncingPublicShop(false);
+    }
+  };
+
+  const handleOpenShareShopLink = () => {
+    const activeToken = ensureShopToken();
+    setShowShareShopLinkModal(true);
+    void syncPublicShopNow({ token: activeToken, force: true });
+  };
+
+  const handleToggleShopEnabled = (enabled: boolean) => {
+    const activeToken = ensureShopToken();
+    setShopEnabled(enabled);
+    if (cloudUser) {
+      runCloudWrite(
+        updateWorkspaceSettings(cloudUser.uid, {
+          shopToken: activeToken,
+          shopEnabled: enabled,
+        })
+      );
+      void syncPublicShopNow({ token: activeToken, enabled, force: true });
+    }
+    showToast(
+      enabled
+        ? "เปิดรับออเดอร์จากลิงก์สั่งซื้อลูกค้าแล้ว"
+        : "ปิดรับออเดอร์จากลิงก์ชั่วคราวแล้ว",
+      enabled ? "storefront" : "pause_circle"
+    );
+  };
+
+  const handleRegenerateShopToken = () => {
+    if (role !== "owner") return;
+    const nextToken = generateShopToken();
+    setShopToken(nextToken);
+    lastSyncedShopSigRef.current = "";
+    if (cloudUser) {
+      runCloudWrite(
+        updateWorkspaceSettings(cloudUser.uid, {
+          shopToken: nextToken,
+          shopEnabled,
+        })
+      );
+      void syncPublicShopNow({ token: nextToken, enabled: shopEnabled, force: true });
+    }
+    showToast("สร้างลิงก์สั่งซื้อลูกค้าใหม่เรียบร้อยแล้ว", "autorenew");
+  };
+
+  // Auto-sync public inventory-only storefront catalog ONLY when its public payload actually changed
+  useEffect(() => {
+    if (!cloudUser || !isValidShareToken(shopToken) || products.length === 0) return;
+    const payload = buildPublicShopPayload({
+      shopToken,
+      ownerUid: cloudUser.uid,
+      storeName: ownerName || "DénewStock",
+      enabled: shopEnabled,
+      promptPayId,
+      promptPayName,
+      categories,
+      products,
+    });
+    const sig = computePublicShopSig(payload);
     if (sig === lastSyncedShopSigRef.current) return;
 
     let cancelled = false;
@@ -2486,18 +2538,20 @@ function DenewStockApp() {
           } catch {
             idToken = null;
           }
-          await Promise.allSettled([
-            upsertPublicShopDoc(cloudUser.uid, payload),
-            syncPublicShopToServer(payload, { notifyEnabled: false }, idToken),
+          const [cloudOk] = await Promise.all([
+            upsertPublicShopDoc(cloudUser.uid, payload).catch(() => false),
+            syncPublicShopToServer(payload, { notifyEnabled: false }, idToken).catch(
+              () => false
+            ),
           ]);
-          if (!cancelled) {
+          if (!cancelled && cloudOk) {
             lastSyncedShopSigRef.current = sig;
           }
         } finally {
           if (!cancelled) setIsSyncingPublicShop(false);
         }
       })();
-    }, 2500);
+    }, 1500);
 
     return () => {
       cancelled = true;
@@ -2708,8 +2762,16 @@ function DenewStockApp() {
     checkIncomingOrdersRef.current = checkIncomingShopOrders;
     void checkIncomingShopOrders(true);
 
+    const handleVisibilityCheck = () => {
+      if (document.visibilityState === "visible") {
+        void checkIncomingShopOrders(false);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityCheck);
+
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityCheck);
       if (checkIncomingOrdersRef.current === checkIncomingShopOrders) {
         checkIncomingOrdersRef.current = null;
       }
@@ -3898,6 +3960,7 @@ function DenewStockApp() {
 
       {editingProduct && (
         <EditProductModal
+          key={editingProduct.id}
           product={editingProduct}
           role={role}
           categories={categories}
@@ -4019,6 +4082,16 @@ function DenewStockApp() {
           isSyncing={isSyncingPublicShop}
           onToggleEnabled={handleToggleShopEnabled}
           onRegenerateToken={handleRegenerateShopToken}
+          onForceSyncNow={() => {
+            void syncPublicShopNow({ force: true }).then((ok) => {
+              showToast(
+                ok
+                  ? "อัปเดตลิงก์สั่งซื้อลูกค้าเรียบร้อยแล้ว พร้อมแชร์ได้ทันที"
+                  : "ไม่สามารถอัปเดตลิงก์ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต",
+                ok ? "cloud_done" : "error"
+              );
+            });
+          }}
           onNotify={showToast}
           onClose={() => setShowShareShopLinkModal(false)}
         />

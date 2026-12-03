@@ -53,7 +53,7 @@ export function getTrackTokenFromLocation(): string | null {
 export function isSafePublicImageUrl(url: unknown): url is string {
   if (typeof url !== "string") return false;
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 95_000) return false;
+  if (!trimmed || trimmed.length > 150_000) return false;
   return (
     trimmed.startsWith("https://") ||
     trimmed.startsWith("/api/photos/") ||

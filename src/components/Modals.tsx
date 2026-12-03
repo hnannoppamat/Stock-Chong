@@ -69,6 +69,10 @@ export function AddProductModal({
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [isUploadingMainPhoto, setIsUploadingMainPhoto] = useState(false);
   const [uploadingColorIdx, setUploadingColorIdx] = useState<number | null>(null);
+  const [photoAlert, setPhotoAlert] = useState<{
+    type: "warning" | "error";
+    message: string;
+  } | null>(null);
   const [selectedColors, setSelectedColors] = useState<ProductColorVariant[]>(
     []
   );
@@ -89,15 +93,25 @@ export function AddProductModal({
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingMainPhoto(true);
+    setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
         maxDimension: 1600,
-        maxFallbackChars: 145000,
+        maxFallbackChars: 140000,
       });
       setImageUrl(result.url);
-    } catch {
-      // ignore invalid file
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
     } finally {
       setIsUploadingMainPhoto(false);
       if (cameraInputRef.current) cameraInputRef.current.value = "";
@@ -164,19 +178,29 @@ export function AddProductModal({
     const targetIdx = activeColorIndexRef.current;
     if (!file || targetIdx === null) return;
     setUploadingColorIdx(targetIdx);
+    setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
         maxDimension: 1600,
-        maxFallbackChars: 75000,
+        maxFallbackChars: 72000,
       });
       setSelectedColors((prev) =>
         prev.map((c, idx) =>
           idx === targetIdx ? { ...c, imageUrl: result.url } : c
         )
       );
-    } catch {
-      // ignore invalid file
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปสีไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
     } finally {
       setUploadingColorIdx(null);
       activeColorIndexRef.current = null;
@@ -187,6 +211,7 @@ export function AddProductModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingMainPhoto || uploadingColorIdx !== null) return;
     const cleanAddedBy = addedBy.trim().slice(0, 80);
     if (!cleanAddedBy) {
       setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
@@ -337,6 +362,22 @@ export function AddProductModal({
               />
             </div>
           </div>
+
+          {photoAlert && (
+            <div
+              role="alert"
+              className={`rounded-xl px-3 py-2 text-[11.5px] leading-snug flex items-start gap-2 border ${
+                photoAlert.type === "error"
+                  ? "bg-error-container/50 border-error/40 text-error"
+                  : "bg-amber-50 border-amber-300/80 text-amber-900"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
+                {photoAlert.type === "error" ? "error" : "warning"}
+              </span>
+              <span className="flex-1">{photoAlert.message}</span>
+            </div>
+          )}
 
           {/* Mandatory Added By Name */}
           <div
@@ -931,9 +972,12 @@ export function AddProductModal({
             </button>
             <button
               type="submit"
-              className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md active:scale-[0.98] transition-transform cursor-pointer"
+              disabled={isUploadingMainPhoto || uploadingColorIdx !== null}
+              className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              บันทึกสินค้าใหม่
+              {isUploadingMainPhoto || uploadingColorIdx !== null
+                ? "กำลังอัปโหลดรูป..."
+                : "บันทึกสินค้าใหม่"}
             </button>
           </div>
         </form>
@@ -1125,6 +1169,10 @@ export function EditProductModal({
   const [editingColorNameDraft, setEditingColorNameDraft] = useState("");
   const [uploadingColorIdx, setUploadingColorIdx] = useState<number | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [photoAlert, setPhotoAlert] = useState<{
+    type: "warning" | "error";
+    message: string;
+  } | null>(null);
   const [reason, setReason] = useState("ตรวจนับสต็อกจริงหน้าร้าน");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -1218,15 +1266,25 @@ export function EditProductModal({
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingPhoto(true);
+    setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
         maxDimension: 1600,
-        maxFallbackChars: 145000,
+        maxFallbackChars: 140000,
       });
       setImageUrl(result.url);
-    } catch {
-      // ignore invalid file
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
     } finally {
       setIsUploadingPhoto(false);
       if (editCameraInputRef.current) editCameraInputRef.current.value = "";
@@ -1241,11 +1299,12 @@ export function EditProductModal({
     const targetIdx = activeEditColorIdxRef.current;
     if (!file || targetIdx === null) return;
     setUploadingColorIdx(targetIdx);
+    setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
         maxDimension: 1600,
-        maxFallbackChars: 75000,
+        maxFallbackChars: 72000,
       });
       setEditableColors((prev) =>
         prev.map((c, idx) =>
@@ -1255,8 +1314,17 @@ export function EditProductModal({
       if (!imageUrl) {
         setImageUrl(result.url);
       }
-    } catch {
-      // ignore invalid file
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปสีไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
     } finally {
       setUploadingColorIdx(null);
       activeEditColorIdxRef.current = null;
@@ -1331,6 +1399,7 @@ export function EditProductModal({
 
   const handleSaveDetailsOrOwner = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingPhoto || uploadingColorIdx !== null) return;
     const cleanedName = name.trim() || product.name;
     const cleanedSku = sku.trim() || product.sku;
     const parsedPrice = Math.max(0, parseFloat(sellPrice) || 0);
@@ -1552,6 +1621,22 @@ export function EditProductModal({
                 />
               </div>
             </div>
+
+            {photoAlert && (
+              <div
+                role="alert"
+                className={`rounded-xl px-3 py-2 text-[11.5px] leading-snug flex items-start gap-2 border ${
+                  photoAlert.type === "error"
+                    ? "bg-error-container/50 border-error/40 text-error"
+                    : "bg-amber-50 border-amber-300/80 text-amber-900"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
+                  {photoAlert.type === "error" ? "error" : "warning"}
+                </span>
+                <span className="flex-1">{photoAlert.message}</span>
+              </div>
+            )}
 
             <div>
               <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
@@ -2002,12 +2087,17 @@ export function EditProductModal({
             {role === "staff" && (
               <button
                 type="submit"
-                className="w-full h-10 rounded-xl bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm hover:bg-primary-dim active:scale-[0.99] transition-all cursor-pointer"
+                disabled={isUploadingPhoto || uploadingColorIdx !== null}
+                className="w-full h-10 rounded-xl bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm hover:bg-primary-dim active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <span className="material-symbols-outlined text-[18px]">
                   save
                 </span>
-                <span>บันทึกข้อมูลสินค้า (ไม่เปลี่ยนสต็อก)</span>
+                <span>
+                  {isUploadingPhoto || uploadingColorIdx !== null
+                    ? "กำลังอัปโหลดรูป..."
+                    : "บันทึกข้อมูลสินค้า (ไม่เปลี่ยนสต็อก)"}
+                </span>
               </button>
             )}
           </div>
@@ -2359,9 +2449,12 @@ export function EditProductModal({
                 </button>
                 <button
                   type="submit"
-                  className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md cursor-pointer hover:bg-primary-dim"
+                  disabled={isUploadingPhoto || uploadingColorIdx !== null}
+                  className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md cursor-pointer hover:bg-primary-dim disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  บันทึกการแก้ไขทั้งหมด
+                  {isUploadingPhoto || uploadingColorIdx !== null
+                    ? "กำลังอัปโหลดรูป..."
+                    : "บันทึกการแก้ไขทั้งหมด"}
                 </button>
               </div>
               {confirmDelete ? (

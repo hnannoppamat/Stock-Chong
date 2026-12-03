@@ -16,6 +16,7 @@ interface ShareShopLinkModalProps {
   isSyncing: boolean;
   onToggleEnabled: (enabled: boolean) => void;
   onRegenerateToken: () => void;
+  onForceSyncNow?: () => void;
   onNotify?: (msg: string, icon?: string) => void;
   onClose: () => void;
 }
@@ -29,6 +30,7 @@ export function ShareShopLinkModal({
   isSyncing,
   onToggleEnabled,
   onRegenerateToken,
+  onForceSyncNow,
   onNotify,
   onClose,
 }: ShareShopLinkModalProps) {
@@ -236,16 +238,35 @@ export function ShareShopLinkModal({
                 </span>
                 <span>ชื่อตอนแชร์ลิงก์: {SHOP_SHARE_TITLE}</span>
               </span>
-              <button
-                type="button"
-                onClick={() => setShowPreview(true)}
-                className="text-[11.5px] font-semibold text-[#1755a3] hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[15px]">
-                  visibility
-                </span>
-                <span>ดูตัวอย่างหน้าลูกค้า</span>
-              </button>
+              <div className="flex items-center gap-3">
+                {onForceSyncNow && (
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={onForceSyncNow}
+                    className="text-[11.5px] font-semibold text-primary hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[15px] ${
+                        isSyncing ? "animate-spin" : ""
+                      }`}
+                    >
+                      sync
+                    </span>
+                    <span>{isSyncing ? "กำลังอัปเดต..." : "อัปเดตลิงก์ตอนนี้"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPreview(true)}
+                  className="text-[11.5px] font-semibold text-[#1755a3] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[15px]">
+                    visibility
+                  </span>
+                  <span>ดูตัวอย่างหน้าลูกค้า</span>
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5">
