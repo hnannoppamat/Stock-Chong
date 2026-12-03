@@ -2806,9 +2806,73 @@ function DenewStockApp() {
   const handleToggleItemPicked = (orderId: string, itemIndex: number) => {
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder || targetOrder.status === "shipped") return;
-    const nextItems = targetOrder.items.map((item, idx) =>
-      idx === itemIndex ? { ...item, picked: !item.picked } : item
+    const nextItems = targetOrder.items.map((item, idx) => {
+      if (idx !== itemIndex) return item;
+      const isFullyPicked =
+        item.picked &&
+        !item.outOfStock &&
+        (item.pickedQuantity === undefined ||
+          item.pickedQuantity >= item.quantity);
+      if (isFullyPicked) {
+        return {
+          ...item,
+          picked: false,
+          pickedQuantity: 0,
+          outOfStock: false,
+        };
+      }
+      return {
+        ...item,
+        picked: true,
+        pickedQuantity: item.quantity,
+        outOfStock: false,
+      };
+    });
+
+    setOrders((prev) =>
+      prev.map((order) =>
+        order.id === orderId ? { ...order, items: nextItems } : order
+      )
     );
+    if (cloudUser) {
+      runCloudWrite(updateOrderItemsDoc(cloudUser.uid, orderId, nextItems));
+    }
+    if (isValidShareToken(targetOrder.shareToken)) {
+      void syncPublicOrderShare(
+        { ...targetOrder, items: nextItems },
+        targetOrder.shareToken
+      );
+    }
+  };
+
+  const handleUpdateOrderItemPick = (
+    orderId: string,
+    itemIndex: number,
+    update: { pickedQuantity: number; outOfStock: boolean }
+  ) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (!targetOrder || targetOrder.status === "shipped") return;
+    const nextItems = targetOrder.items.map((item, idx) => {
+      if (idx !== itemIndex) return item;
+      if (update.outOfStock) {
+        return {
+          ...item,
+          picked: false,
+          pickedQuantity: 0,
+          outOfStock: true,
+        };
+      }
+      const clampedQty = Math.max(
+        0,
+        Math.min(item.quantity, Math.round(update.pickedQuantity))
+      );
+      return {
+        ...item,
+        picked: clampedQty >= item.quantity,
+        pickedQuantity: clampedQty,
+        outOfStock: false,
+      };
+    });
 
     setOrders((prev) =>
       prev.map((order) =>
@@ -2936,12 +3000,21 @@ function DenewStockApp() {
     const order = orders.find((o) => o.id === orderId);
     if (!order || order.status !== "pending") return;
 
-    // Aggregate stock deductions per product (including per-color quantities)
+    // Aggregate stock deductions per product based on actual picked quantities
+    // (out-of-stock items deduct 0; partial items deduct only pickedQuantity)
     const deductionsByProduct = new Map<
       string,
       { totalQty: number; byColor: Map<string, number> }
     >();
     order.items.forEach((orderItem) => {
+      const actualQty = orderItem.outOfStock
+        ? 0
+        : typeof orderItem.pickedQuantity === "number" &&
+            orderItem.pickedQuantity > 0 &&
+            orderItem.pickedQuantity < orderItem.quantity
+          ? orderItem.pickedQuantity
+          : orderItem.quantity;
+      if (actualQty <= 0) return;
       const prod = products.find(
         (p) => p.id === orderItem.productId || p.sku === orderItem.sku
       );
@@ -2950,11 +3023,11 @@ function DenewStockApp() {
         totalQty: 0,
         byColor: new Map<string, number>(),
       };
-      entry.totalQty += orderItem.quantity;
+      entry.totalQty += actualQty;
       if (orderItem.colorName) {
         entry.byColor.set(
           orderItem.colorName,
-          (entry.byColor.get(orderItem.colorName) ?? 0) + orderItem.quantity
+          (entry.byColor.get(orderItem.colorName) ?? 0) + actualQty
         );
       }
       deductionsByProduct.set(prod.id, entry);
@@ -3000,7 +3073,19 @@ function DenewStockApp() {
       return updatedProd;
     });
 
-    const pickedItems = order.items.map((i) => ({ ...i, picked: true }));
+    const pickedItems = order.items.map((i) => {
+      if (i.outOfStock) {
+        return { ...i, picked: false, pickedQuantity: 0, outOfStock: true };
+      }
+      if (
+        typeof i.pickedQuantity === "number" &&
+        i.pickedQuantity > 0 &&
+        i.pickedQuantity < i.quantity
+      ) {
+        return { ...i, picked: true, pickedQuantity: i.pickedQuantity, outOfStock: false };
+      }
+      return { ...i, picked: true, pickedQuantity: i.quantity, outOfStock: false };
+    });
 
     setProducts(nextProducts);
     setOrders((prev) =>
@@ -3809,6 +3894,7 @@ function DenewStockApp() {
             onOpenShareShopLink={handleOpenShareShopLink}
             shopEnabled={shopEnabled}
             onToggleItemPicked={handleToggleItemPicked}
+            onUpdateItemPick={handleUpdateOrderItemPick}
             onConfirmPack={handleConfirmPack}
             onMarkReadyToShip={handleMarkReadyToShip}
             onConfirmShip={handleConfirmShip}

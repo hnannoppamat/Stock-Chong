@@ -38,6 +38,11 @@ interface OrdersViewProps {
   onOpenShareShopLink?: () => void;
   shopEnabled?: boolean;
   onToggleItemPicked: (orderId: string, itemIndex: number) => void;
+  onUpdateItemPick?: (
+    orderId: string,
+    itemIndex: number,
+    update: { pickedQuantity: number; outOfStock: boolean }
+  ) => void;
   onConfirmPack: (orderId: string) => void;
   onMarkReadyToShip: (orderId: string) => void;
   onConfirmShip: (
@@ -187,6 +192,7 @@ export const OrdersView = memo(function OrdersView({
   onOpenShareShopLink,
   shopEnabled = true,
   onToggleItemPicked,
+  onUpdateItemPick,
   onConfirmPack,
   onMarkReadyToShip,
   onConfirmShip,
@@ -243,6 +249,8 @@ export const OrdersView = memo(function OrdersView({
     type: "warning" | "error";
     message: string;
   } | null>(null);
+  const [editingPickKey, setEditingPickKey] = useState<string | null>(null);
+  const [pickQtyDraft, setPickQtyDraft] = useState<string>("");
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -995,7 +1003,20 @@ export const OrdersView = memo(function OrdersView({
           />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {pagedOrders.map((order) => {
-            const pickedCount = order.items.filter((i) => i.picked).length;
+            const getItemPickedQty = (item: Order["items"][number]) => {
+              if (item.outOfStock) return 0;
+              if (typeof item.pickedQuantity === "number") {
+                return Math.max(0, Math.min(item.quantity, item.pickedQuantity));
+              }
+              return item.picked ? item.quantity : 0;
+            };
+            const pickedCount = order.items.filter(
+              (i) => !i.outOfStock && getItemPickedQty(i) >= i.quantity
+            ).length;
+            const shortOrOutCount = order.items.filter((i) => {
+              const qty = getItemPickedQty(i);
+              return Boolean(i.outOfStock) || (qty > 0 && qty < i.quantity);
+            }).length;
             const statusMeta = ORDER_STATUS_META[order.status];
             const orderTypeLabel =
               order.orderType === "walk_in"
@@ -1040,7 +1061,12 @@ export const OrdersView = memo(function OrdersView({
                       )}
                       {order.status === "pending" && (
                         <span className="text-[11px] text-on-surface-variant tabular-nums">
-                          · หยิบแล้ว {pickedCount}/{order.items.length}
+                          · หยิบครบ {pickedCount}/{order.items.length}
+                        </span>
+                      )}
+                      {shortOrOutCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10.5px] font-semibold tabular-nums">
+                          ไม่ครบ/หมด {shortOrOutCount} รายการ
                         </span>
                       )}
                     </div>
@@ -1121,15 +1147,47 @@ export const OrdersView = memo(function OrdersView({
                     const isUploadingThisPhoto =
                       uploadingPhotoKey === itemPhotoKey;
 
+                    const itemPickedQty = getItemPickedQty(item);
+                    const isOutOfStock = Boolean(item.outOfStock);
+                    const isPartialPicked =
+                      !isOutOfStock &&
+                      itemPickedQty > 0 &&
+                      itemPickedQty < item.quantity;
+                    const isFullyPicked =
+                      !isOutOfStock && itemPickedQty >= item.quantity;
+                    const missingQty = Math.max(0, item.quantity - itemPickedQty);
+                    const isEditingPick = editingPickKey === itemPhotoKey;
+
+                    const commitPickQuantity = (rawVal: number) => {
+                      const clamped = Math.max(
+                        0,
+                        Math.min(item.quantity, Math.round(rawVal))
+                      );
+                      if (onUpdateItemPick) {
+                        onUpdateItemPick(order.id, itemIdx, {
+                          pickedQuantity: clamped,
+                          outOfStock: clamped === 0,
+                        });
+                      } else if (clamped >= item.quantity && !item.picked) {
+                        onToggleItemPicked(order.id, itemIdx);
+                      }
+                      setEditingPickKey(null);
+                    };
+
                     return (
                       <div
                         key={`${order.id}-${item.sku}-${item.colorName || itemIdx}`}
-                        className={`flex items-center gap-3 bg-surface-container-lowest/95 p-2.5 rounded-xl border transition-colors ${
-                          isPendingOrder && item.picked
-                            ? "border-secondary/45"
-                            : "border-outline-variant/35"
+                        className={`flex flex-col gap-2 bg-surface-container-lowest/95 p-2.5 rounded-xl border transition-colors ${
+                          isOutOfStock
+                            ? "border-error/55 bg-error-container/15"
+                            : isPartialPicked
+                              ? "border-amber-400/75 bg-amber-50/40"
+                              : isPendingOrder && isFullyPicked
+                                ? "border-secondary/45"
+                                : "border-outline-variant/35"
                         }`}
                       >
+                        <div className="flex items-center gap-3">
                         {isImageMissing && onAttachItemImage ? (
                           <button
                             type="button"
@@ -1261,32 +1319,226 @@ export const OrdersView = memo(function OrdersView({
                                 </span>
                               )}
                             </div>
-                            {isPendingOrder && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onToggleItemPicked(order.id, itemIdx)
-                                }
-                                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold active:scale-[0.98] transition-transform cursor-pointer shrink-0 ${
-                                  item.picked
-                                    ? "bg-secondary-container text-on-secondary-container"
-                                    : "bg-surface-container text-on-surface-variant hover:text-on-surface"
-                                }`}
-                              >
-                                <span className="material-symbols-outlined text-[15px]">
-                                  {item.picked
-                                    ? "check_circle"
-                                    : "radio_button_unchecked"}
+                            {isPendingOrder ? (
+                              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPickKey(null);
+                                    onToggleItemPicked(order.id, itemIdx);
+                                  }}
+                                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold active:scale-[0.98] transition-transform cursor-pointer shrink-0 tabular-nums ${
+                                    isOutOfStock
+                                      ? "bg-error-container text-error"
+                                      : isPartialPicked
+                                        ? "bg-amber-100 text-amber-900"
+                                        : isFullyPicked
+                                          ? "bg-secondary-container text-on-secondary-container"
+                                          : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                                  }`}
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    {isOutOfStock
+                                      ? "block"
+                                      : isPartialPicked
+                                        ? "warning"
+                                        : isFullyPicked
+                                          ? "check_circle"
+                                          : "radio_button_unchecked"}
+                                  </span>
+                                  <span>
+                                    {isOutOfStock
+                                      ? `สินค้าหมด (0/${item.quantity})`
+                                      : isPartialPicked
+                                        ? `ไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`
+                                        : isFullyPicked
+                                          ? `จัดแล้ว (${item.quantity}/${item.quantity})`
+                                          : `รอหยิบ (0/${item.quantity})`}
+                                  </span>
+                                </button>
+                                {onUpdateItemPick && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditingPick) {
+                                        setEditingPickKey(null);
+                                      } else {
+                                        setEditingPickKey(itemPhotoKey);
+                                        setPickQtyDraft(
+                                          String(
+                                            isOutOfStock
+                                              ? 0
+                                              : isPartialPicked
+                                                ? itemPickedQty
+                                                : Math.max(0, item.quantity - 1)
+                                          )
+                                        );
+                                      }
+                                    }}
+                                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 ${
+                                      isEditingPick
+                                        ? "bg-primary text-on-primary border-primary"
+                                        : "bg-surface-container-lowest text-on-surface-variant hover:text-on-surface border-outline-variant/55"
+                                    }`}
+                                  >
+                                    {isEditingPick
+                                      ? "ปิด"
+                                      : isOutOfStock || isPartialPicked
+                                        ? "แก้จำนวน"
+                                        : "ไม่ครบ/หมด"}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              (isOutOfStock || isPartialPicked) && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums shrink-0 ${
+                                    isOutOfStock
+                                      ? "bg-error-container text-error"
+                                      : "bg-amber-100 text-amber-900"
+                                  }`}
+                                >
+                                  <span className="material-symbols-outlined text-[14px]">
+                                    {isOutOfStock ? "block" : "warning"}
+                                  </span>
+                                  <span>
+                                    {isOutOfStock
+                                      ? `สินค้าหมด (0/${item.quantity})`
+                                      : `ได้ไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`}
+                                  </span>
                                 </span>
-                                <span>
-                                  {item.picked
-                                    ? `จัดแล้ว (${item.quantity}/${item.quantity})`
-                                    : `รอหยิบ (0/${item.quantity})`}
-                                </span>
-                              </button>
+                              )
                             )}
                           </div>
                         </div>
+                        </div>
+
+                        {isPendingOrder && isEditingPick && onUpdateItemPick && (
+                          <div className="pt-2 border-t border-outline-variant/30 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateItemPick(order.id, itemIdx, {
+                                    pickedQuantity: 0,
+                                    outOfStock: true,
+                                  });
+                                  setEditingPickKey(null);
+                                }}
+                                className={`h-8 px-2.5 rounded-lg text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                  isOutOfStock
+                                    ? "bg-error text-on-error"
+                                    : "bg-error-container/75 hover:bg-error text-error hover:text-on-error"
+                                }`}
+                              >
+                                <span className="material-symbols-outlined text-[15px]">
+                                  block
+                                </span>
+                                <span>สินค้าหมด</span>
+                              </button>
+
+                              <div className="flex items-center gap-1 bg-surface-container-low rounded-lg px-2 py-1 border border-outline-variant/45">
+                                <span className="text-[11px] text-on-surface-variant whitespace-nowrap">
+                                  ได้จริง
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label="ลดจำนวนที่ได้"
+                                  onClick={() => {
+                                    const cur = parseInt(pickQtyDraft, 10);
+                                    const next = Math.max(
+                                      0,
+                                      (Number.isNaN(cur) ? 0 : cur) - 1
+                                    );
+                                    setPickQtyDraft(String(next));
+                                  }}
+                                  className="w-6 h-6 rounded-md bg-surface-container hover:bg-surface-container-high text-on-surface font-bold text-[13px] flex items-center justify-center cursor-pointer"
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min={0}
+                                  max={item.quantity}
+                                  aria-label="จำนวนที่หยิบได้จริง"
+                                  value={pickQtyDraft}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    if (raw === "") {
+                                      setPickQtyDraft("");
+                                      return;
+                                    }
+                                    const n = parseInt(raw, 10);
+                                    if (!Number.isNaN(n)) {
+                                      setPickQtyDraft(
+                                        String(
+                                          Math.max(0, Math.min(item.quantity, n))
+                                        )
+                                      );
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      const parsed = parseInt(pickQtyDraft, 10);
+                                      commitPickQuantity(
+                                        Number.isNaN(parsed) ? 0 : parsed
+                                      );
+                                    }
+                                  }}
+                                  className="w-12 h-6 text-center rounded-md bg-surface-container-lowest border border-outline-variant/50 text-[12.5px] font-bold text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="เพิ่มจำนวนที่ได้"
+                                  onClick={() => {
+                                    const cur = parseInt(pickQtyDraft, 10);
+                                    const next = Math.min(
+                                      item.quantity,
+                                      (Number.isNaN(cur) ? 0 : cur) + 1
+                                    );
+                                    setPickQtyDraft(String(next));
+                                  }}
+                                  className="w-6 h-6 rounded-md bg-surface-container hover:bg-surface-container-high text-on-surface font-bold text-[13px] flex items-center justify-center cursor-pointer"
+                                >
+                                  +
+                                </button>
+                                <span className="text-[11px] text-on-surface-variant tabular-nums">
+                                  /{item.quantity}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const parsed = parseInt(pickQtyDraft, 10);
+                                  commitPickQuantity(
+                                    Number.isNaN(parsed) ? 0 : parsed
+                                  );
+                                }}
+                                className="h-8 px-3 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[11.5px] font-semibold cursor-pointer"
+                              >
+                                บันทึก
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateItemPick(order.id, itemIdx, {
+                                    pickedQuantity: item.quantity,
+                                    outOfStock: false,
+                                  });
+                                  setEditingPickKey(null);
+                                }}
+                                className="h-8 px-2.5 rounded-lg bg-secondary-container text-on-secondary-container text-[11.5px] font-semibold cursor-pointer"
+                              >
+                                หยิบครบ
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

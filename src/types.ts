@@ -108,6 +108,8 @@ export interface OrderItem {
   quantity: number;
   unitPriceThb: number;
   picked: boolean;
+  pickedQuantity?: number;
+  outOfStock?: boolean;
   imageUrl?: string;
   colorName?: string;
   colorHex?: string;

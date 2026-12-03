@@ -228,6 +228,14 @@ function sanitizeOrderItems(items: OrderItem[]): OrderItem[] {
       unitPriceThb: clampNumber(item.unitPriceThb, 0, 10000000),
       picked: Boolean(item.picked),
     };
+    if (typeof item.pickedQuantity === "number" && Number.isFinite(item.pickedQuantity)) {
+      clean.pickedQuantity = clampNumber(Math.round(item.pickedQuantity), 0, clean.quantity);
+    }
+    if (item.outOfStock === true) {
+      clean.outOfStock = true;
+      clean.picked = false;
+      clean.pickedQuantity = 0;
+    }
     if (typeof item.imageUrl === "string" && item.imageUrl.length <= LIMITS.IMAGE_URL_MAX) {
       clean.imageUrl = item.imageUrl;
     }
