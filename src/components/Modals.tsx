@@ -101,7 +101,7 @@ export function AddProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       setImageUrl(result.url);
       if (result.warningMessage) {
@@ -185,7 +185,7 @@ export function AddProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       setSelectedColors((prev) =>
         prev.map((c, idx) =>
@@ -1177,7 +1177,7 @@ export function EditProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       setImageUrl(result.url);
       if (result.warningMessage) {
@@ -1209,7 +1209,7 @@ export function EditProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       setEditableColors((prev) =>
         prev.map((c, idx) =>
@@ -2625,7 +2625,7 @@ export function DeliveryConfirmModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "delivery",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       setProofImage(result.url);
       setError("");

@@ -82,12 +82,23 @@
 
   button,
   a,
-  [role="button"] {
+  [role="button"],
+  input,
+  select,
+  textarea,
+  label,
+  summary {
     touch-action: manipulation;
   }
 
-  /* Prevent iOS Safari from auto-zooming when focusing inputs under 16px on mobile */
-  @media (max-width: 767px) {
+  /* Guarantee >=16px font-size on ALL inputs/selects/textareas across iPhone & iPad to prevent iOS Safari auto-zoom */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  @media (pointer: coarse), (max-width: 1024px) {
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
     select,
     textarea {
@@ -117,6 +128,10 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.pb-safe-3 {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
@@ -129,7 +144,7 @@
 @media (min-width: 768px) {
   .main-mobile-spacing {
     padding-top: 1.25rem;
-    padding-bottom: 2.5rem;
+    padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -139,7 +154,7 @@
 
 @media (min-width: 768px) {
   .bottom-above-nav {
-    bottom: 1.5rem;
+    bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -165,6 +180,9 @@
   .min-h-screen {
     min-height: 100dvh;
   }
+  .h-screen {
+    height: 100dvh;
+  }
   [class*="max-h-[92vh]"] {
     max-height: 92dvh;
   }
@@ -185,11 +203,22 @@
   }
 }
 
-/* Prevent iOS WebKit GPU memory spikes, fixed-bar flicker, input auto-zoom, and Jetsam tab reloads */
+/* Prevent iOS WebKit GPU memory spikes, heavy shadows, blur layers, fixed-bar flicker, input auto-zoom, and Jetsam tab reloads */
 @supports (-webkit-touch-callout: none) {
   [class*="backdrop-blur"] {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
+  }
+
+  /* Simplify heavy shadows inside scrollable cards/lists on iOS to cut GPU tile RAM usage */
+  main [class*="shadow-lg"],
+  main [class*="shadow-xl"],
+  main [class*="shadow-md"] {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
+  }
+
+  article {
+    contain: layout style;
   }
 
   header.fixed,
@@ -207,6 +236,11 @@
   }
 }
 
+[role="dialog"],
+.fixed.inset-0 {
+  overscroll-behavior: contain;
+}
+
 [role="dialog"] [class*="overflow-y-auto"],
 [role="dialog"][class*="overflow-y-auto"],
 .fixed [class*="overflow-y-auto"],
@@ -214,6 +248,11 @@
 .overflow-x-auto {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
+  touch-action: pan-y;
+}
+
+.overflow-x-auto {
+  touch-action: pan-x;
 }
 
 @media (max-width: 767px) {
@@ -223,6 +262,7 @@
   }
 }
 
+html.modal-scroll-locked,
 body.modal-scroll-locked {
   overflow: hidden !important;
   overscroll-behavior: none !important;

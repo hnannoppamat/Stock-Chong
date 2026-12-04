@@ -7,6 +7,8 @@ interface ResilientImageProps {
   fallbackUrls?: string[];
   alt: string;
   className?: string;
+  width?: number;
+  height?: number;
   fallbackIcon?: string;
   emptyLabel?: string;
   eager?: boolean;
@@ -19,18 +21,48 @@ interface ResilientImageProps {
   onUnavailable?: (unavailable: boolean) => void;
 }
 
+function inferPxFromTailwindToken(
+  className: string,
+  axis: "w" | "h",
+  fallback: number
+): number {
+  const pxMatch = className.match(
+    new RegExp(`(?:^|\\s)${axis}-\\[(\\d+)px\\](?:\\s|$)`)
+  );
+  if (pxMatch) {
+    const val = Number(pxMatch[1]);
+    if (Number.isFinite(val) && val > 0) return val;
+  }
+  const scaleMatch = className.match(
+    new RegExp(`(?:^|\\s)${axis}-(\\d+(?:\\.5)?)(?:\\s|$)`)
+  );
+  if (scaleMatch) {
+    const val = Math.round(Number(scaleMatch[1]) * 4);
+    if (Number.isFinite(val) && val > 0) return val;
+  }
+  return fallback;
+}
+
 export const ResilientImage = memo(function ResilientImage({
   src,
   fallbackSrc,
   fallbackUrls,
   alt,
   className = "w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0",
+  width,
+  height,
   fallbackIcon = "inventory_2",
   emptyLabel,
   eager = false,
   variant = "thumb",
   onUnavailable,
 }: ResilientImageProps) {
+  const defaultDim = variant === "full" ? 640 : 240;
+  const resolvedWidth =
+    width ?? inferPxFromTailwindToken(className, "w", defaultDim);
+  const resolvedHeight =
+    height ?? inferPxFromTailwindToken(className, "h", resolvedWidth);
+
   const candidates = useMemo(() => {
     const raw = [src, fallbackSrc, ...(fallbackUrls ?? [])];
     const unique: string[] = [];
@@ -86,7 +118,7 @@ export const ResilientImage = memo(function ResilientImage({
         }
       },
       {
-        rootMargin: "220px 0px",
+        rootMargin: "180px 0px",
         threshold: 0.01,
       }
     );
@@ -105,7 +137,7 @@ export const ResilientImage = memo(function ResilientImage({
   if (isUnavailable) {
     return (
       <div
-        className={`${className} flex flex-col items-center justify-center gap-0.5 bg-gradient-to-br from-surface-container-low to-surface-container text-on-surface-variant`}
+        className={`${className} flex flex-col items-center justify-center gap-0.5 bg-surface-container text-on-surface-variant`}
         role="img"
         aria-label={alt}
       >
@@ -125,7 +157,7 @@ export const ResilientImage = memo(function ResilientImage({
     return (
       <div
         ref={placeholderRef}
-        className={`${className} bg-surface-container animate-pulse`}
+        className={`${className} bg-surface-container`}
         role="img"
         aria-label={alt}
       />
@@ -136,9 +168,11 @@ export const ResilientImage = memo(function ResilientImage({
     <img
       src={activeSrc}
       alt={alt}
+      width={resolvedWidth}
+      height={resolvedHeight}
       loading={eager ? "eager" : "lazy"}
       decoding="async"
-      fetchPriority={eager ? "high" : "auto"}
+      fetchPriority={eager ? "high" : "low"}
       referrerPolicy="no-referrer"
       onError={() => {
         setActiveIndex((prev) => prev + 1);

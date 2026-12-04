@@ -12,15 +12,6 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'favicon.ico',
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'og-preview.jpg',
-        ],
         manifest: {
           id: '/',
           start_url: '/',
@@ -58,10 +49,9 @@ export default defineConfig(() => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/heic2any*.js'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/uploads\//, /^\/__\//],
+          // Only precache static icons/fonts so Safari never serves stale index.html pointing to removed hashed JS chunks after deploys
+          globPatterns: ['**/*.{ico,png,svg,woff2}'],
+          navigateFallback: null,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
@@ -135,6 +125,8 @@ export default defineConfig(() => {
       },
     },
     build: {
+      target: ['es2020', 'safari14'],
+      cssTarget: ['safari14'],
       rollupOptions: {
         output: {
           manualChunks(id) {

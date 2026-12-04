@@ -2421,17 +2421,42 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
+    const STATIC_ASSET_EXT_REGEX =
+      /\.(js|mjs|cjs|css|map|json|webmanifest|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot)$/i;
+
     app.use(
       express.static(distPath, {
         index: false,
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith(".html") || filePath.endsWith("sw.js")) {
+          const normalized = filePath.replace(/\\/g, "/");
+          if (
+            normalized.endsWith(".html") ||
+            normalized.endsWith("/sw.js") ||
+            normalized.endsWith("/manifest.webmanifest") ||
+            /\/workbox-[^/]+\.js$/.test(normalized)
+          ) {
             res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+          } else if (normalized.includes("/assets/")) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
           }
         },
       })
     );
     app.get("*", async (req, res) => {
+      // Never return index.html for missing JS/CSS chunks or asset requests (causes Safari "Importing a module script failed")
+      if (
+        req.path.startsWith("/assets/") ||
+        req.path.startsWith("/api/") ||
+        STATIC_ASSET_EXT_REGEX.test(req.path)
+      ) {
+        res
+          .status(404)
+          .setHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+          .type("text/plain")
+          .end("Not Found");
+        return;
+      }
+
       try {
         const rawHtml = await fs.readFile(
           path.join(distPath, "index.html"),

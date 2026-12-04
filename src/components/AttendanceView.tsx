@@ -177,7 +177,7 @@ export const AttendanceView = memo(function AttendanceView({
     try {
       const result = await uploadPhoto(file, {
         folder: "general",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       if (!result.url) {
         onNotify(

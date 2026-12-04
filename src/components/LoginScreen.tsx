@@ -74,12 +74,14 @@ export function LoginScreen({
   };
 
   return (
-    <div className="min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center px-4 py-6 pt-safe pb-safe">
+    <div className="min-h-screen min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center px-4 py-6 pt-safe pb-safe">
       <div className="w-full max-w-sm bg-white rounded-3xl p-5 sm:p-6 shadow-[0_14px_40px_rgba(15,23,42,0.08)] border border-outline-variant/85 flex flex-col items-center text-center gap-4">
         <div className="flex flex-col items-center gap-2.5">
           <img
             src="/icon.svg"
             alt={STORE_BRAND_NAME}
+            width={64}
+            height={64}
             loading="lazy"
             decoding="async"
             className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"

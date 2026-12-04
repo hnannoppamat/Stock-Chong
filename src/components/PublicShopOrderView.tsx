@@ -26,6 +26,7 @@ import {
   submitCustomerOrderToServer,
 } from "../utils/shopOrderLink";
 import { useLanguage } from "../utils/i18n";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 
@@ -53,6 +54,83 @@ interface CartItem {
 
 function getCartKey(productId: string, colorName?: string): string {
   return `${productId}::${(colorName || "").trim().toLowerCase()}`;
+}
+
+function getShopCartStorageKey(shopToken: string): string {
+  return `denew_customer_cart_v1_${shopToken}`;
+}
+
+function loadSavedShopCart(shopToken: string): CartItem[] {
+  if (typeof window === "undefined" || !shopToken) return [];
+  try {
+    const raw = window.localStorage.getItem(getShopCartStorageKey(shopToken));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CartItem =>
+          Boolean(
+            item &&
+              typeof item === "object" &&
+              typeof (item as CartItem).productId === "string" &&
+              typeof (item as CartItem).name === "string" &&
+              Number.isFinite(Number((item as CartItem).quantity)) &&
+              Number((item as CartItem).quantity) > 0
+          )
+      )
+      .slice(0, 50)
+      .map((item) => {
+        const qty = Math.max(1, Math.min(999, Math.round(Number(item.quantity))));
+        const maxStock = Math.max(
+          qty,
+          Math.round(Number(item.maxStock) || qty)
+        );
+        return {
+          key: item.key || getCartKey(item.productId, item.colorName),
+          productId: item.productId,
+          sku: String(item.sku || "SKU"),
+          name: String(item.name),
+          unitPriceThb: Math.max(0, Number(item.unitPriceThb) || 0),
+          imageUrl: typeof item.imageUrl === "string" ? item.imageUrl : undefined,
+          colorName:
+            typeof item.colorName === "string" && item.colorName.trim()
+              ? item.colorName.trim()
+              : undefined,
+          colorHex:
+            typeof item.colorHex === "string" && item.colorHex.trim()
+              ? item.colorHex.trim()
+              : undefined,
+          maxStock,
+          quantity: qty,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+function saveShopCart(shopToken: string, items: CartItem[]): void {
+  if (typeof window === "undefined" || !shopToken) return;
+  try {
+    const key = getShopCartStorageKey(shopToken);
+    if (items.length === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(items.slice(0, 50)));
+    }
+  } catch {
+    // Ignore storage quota or Safari Private Browsing restrictions
+  }
+}
+
+function clearSavedShopCart(shopToken: string): void {
+  if (typeof window === "undefined" || !shopToken) return;
+  try {
+    window.localStorage.removeItem(getShopCartStorageKey(shopToken));
+  } catch {
+    // Ignore
+  }
 }
 
 function getEffectiveStock(
@@ -118,8 +196,83 @@ export function PublicShopOrderView({
   const [modalQty, setModalQty] = useState<number>(1);
   const [addedToast, setAddedToast] = useState<string | null>(null);
 
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    isPreview ? [] : loadSavedShopCart(shopToken)
+  );
   const [showCheckout, setShowCheckout] = useState(false);
+
+  // Lock background page scroll on iOS/iPadOS whenever product popup or checkout sheet is open
+  useIosScrollLock(Boolean(activeProductModal || showCheckout));
+
+  // Persist customer's own cart on this device so items stay if they leave and reopen the link
+  useEffect(() => {
+    if (isPreview) return;
+    saveShopCart(shopToken, cart);
+  }, [cart, shopToken, isPreview]);
+
+  // Reconcile saved cart items with latest catalog prices, images, and available stock
+  useEffect(() => {
+    if (!catalog) return;
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next: CartItem[] = [];
+      for (const item of prev) {
+        const prod = catalog.products.find((p) => p.id === item.productId);
+        if (!prod) {
+          changed = true;
+          continue;
+        }
+        const matchedColor =
+          item.colorName && prod.colors
+            ? prod.colors.find(
+                (c) =>
+                  c.name.trim().toLowerCase() ===
+                  item.colorName!.trim().toLowerCase()
+              )
+            : undefined;
+        if (item.colorName && prod.colors && prod.colors.length > 0 && !matchedColor) {
+          changed = true;
+          continue;
+        }
+        const liveMaxStock = getEffectiveStock(prod, matchedColor);
+        if (liveMaxStock <= 0) {
+          changed = true;
+          continue;
+        }
+        const liveQty = Math.min(liveMaxStock, item.quantity);
+        const liveImg =
+          matchedColor?.imageUrl ||
+          prod.thumbUrl ||
+          prod.mediumUrl ||
+          prod.imageUrl ||
+          prod.image ||
+          item.imageUrl;
+        if (
+          liveQty !== item.quantity ||
+          liveMaxStock !== item.maxStock ||
+          prod.sellPriceThb !== item.unitPriceThb ||
+          prod.name !== item.name ||
+          prod.sku !== item.sku ||
+          liveImg !== item.imageUrl
+        ) {
+          changed = true;
+        }
+        next.push({
+          ...item,
+          sku: prod.sku,
+          name: prod.name,
+          unitPriceThb: prod.sellPriceThb,
+          imageUrl: liveImg,
+          colorName: matchedColor?.name ?? item.colorName,
+          colorHex: matchedColor?.hex ?? item.colorHex,
+          maxStock: liveMaxStock,
+          quantity: liveQty,
+        });
+      }
+      return changed ? next : prev;
+    });
+  }, [catalog]);
 
   // Checkout customer form
   const [customerName, setCustomerName] = useState("");
@@ -530,6 +683,7 @@ export function PublicShopOrderView({
         promptPayName: promptPayNameOut,
       });
       setCart([]);
+      clearSavedShopCart(shopToken);
       setShowCheckout(false);
     } finally {
       setSubmitting(false);
@@ -1315,7 +1469,7 @@ export function PublicShopOrderView({
             aria-modal="true"
             aria-label={prod.name}
             onClick={() => setActiveProductModal(null)}
-            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+            className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -1326,13 +1480,15 @@ export function PublicShopOrderView({
                 <ResilientImage
                   src={modalImg}
                   alt={prod.name}
+                  width={480}
+                  height={480}
                   className="w-full h-full object-contain bg-white"
                 />
                 <button
                   type="button"
                   onClick={() => setActiveProductModal(null)}
                   aria-label={t("ปิดหน้าต่างสินค้า", "关闭商品窗口")}
-                  className="absolute top-3 right-3 h-9 px-3 rounded-full bg-black/65 hover:bg-black/80 text-white text-[12px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                  className="absolute top-3 right-3 h-9 px-3 rounded-full bg-black/70 hover:bg-black/85 text-white text-[12px] font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-[18px]">close</span>
                   <span>{t("ปิด", "关闭")}</span>
@@ -1509,7 +1665,7 @@ export function PublicShopOrderView({
 
       {/* Sticky Bottom Cart Bar */}
       {totalCartItems > 0 && !showCheckout && (
-        <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-outline-variant/45 px-4 py-3 shadow-md">
+        <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-outline-variant/45 px-4 pt-3 pb-safe-3 shadow-md">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[11.5px] text-on-surface-variant tabular-nums">
@@ -1539,12 +1695,14 @@ export function PublicShopOrderView({
       {/* Cart & Checkout Drawer / Modal */}
       {showCheckout && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setShowCheckout(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-md border border-outline-variant/50 max-h-[92vh] flex flex-col overflow-hidden"
+            className="w-full max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-md border border-outline-variant/50 max-h-[92dvh] flex flex-col overflow-hidden pb-safe"
           >
             {/* Header */}
             <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2">

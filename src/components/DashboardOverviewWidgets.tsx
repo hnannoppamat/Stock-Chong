@@ -6,6 +6,7 @@ import {
   resolveProductDisplayImage,
 } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import { ResilientImage } from "./ResilientImage";
 
 interface DashboardOverviewWidgetsProps {
@@ -180,6 +181,8 @@ export function DashboardOverviewWidgets({
   >(null);
   const [confirmDeleteAlertProduct, setConfirmDeleteAlertProduct] =
     useState(false);
+
+  useIosScrollLock(Boolean(selectedOrderStatus || selectedAlertProductId));
 
   // Group orders by status with totals
   const ordersByStatus = useMemo(() => {

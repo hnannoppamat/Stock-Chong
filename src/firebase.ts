@@ -17,6 +17,7 @@ import {
   User,
 } from "firebase/auth";
 import {
+  disableNetwork,
   enableNetwork,
   Firestore,
   getFirestore,
@@ -35,16 +36,23 @@ export function isIOSWebKit(): boolean {
   );
 }
 
-const IS_IOS = isIOSWebKit();
+export function isSafariBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  if (isIOSWebKit()) return true;
+  const ua = navigator.userAgent || "";
+  return /Safari/i.test(ua) && !/Chrome|CriOS|FxiOS|Edg|OPR|Android/i.test(ua);
+}
+
+const IS_SAFARI = isSafariBrowser();
 
 function createStableFirestore(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
   try {
-    // On iOS Safari & standalone PWAs, WebChannel HTTP/2 streams frequently stall on
-    // cellular/Wi-Fi handoff or background wake; forced long-polling avoids 15-30s hangs.
+    // On iOS & macOS Safari / standalone PWAs, WebChannel HTTP/2 streams frequently stall on
+    // cellular/Wi-Fi handoff, ITP, or background wake; forced long-polling avoids 15-30s hangs.
     return initializeFirestore(
       app,
-      IS_IOS
+      IS_SAFARI
         ? { experimentalForceLongPolling: true }
         : { experimentalAutoDetectLongPolling: true },
       databaseId
@@ -70,11 +78,11 @@ const HAS_LOCAL_STORAGE = canUseBrowserLocalStorage();
 
 function createStableAuth(): Auth {
   try {
-    // On iOS Safari / standalone PWA, IndexedDB persistence frequently stalls after
-    // background suspension and freezes onAuthStateChanged. Use browserLocalPersistence
-    // when localStorage is writable and always fall back cleanly to inMemoryPersistence
-    // (e.g. iOS Safari Private Browsing or full storage) so startup never hangs.
-    const persistenceOrder = IS_IOS
+    // On iOS & macOS Safari / standalone PWA, IndexedDB persistence frequently stalls after
+    // background suspension or ITP restrictions and freezes onAuthStateChanged. Use
+    // browserLocalPersistence when localStorage is writable and fall back cleanly to
+    // inMemoryPersistence (e.g. Safari Private Browsing or full storage) so startup never hangs.
+    const persistenceOrder = IS_SAFARI
       ? HAS_LOCAL_STORAGE
         ? [browserLocalPersistence, inMemoryPersistence]
         : [inMemoryPersistence]
@@ -120,9 +128,9 @@ async function ensureSafeAuthPersistence(): Promise<void> {
     });
 
   try {
-    await withTimeout(setPersistence(auth, targetPersistence), IS_IOS ? 1200 : 2500);
+    await withTimeout(setPersistence(auth, targetPersistence), IS_SAFARI ? 1200 : 2500);
   } catch {
-    // Fallback to in-memory persistence so iOS Safari Private Mode / restricted storage never blocks login
+    // Fallback to in-memory persistence so Safari Private Mode / restricted storage never blocks login
     try {
       await withTimeout(setPersistence(auth, inMemoryPersistence), 1000);
     } catch {
@@ -131,25 +139,59 @@ async function ensureSafeAuthPersistence(): Promise<void> {
   }
 }
 
-// Recover Firestore network cleanly when iOS Safari/PWA resumes from background or screen lock
+// Recover Firestore network gently when iOS/iPadOS Safari or standalone PWA resumes
+// after switching to another app (e.g. LINE or Camera) or waking from screen lock.
 if (typeof window !== "undefined") {
   let lastResumeAt = 0;
-  const recoverFirestoreNetwork = () => {
+  let hiddenSinceMs: number | null = null;
+  let reconnectInFlight: Promise<void> | null = null;
+
+  const recoverFirestoreNetwork = (forceCycle = false) => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (reconnectInFlight) return;
     const now = Date.now();
-    if (now - lastResumeAt < 3500) return;
+    if (!forceCycle && now - lastResumeAt < 3500) return;
+
+    const backgroundDurationMs =
+      hiddenSinceMs !== null ? Math.max(0, now - hiddenSinceMs) : 0;
+    hiddenSinceMs = null;
     lastResumeAt = now;
-    void enableNetwork(db).catch(() => {});
+
+    // If iOS suspended the tab for >=25s (or restored from bfcache), cycle the transport
+    // softly so half-open HTTP/long-polling streams do not freeze writes or snapshots.
+    const shouldRecycleSocket =
+      IS_SAFARI && (forceCycle || backgroundDurationMs >= 25_000);
+
+    reconnectInFlight = (async () => {
+      try {
+        if (shouldRecycleSocket) {
+          await disableNetwork(db).catch(() => {});
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 150);
+          });
+        }
+        await enableNetwork(db).catch(() => {});
+      } finally {
+        reconnectInFlight = null;
+      }
+    })();
   };
-  window.addEventListener("online", recoverFirestoreNetwork);
+
+  window.addEventListener("pagehide", () => {
+    if (hiddenSinceMs === null) hiddenSinceMs = Date.now();
+  });
+  window.addEventListener("online", () => recoverFirestoreNetwork(true));
   window.addEventListener("pageshow", (event) => {
-    if ((event as PageTransitionEvent).persisted) {
-      recoverFirestoreNetwork();
+    const persisted = Boolean((event as PageTransitionEvent).persisted);
+    if (persisted || hiddenSinceMs !== null) {
+      recoverFirestoreNetwork(persisted);
     }
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      recoverFirestoreNetwork();
+    if (document.visibilityState === "hidden") {
+      if (hiddenSinceMs === null) hiddenSinceMs = Date.now();
+    } else if (document.visibilityState === "visible") {
+      recoverFirestoreNetwork(false);
     }
   });
 }

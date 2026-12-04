@@ -12,6 +12,7 @@ import {
   StockInRecord,
   StockInRecordItem,
 } from "../types";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 
@@ -178,6 +179,8 @@ export const StockInHistoryView = memo(function StockInHistoryView({
     billNumber: string;
     date: string;
   } | null>(null);
+
+  useIosScrollLock(Boolean(previewReceipt));
 
   // Merge primary stockInRecords with any historical "ค่าสินค้าเข้าสต็อก" accounting entries (Owner-only)
   const combinedRecords = useMemo<DisplayStockInRecord[]>(() => {

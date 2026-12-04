@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -633,11 +634,15 @@ export async function fetchWorkspaceOnce(uid: string): Promise<WorkspaceDoc | nu
   }
 }
 
-export async function fetchCustomersOnce(uid: string): Promise<Customer[]> {
+export async function fetchCustomersOnce(
+  uid: string,
+  maxItems = 300
+): Promise<Customer[]> {
   const path = `users/${uid}/customers`;
   const q = query(
     collection(db, "users", uid, "customers"),
-    where("ownerUid", "==", uid)
+    where("ownerUid", "==", uid),
+    limit(maxItems)
   );
   try {
     const snapshot = await getDocs(q);
@@ -686,12 +691,14 @@ export async function fetchCustomersOnce(uid: string): Promise<Customer[]> {
 }
 
 export async function fetchApprovalsOnce(
-  uid: string
+  uid: string,
+  maxItems = 100
 ): Promise<StockApprovalRequest[]> {
   const path = `users/${uid}/approvals`;
   const q = query(
     collection(db, "users", uid, "approvals"),
-    where("ownerUid", "==", uid)
+    where("ownerUid", "==", uid),
+    limit(maxItems)
   );
   try {
     const snapshot = await getDocs(q);
@@ -739,12 +746,14 @@ export async function fetchApprovalsOnce(
 }
 
 export async function fetchNotificationsOnce(
-  uid: string
+  uid: string,
+  maxItems = 50
 ): Promise<AppNotification[]> {
   const path = `users/${uid}/notifications`;
   const q = query(
     collection(db, "users", uid, "notifications"),
-    where("ownerUid", "==", uid)
+    where("ownerUid", "==", uid),
+    limit(maxItems)
   );
   try {
     const snapshot = await getDocs(q);
@@ -776,12 +785,14 @@ export async function fetchNotificationsOnce(
 }
 
 export async function fetchStockInRecordsOnce(
-  uid: string
+  uid: string,
+  maxItems = 150
 ): Promise<StockInRecord[]> {
   const path = `users/${uid}/stockInRecords`;
   const q = query(
     collection(db, "users", uid, "stockInRecords"),
-    where("ownerUid", "==", uid)
+    where("ownerUid", "==", uid),
+    limit(maxItems)
   );
   try {
     const snapshot = await getDocs(q);
@@ -839,10 +850,15 @@ export async function fetchStockInRecordsOnce(
 export function subscribeProducts(
   uid: string,
   onData: (products: ProductItem[]) => void,
-  onError: (err: unknown) => void
+  onError: (err: unknown) => void,
+  maxItems = 500
 ) {
   const path = `users/${uid}/products`;
-  const q = query(collection(db, "users", uid, "products"), where("ownerUid", "==", uid));
+  const q = query(
+    collection(db, "users", uid, "products"),
+    where("ownerUid", "==", uid),
+    limit(maxItems)
+  );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -890,10 +906,15 @@ export function subscribeProducts(
 export function subscribeOrders(
   uid: string,
   onData: (orders: Order[]) => void,
-  onError: (err: unknown) => void
+  onError: (err: unknown) => void,
+  maxItems = 300
 ) {
   const path = `users/${uid}/orders`;
-  const q = query(collection(db, "users", uid, "orders"), where("ownerUid", "==", uid));
+  const q = query(
+    collection(db, "users", uid, "orders"),
+    where("ownerUid", "==", uid),
+    limit(maxItems)
+  );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -2509,7 +2530,8 @@ export async function fetchIncomingShopOrdersOnce(
   const path = `publicShops/${shopToken}/incomingOrders`;
   const q = query(
     collection(db, "publicShops", shopToken, "incomingOrders"),
-    where("ownerUid", "==", uid)
+    where("ownerUid", "==", uid),
+    limit(100)
   );
   try {
     const snapshot = await getDocs(q);
@@ -2685,11 +2707,13 @@ export async function saveAttendanceConfigDoc(
 }
 
 export async function fetchAttendanceRecordsOnce(
-  uid: string
+  uid: string,
+  maxItems = 180
 ): Promise<AttendanceRecord[]> {
   const q = query(
     collection(db, "users", uid, "attendanceRecords"),
-    where("ownerUid", "==", uid)
+    where("ownerUid", "==", uid),
+    limit(maxItems)
   );
   try {
     const snapshot = await getDocs(q);

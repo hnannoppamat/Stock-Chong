@@ -2,6 +2,7 @@ import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Customer, Order, OrderStatus, ProductItem, RoleMode } from "../types";
 import { LIMITS } from "../services/firestoreService";
 import { resolveOrderItemImage } from "../utils/orderItemImage";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 
@@ -73,6 +74,7 @@ function CustomerFormModal({
   const [address, setAddress] = useState(initial?.address || "");
   const [note, setNote] = useState(initial?.note || "");
   const [error, setError] = useState("");
+  useIosScrollLock(true);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,11 +96,13 @@ function CustomerFormModal({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[90vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[90dvh] flex flex-col overflow-hidden pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">

@@ -61,40 +61,142 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      rel="preload"
-      as="style"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap"
-    />
-    <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap"
       rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link
-      rel="preload"
-      as="style"
-      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL@24,400,0..1&display=swap"
     />
     <link
       href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL@24,400,0..1&display=swap"
       rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
     />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap"
-        rel="stylesheet"
-      />
-      <link
-        href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL@24,400,0..1&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
+    <script>
+      (function () {
+        // Lightweight ES5 polyfills so older iOS/macOS Safari (14–15.3) never crashes on Firebase/modern helpers
+        if (typeof Object.hasOwn !== "function") {
+          Object.hasOwn = function (obj, prop) {
+            return obj != null && Object.prototype.hasOwnProperty.call(obj, prop);
+          };
+        }
+        if (typeof Array.prototype.at !== "function") {
+          Array.prototype.at = function (n) {
+            var k = Math.trunc(n) || 0;
+            if (k < 0) k += this.length;
+            if (k < 0 || k >= this.length) return undefined;
+            return this[k];
+          };
+        }
+        if (typeof String.prototype.replaceAll !== "function") {
+          String.prototype.replaceAll = function (search, replacement) {
+            if (search instanceof RegExp) {
+              if (!search.global) throw new TypeError("replaceAll requires global RegExp");
+              return this.replace(search, replacement);
+            }
+            return this.split(String(search)).join(String(replacement));
+          };
+        }
+
+        function resetCachesAndReload(forceUi) {
+          var done = function () {
+            try {
+              var url = new URL(window.location.href);
+              url.searchParams.set("_cb", String(Date.now()));
+              window.location.replace(url.toString());
+            } catch (e) {
+              window.location.reload();
+            }
+          };
+          var tasks = [];
+          try {
+            if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
+              tasks.push(
+                navigator.serviceWorker
+                  .getRegistrations()
+                  .then(function (regs) {
+                    return Promise.all(
+                      regs.map(function (r) {
+                        return r.unregister().catch(function () {});
+                      })
+                    );
+                  })
+                  .catch(function () {})
+              );
+            }
+          } catch (e) {}
+          try {
+            if ("caches" in window && window.caches.keys) {
+              tasks.push(
+                window.caches
+                  .keys()
+                  .then(function (keys) {
+                    return Promise.all(
+                      keys.map(function (k) {
+                        return window.caches.delete(k).catch(function () {});
+                      })
+                    );
+                  })
+                  .catch(function () {})
+              );
+            }
+          } catch (e) {}
+          if (forceUi) {
+            Promise.all(tasks).finally(done);
+            return;
+          }
+          var alreadyTried = false;
+          try {
+            alreadyTried =
+              window.sessionStorage.getItem("denew_boot_recovered") === "1" ||
+              window.location.search.indexOf("_cb=") !== -1;
+            if (!alreadyTried) {
+              window.sessionStorage.setItem("denew_boot_recovered", "1");
+            }
+          } catch (e) {
+            alreadyTried = window.location.search.indexOf("_cb=") !== -1;
+          }
+          if (!alreadyTried) {
+            Promise.all(tasks).finally(done);
+          } else {
+            showRecoveryCard();
+          }
+        }
+
+        function showRecoveryCard() {
+          var root = document.getElementById("root");
+          if (!root || window.__DENEW_APP_BOOTED__) return;
+          root.innerHTML =
+            '<div style="min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:calc(24px + env(safe-area-inset-top,0px)) 24px calc(24px + env(safe-area-inset-bottom,0px));background:#ffffff;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,sans-serif;">' +
+            '<div style="max-width:360px;width:100%;border:1px solid #e2e8f0;border-radius:20px;padding:24px;text-align:center;box-shadow:0 4px 16px rgba(15,23,42,0.06);">' +
+            '<img src="/icon.svg" alt="ร้านจง" width="52" height="52" style="width:52px;height:52px;border-radius:14px;margin:0 auto 12px;display:block;" />' +
+            '<h2 style="font-size:17px;font-weight:700;margin:0 0 8px;">เปิดหน้าแอพไม่สำเร็จใน Safari</h2>' +
+            '<p style="font-size:13px;color:#59677b;margin:0 0 18px;line-height:1.5;">อาจมีแคชเก่าค้างอยู่ในเบราว์เซอร์ กดปุ่มด้านล่างเพื่อล้างแคชและเปิดแอพใหม่ทันที</p>' +
+            '<button id="denew-safari-reset-btn" type="button" style="width:100%;height:44px;border:none;border-radius:12px;background:#ffc2da;color:#781a44;font-weight:700;font-size:14px;cursor:pointer;touch-action:manipulation;">ล้างแคชและเปิดใหม่</button>' +
+            "</div></div>";
+          var btn = document.getElementById("denew-safari-reset-btn");
+          if (btn) {
+            btn.addEventListener("click", function () {
+              resetCachesAndReload(true);
+            });
+          }
+        }
+
+        window.__DENEW_RESET_CACHES__ = function () {
+          resetCachesAndReload(true);
+        };
+
+        window.setTimeout(function () {
+          if (!window.__DENEW_APP_BOOTED__) {
+            resetCachesAndReload(false);
+          }
+        }, 7000);
+      })();
+    </script>
   </head>
   <body class="bg-surface text-on-surface antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:env(safe-area-inset-top,0px) 16px env(safe-area-inset-bottom,0px);background:#ffffff;color:#59677b;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;font-weight:600;">
+        <img src="/icon.svg" alt="ร้านจง Dénew Bag Store" width="52" height="52" style="width:52px;height:52px;border-radius:14px;" />
+        <span>กำลังเปิด ร้านจง Dénew Bag Store...</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

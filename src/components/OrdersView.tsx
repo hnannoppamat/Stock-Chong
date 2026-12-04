@@ -516,7 +516,7 @@ export const OrdersView = memo(function OrdersView({
     try {
       const result = await uploadPhoto(file, {
         folder: target.hasColor ? "colors" : "products",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       onAttachItemImage(target.orderId, target.itemIndex, result.url);
       if (result.warningMessage) {
@@ -1808,6 +1808,8 @@ export const OrdersView = memo(function OrdersView({
                           <img
                             src={order.deliveryProofImage}
                             alt="หลักฐานจัดส่ง"
+                            width={44}
+                            height={44}
                             loading="lazy"
                             decoding="async"
                             className="w-full h-full object-cover"

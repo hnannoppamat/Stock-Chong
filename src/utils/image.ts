@@ -1,8 +1,8 @@
-const TARGET_MAX_DIMENSION = 800;
-const TARGET_JPEG_QUALITY = 0.75;
-const MIN_JPEG_QUALITY = 0.55;
-const TARGET_UPLOAD_MAX_BYTES = 260 * 1024;
-const TARGET_UPLOAD_MAX_CHARS = 380_000;
+const TARGET_MAX_DIMENSION = 900;
+const TARGET_JPEG_QUALITY = 0.8;
+const MIN_JPEG_QUALITY = 0.6;
+const TARGET_UPLOAD_MAX_BYTES = 165 * 1024;
+const TARGET_UPLOAD_MAX_CHARS = 230_000;
 
 const THUMB_FRAGMENT_PREFIX = "#thumb=";
 
@@ -35,7 +35,7 @@ export function sanitizeFirestoreImageUrl(url: unknown): string | undefined {
 }
 
 /**
- * Encodes both full ImgBB URL (800px JPEG) and fast medium/thumb URL
+ * Encodes both full ImgBB URL (900px JPEG @ 80%) and fast medium/thumb URL
  * into a single standard HTTPS URL string using a `#thumb=` fragment.
  */
 function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
@@ -331,34 +331,36 @@ async function decodeAndCompressBlob(
 
 /**
  * Converts iPhone HEIC/HEIF or any image file to an optimized JPEG data URL
- * (max width/height 800px, quality 75%) ready for ImgBB upload.
+ * (max width/height 900px preserving aspect ratio, quality 80%) ready for ImgBB upload.
  */
 async function prepareJpegForUpload(
   file: File,
-  maxDimension = TARGET_MAX_DIMENSION
+  maxDimension = TARGET_MAX_DIMENSION,
+  quality = TARGET_JPEG_QUALITY
 ): Promise<string> {
   const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
+  const safeQuality = Math.min(0.92, Math.max(MIN_JPEG_QUALITY, quality));
   const heicDetected = await isHeicOrHeifBlob(file);
 
   // Try native browser decode first (iOS Safari decodes HEIC directly onto Canvas -> JPEG)
   const nativeEncoded = await decodeAndCompressBlob(
     file,
     safeMaxDim,
-    TARGET_JPEG_QUALITY,
+    safeQuality,
     TARGET_UPLOAD_MAX_BYTES,
     TARGET_UPLOAD_MAX_CHARS
   );
   if (nativeEncoded) return nativeEncoded;
 
   // If native decode failed (e.g. HEIC on non-Safari browsers or unsupported HEIF profile),
-  // convert HEIC -> JPEG via lazy-loaded heic2any, then resize to max 800px at 75% quality.
+  // convert HEIC -> JPEG via lazy-loaded heic2any, then resize to max 900px at 80% quality.
   if (heicDetected || !file.type || file.type.startsWith("image/")) {
     const convertedJpegBlob = await convertHeicToJpegBlob(file);
     if (convertedJpegBlob) {
       const reEncoded = await decodeAndCompressBlob(
         convertedJpegBlob,
         safeMaxDim,
-        TARGET_JPEG_QUALITY,
+        safeQuality,
         TARGET_UPLOAD_MAX_BYTES,
         TARGET_UPLOAD_MAX_CHARS
       );
@@ -498,18 +500,20 @@ export async function uploadPhoto(
   options?: {
     folder?: "products" | "colors" | "delivery" | "receipts" | "general";
     maxDimension?: number;
+    quality?: number;
     maxFallbackChars?: number;
   }
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
 
-  // 1. Always convert HEIC/HEIF -> JPEG and resize client-side to max 800px at 75% quality
-  // BEFORE uploading to ImgBB so uploads on iPhone/iPad are fast and reliable.
+  // 1. Always convert HEIC/HEIF -> JPEG and resize client-side to max 900px at 80% quality
+  // BEFORE uploading to ImgBB (~100-150 KB) so uploads on mobile & iPhone/iPad stay fast and crisp.
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
   );
-  const compressedDataUrl = await prepareJpegForUpload(file, maxDimension);
+  const quality = options?.quality ?? TARGET_JPEG_QUALITY;
+  const compressedDataUrl = await prepareJpegForUpload(file, maxDimension, quality);
 
   let imgbbConfigured = false;
   let imgbbUploadFailed = false;

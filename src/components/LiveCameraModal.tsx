@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 
 interface LiveCameraModalProps {
   open: boolean;
@@ -177,7 +178,7 @@ export const LiveCameraModal = memo(function LiveCameraModal({
 
     setIsCapturing(true);
     try {
-      const maxDim = 1000;
+      const maxDim = 900;
       const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
       const dstW = Math.max(1, Math.round(srcW * scale));
       const dstH = Math.max(1, Math.round(srcH * scale));
@@ -220,7 +221,7 @@ export const LiveCameraModal = memo(function LiveCameraModal({
       ctx.fillText(stampText, boxX + paddingX, boxY + boxH / 2, boxW - paddingX * 2);
 
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85)
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.8)
       );
 
       // Release canvas memory
@@ -244,11 +245,13 @@ export const LiveCameraModal = memo(function LiveCameraModal({
     }
   };
 
+  useIosScrollLock(open);
+
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -290,7 +293,7 @@ export const LiveCameraModal = memo(function LiveCameraModal({
 
           {/* Live Timestamp Badge */}
           {!errorMessage && isReady && (
-            <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-lg bg-black/60 text-white text-[11.5px] font-semibold tabular-nums backdrop-blur-xs flex items-center gap-1.5">
+            <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-lg bg-black/75 text-white text-[11.5px] font-semibold tabular-nums flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#34d399]" />
               <span>ร้านจง · {nowText}</span>
             </div>

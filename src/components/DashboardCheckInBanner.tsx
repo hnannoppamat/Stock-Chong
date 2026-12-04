@@ -119,7 +119,7 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
     try {
       const result = await uploadPhoto(file, {
         folder: "general",
-        maxDimension: 800,
+        maxDimension: 900,
       });
       if (!result.url) {
         onNotify("อัปโหลดรูปหน้าร้านไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "error");

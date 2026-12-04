@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getFullResImageUrl, getThumbnailImageUrl } from "../utils/image";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 
 export interface LightboxImageItem {
   url: string;
@@ -79,9 +80,10 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
     setIsLoaded(false);
   }, [activeIdx, resetZoom]);
 
-  // Lock background page scroll while lightbox is open
+  // Lock background page scroll cleanly on iOS while lightbox is open
+  useIosScrollLock(true);
+
   useEffect(() => {
-    document.body.classList.add("modal-scroll-locked");
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
@@ -93,7 +95,6 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
     };
     window.addEventListener("keydown", handleKey);
     return () => {
-      document.body.classList.remove("modal-scroll-locked");
       window.removeEventListener("keydown", handleKey);
     };
   }, [images.length, onClose]);
@@ -258,7 +259,7 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
               <span className="material-symbols-outlined text-[16px] animate-spin">
                 progress_activity
               </span>
-              <span>กำลังโหลดภาพชัด 1600px...</span>
+              <span>กำลังโหลดภาพคมชัด...</span>
             </div>
           </div>
         )}

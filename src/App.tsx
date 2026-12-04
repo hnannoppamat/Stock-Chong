@@ -194,6 +194,7 @@ import {
   getTodayIsoDate,
 } from "./utils/attendance";
 import { STORE_BRAND_NAME } from "./utils/i18n";
+import { useIosScrollLock } from "./utils/iosScrollLock";
 import {
   enrichOrderWithProductImages,
   findMatchingProductForOrderItem,
@@ -847,13 +848,7 @@ function DenewStockApp() {
       showInstallGuide
   );
 
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    document.body.classList.toggle("modal-scroll-locked", anyModalOpen);
-    return () => {
-      document.body.classList.remove("modal-scroll-locked");
-    };
-  }, [anyModalOpen]);
+  useIosScrollLock(anyModalOpen);
 
   const [toast, setToast] = useState<{
     visible: boolean;
@@ -1227,6 +1222,9 @@ function DenewStockApp() {
       const handleSnapshotError = (err: unknown) => {
         console.error("Firestore realtime listener error:", err);
       };
+
+      // Always detach any prior listeners before attaching fresh ones so resume never duplicates streams
+      cleanupSubs();
 
       // Keep ONLY 2 simultaneous real-time onSnapshot listeners: products & orders
       activeUnsubscribers = [

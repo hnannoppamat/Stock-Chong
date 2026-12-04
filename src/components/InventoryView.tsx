@@ -13,6 +13,7 @@ import {
   resolveProductDisplayImage,
   resolveProductHighResImage,
 } from "../utils/orderItemImage";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import { ImageLightboxModal, LightboxImageItem } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
@@ -160,6 +161,8 @@ export const InventoryView = memo(function InventoryView({
   const [bulkTargetCategory, setBulkTargetCategory] = useState<string>("");
   const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[] | null>(null);
+
+  useIosScrollLock(Boolean(movingProduct));
 
   const openProductLightbox = (product: ProductItem) => {
     const items: LightboxImageItem[] = [];
@@ -1862,7 +1865,7 @@ export const InventoryView = memo(function InventoryView({
                                   }
                                 }}
                                 aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
-                                title="แตะเพื่อซูมดูรูปชัด 1600px"
+                                title="แตะเพื่อซูมดูรูปชัด"
                                 className="relative w-12 h-12 rounded-lg overflow-hidden bg-surface-container border border-outline-variant/30 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-primary/50"
                               >
                                 <ResilientImage
