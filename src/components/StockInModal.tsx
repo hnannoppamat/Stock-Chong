@@ -1191,21 +1191,34 @@ export function StockInModal({
 
   const handleImageFile = async (file: File | null | undefined) => {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      onNotify?.("รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG หรือ WebP)", "error");
+    const lowerName = (file.name || "").toLowerCase();
+    const looksLikeImage =
+      file.type.startsWith("image/") ||
+      lowerName.endsWith(".heic") ||
+      lowerName.endsWith(".heif") ||
+      lowerName.endsWith(".jpg") ||
+      lowerName.endsWith(".jpeg") ||
+      lowerName.endsWith(".png") ||
+      lowerName.endsWith(".webp");
+    if (!looksLikeImage) {
+      onNotify?.("รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG, HEIC หรือ WebP)", "error");
       return;
     }
     setIsUploadingImage(true);
     try {
       const uploaded = await uploadPhoto(file, {
         folder: "receipts",
-        maxDimension: 1600,
-        maxFallbackChars: 145000,
+        maxDimension: 800,
       });
       setReceiptImageUrl(uploaded.url);
       onNotify?.("แนบรูปภาพหลักฐานเรียบร้อยแล้ว", "photo_camera");
-    } catch {
-      onNotify?.("อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "error");
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error && err.message
+          ? err.message
+          : "อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+        "error"
+      );
     } finally {
       setIsUploadingImage(false);
     }
@@ -1381,7 +1394,7 @@ export function StockInModal({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,.heic,.heif"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -1392,7 +1405,7 @@ export function StockInModal({
         <input
           ref={cameraInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,.heic,.heif"
           capture="environment"
           className="hidden"
           onChange={(e) => {

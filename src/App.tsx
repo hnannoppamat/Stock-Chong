@@ -1,33 +1,91 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
 import { BottomNav } from "./components/BottomNav";
-import { CustomersView } from "./components/CustomersView";
-import { DashboardView } from "./components/DashboardView";
 import { Header } from "./components/Header";
-import { InventoryView } from "./components/InventoryView";
-import { LoginScreen } from "./components/LoginScreen";
-import {
-  AddProductModal,
-  CreateOrderModal,
-  DeliveryConfirmModal,
-  EditProductModal,
-  PrintLabelModal,
-} from "./components/Modals";
 import { OfflineIndicator } from "./components/OfflineIndicator";
-import { OrderPaymentQrModal } from "./components/OrderPaymentQrModal";
-import { OrdersView } from "./components/OrdersView";
-import { OwnerAuthView } from "./components/OwnerAuthView";
-import { OwnerPinModal } from "./components/OwnerPinModal";
-import { PublicOrderStatusView } from "./components/PublicOrderStatusView";
-import { PublicShopOrderView } from "./components/PublicShopOrderView";
-import {
-  PWAInstallBanner,
-  PWAInstallGuideModal,
-} from "./components/PWAInstallPrompt";
-import { ShareOrderModal } from "./components/ShareOrderModal";
-import { ShareShopLinkModal } from "./components/ShareShopLinkModal";
-import { StockInHistoryView } from "./components/StockInHistoryView";
-import { StockInBatchPayload, StockInModal } from "./components/StockInModal";
+import { PWAInstallBanner } from "./components/PWAInstallPrompt";
+import type { StockInBatchPayload } from "./components/StockInModal";
+
+const DashboardView = lazy(() =>
+  import("./components/DashboardView").then((m) => ({ default: m.DashboardView }))
+);
+const InventoryView = lazy(() =>
+  import("./components/InventoryView").then((m) => ({ default: m.InventoryView }))
+);
+const OrdersView = lazy(() =>
+  import("./components/OrdersView").then((m) => ({ default: m.OrdersView }))
+);
+const CustomersView = lazy(() =>
+  import("./components/CustomersView").then((m) => ({ default: m.CustomersView }))
+);
+const StockInHistoryView = lazy(() =>
+  import("./components/StockInHistoryView").then((m) => ({
+    default: m.StockInHistoryView,
+  }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const AttendanceView = lazy(() =>
+  import("./components/AttendanceView").then((m) => ({
+    default: m.AttendanceView,
+  }))
+);
+const LoginScreen = lazy(() =>
+  import("./components/LoginScreen").then((m) => ({ default: m.LoginScreen }))
+);
+const AddProductModal = lazy(() =>
+  import("./components/Modals").then((m) => ({ default: m.AddProductModal }))
+);
+const CreateOrderModal = lazy(() =>
+  import("./components/Modals").then((m) => ({ default: m.CreateOrderModal }))
+);
+const DeliveryConfirmModal = lazy(() =>
+  import("./components/Modals").then((m) => ({
+    default: m.DeliveryConfirmModal,
+  }))
+);
+const EditProductModal = lazy(() =>
+  import("./components/Modals").then((m) => ({ default: m.EditProductModal }))
+);
+const PrintLabelModal = lazy(() =>
+  import("./components/Modals").then((m) => ({ default: m.PrintLabelModal }))
+);
+const StockInModal = lazy(() =>
+  import("./components/StockInModal").then((m) => ({ default: m.StockInModal }))
+);
+const OrderPaymentQrModal = lazy(() =>
+  import("./components/OrderPaymentQrModal").then((m) => ({
+    default: m.OrderPaymentQrModal,
+  }))
+);
+const ShareOrderModal = lazy(() =>
+  import("./components/ShareOrderModal").then((m) => ({
+    default: m.ShareOrderModal,
+  }))
+);
+const ShareShopLinkModal = lazy(() =>
+  import("./components/ShareShopLinkModal").then((m) => ({
+    default: m.ShareShopLinkModal,
+  }))
+);
+const OwnerPinModal = lazy(() =>
+  import("./components/OwnerPinModal").then((m) => ({ default: m.OwnerPinModal }))
+);
+const PWAInstallGuideModal = lazy(() =>
+  import("./components/PWAInstallPrompt").then((m) => ({
+    default: m.PWAInstallGuideModal,
+  }))
+);
+
+function ViewChunkFallback() {
+  return (
+    <div className="w-full py-12 flex flex-col items-center justify-center gap-2 text-on-surface-variant">
+      <span className="w-6 h-6 rounded-full border-2 border-primary/30 border-t-primary animate-spin" />
+      <span className="text-[12.5px] font-medium">กำลังโหลดหน้าจอ...</span>
+    </div>
+  );
+}
 import { usePWAInstall } from "./hooks/usePWAInstall";
 import {
   AlertSoundType,
@@ -38,20 +96,10 @@ import {
   unlockAudioContext,
 } from "./utils/soundAlerts";
 import {
-  getPushPermissionState,
-  hasSentSessionInitialLowStockPush,
-  loadPushEnabledPreference,
-  markSessionInitialLowStockPushSent,
-  PushPermissionState,
-  requestBrowserPushPermission,
-  savePushEnabledPreference,
-  sendLowStockPushNotification,
-  sendPushEnabledConfirmation,
-} from "./utils/pushNotifications";
-import {
   exportStoreBackupJson,
   formatBackupSize,
   loadLastJsonBackupLabel,
+  parseStoreBackupJson,
 } from "./utils/jsonBackupExport";
 import {
   INITIAL_CATEGORIES,
@@ -68,16 +116,18 @@ import {
   signOutUser,
 } from "./firebase";
 import {
+  checkOutAttendanceRecordDoc,
   confirmOrderDeliveryDoc,
   confirmOrderShipDoc,
-  createAccountingDoc,
   createApprovalDoc,
+  createAttendanceRecordDoc,
   createCustomerDoc,
   createNotificationDoc,
   createOrderDoc,
   createProductDoc,
   createStockInRecordDoc,
   deleteApprovalDoc,
+  deleteAttendanceRecordDoc,
   deleteCustomerDoc,
   deleteDocsBatch,
   deleteNotificationDoc,
@@ -87,6 +137,8 @@ import {
   deleteStockInRecordDoc,
   ensureUserWorkspace,
   fetchApprovalsOnce,
+  fetchAttendanceConfigOnce,
+  fetchAttendanceRecordsOnce,
   fetchCustomersOnce,
   fetchIncomingShopOrdersOnce,
   fetchNotificationsOnce,
@@ -97,11 +149,11 @@ import {
   markOrderReadyToShipDoc,
   packOrderDoc,
   resolveApprovalDoc,
+  saveAttendanceConfigDoc,
   saveOrderShareTokenDoc,
   subscribeOrders,
   subscribeProducts,
   syncFullWorkspaceToCloud,
-  updateAccountingDoc,
   updateCustomerDoc,
   updateOrderItemsDoc,
   updateProductDoc,
@@ -113,6 +165,8 @@ import {
 import {
   AccountingEntry,
   AppNotification,
+  AttendanceConfig,
+  AttendanceRecord,
   CourierName,
   Customer,
   DeliveryConfirmationMethod,
@@ -132,6 +186,15 @@ import {
   TabId,
 } from "./types";
 import {
+  calculateCheckInLateInfo,
+  DEFAULT_ATTENDANCE_CONFIG,
+  findStaffProfile,
+  formatThaiTimeLabel,
+  getMonthKey,
+  getTodayIsoDate,
+} from "./utils/attendance";
+import { STORE_BRAND_NAME } from "./utils/i18n";
+import {
   enrichOrderWithProductImages,
   findMatchingProductForOrderItem,
   resolveOrderItemImage,
@@ -140,15 +203,12 @@ import {
   buildPublicOrderSharePayload,
   deletePublicOrderShareFromServer,
   generateOrderShareToken,
-  getTrackTokenFromLocation,
   isValidShareToken,
   publishPublicOrderShareToServer,
 } from "./utils/orderShare";
 import {
   buildPublicShopPayload,
-  fetchPendingShopOrdersFromServer,
   generateShopToken,
-  getShopTokenFromLocation,
   markServerShopOrderImported,
   syncPublicShopToServer,
 } from "./utils/shopOrderLink";
@@ -268,35 +328,201 @@ function loadAccountStore(uid: string): PersistedStore | null {
   }
 }
 
+interface LegacyDeviceStoreMatch {
+  storageKey: string;
+  store: PersistedStore;
+  imagesCount: number;
+  costsCount: number;
+}
+
+function parsePersistedStoreRaw(raw: string | null): PersistedStore | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedStore>;
+    const categories = isLegacyOnlyCategories(parsed.categories)
+      ? INITIAL_CATEGORIES
+      : (parsed.categories as string[]);
+    const ownerPin =
+      typeof parsed.ownerPin === "string" && /^\d{4}$/.test(parsed.ownerPin)
+        ? parsed.ownerPin
+        : DEFAULT_OWNER_PIN;
+    return {
+      ownerName:
+        typeof parsed.ownerName === "string" && parsed.ownerName.trim()
+          ? parsed.ownerName.trim()
+          : DEFAULT_OWNER_NAME,
+      ownerPin,
+      promptPayId:
+        typeof parsed.promptPayId === "string"
+          ? parsed.promptPayId.trim().slice(0, 20)
+          : "",
+      promptPayName:
+        typeof parsed.promptPayName === "string"
+          ? parsed.promptPayName.trim().slice(0, 80)
+          : "",
+      shopToken:
+        typeof parsed.shopToken === "string" && isValidShareToken(parsed.shopToken)
+          ? parsed.shopToken
+          : "",
+      shopEnabled:
+        typeof parsed.shopEnabled === "boolean" ? parsed.shopEnabled : true,
+      categories,
+      products: Array.isArray(parsed.products) ? parsed.products : [],
+      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+      customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+      approvals: Array.isArray(parsed.approvals) ? parsed.approvals : [],
+      notifications: Array.isArray(parsed.notifications)
+        ? parsed.notifications
+        : [],
+      accountingEntries: Array.isArray(parsed.accountingEntries)
+        ? parsed.accountingEntries
+        : [],
+      stockInRecords: Array.isArray(parsed.stockInRecords)
+        ? parsed.stockInRecords
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function countProductsWithImages(list: ProductItem[]): number {
+  return list.filter(
+    (p) =>
+      Boolean(p.imageUrl?.trim() || p.thumbUrl?.trim() || p.mediumUrl?.trim() || p.image?.trim()) ||
+      Boolean(p.colors?.some((c) => Boolean(c.imageUrl?.trim())))
+  ).length;
+}
+
+function countProductsWithCosts(list: ProductItem[]): number {
+  return list.filter((p) => Number(p.landedCostThb || 0) > 0).length;
+}
+
+function findBestLegacyDeviceStore(currentUid: string): LegacyDeviceStoreMatch | null {
+  try {
+    const currentKey = getAccountStorageKey(currentUid);
+    const candidateKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key || key === currentKey) continue;
+      if (key.startsWith(ACCOUNT_STORAGE_PREFIX) || key === LEGACY_STORAGE_KEY) {
+        candidateKeys.push(key);
+      }
+    }
+    let best: LegacyDeviceStoreMatch | null = null;
+    let bestScore = 0;
+    for (const key of candidateKeys) {
+      const parsed = parsePersistedStoreRaw(window.localStorage.getItem(key));
+      if (!parsed) continue;
+      if (
+        parsed.products.length === 0 &&
+        parsed.orders.length === 0 &&
+        parsed.customers.length === 0
+      ) {
+        continue;
+      }
+      const imagesCount = countProductsWithImages(parsed.products);
+      const costsCount = countProductsWithCosts(parsed.products);
+      const score =
+        imagesCount * 20 +
+        costsCount * 10 +
+        parsed.products.length * 3 +
+        parsed.orders.length * 2 +
+        parsed.customers.length;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { storageKey: key, store: parsed, imagesCount, costsCount };
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
+function mergeRecoveredProducts(
+  baseProducts: ProductItem[],
+  incomingProducts: ProductItem[]
+): ProductItem[] {
+  const normalizeSku = (s?: string) => (s || "").trim().toLowerCase();
+  const byId = new Map<string, ProductItem>();
+  const bySku = new Map<string, ProductItem>();
+
+  for (const prod of baseProducts) {
+    byId.set(prod.id, prod);
+    const skuKey = normalizeSku(prod.sku);
+    if (skuKey) bySku.set(skuKey, prod);
+  }
+
+  const mergedList: ProductItem[] = baseProducts.map((base) => {
+    const match =
+      incomingProducts.find((inc) => inc.id === base.id) ||
+      incomingProducts.find(
+        (inc) => normalizeSku(inc.sku) && normalizeSku(inc.sku) === normalizeSku(base.sku)
+      );
+    if (!match) return base;
+
+    const mergedColors = (base.colors && base.colors.length > 0 ? base.colors : match.colors)?.map(
+      (c) => {
+        const matchColor = match.colors?.find(
+          (mc) => mc.name.trim().toLowerCase() === c.name.trim().toLowerCase()
+        );
+        return {
+          ...c,
+          imageUrl: c.imageUrl || matchColor?.imageUrl,
+          hex: c.hex || matchColor?.hex || "#94A3B8",
+          stock: typeof c.stock === "number" ? c.stock : matchColor?.stock,
+        };
+      }
+    );
+
+    return {
+      ...base,
+      imageUrl: base.imageUrl || match.imageUrl || match.image || match.mediumUrl || match.thumbUrl,
+      thumbUrl: base.thumbUrl || match.thumbUrl,
+      mediumUrl: base.mediumUrl || match.mediumUrl,
+      image: base.image || match.image,
+      landedCostThb:
+        Number(base.landedCostThb || 0) > 0
+          ? base.landedCostThb
+          : Number(match.landedCostThb || 0),
+      cnyUnitPrice:
+        typeof base.cnyUnitPrice === "number" && base.cnyUnitPrice > 0
+          ? base.cnyUnitPrice
+          : match.cnyUnitPrice,
+      freightPerUnitThb:
+        typeof base.freightPerUnitThb === "number" && base.freightPerUnitThb > 0
+          ? base.freightPerUnitThb
+          : match.freightPerUnitThb,
+      sellPriceThb:
+        Number(base.sellPriceThb || 0) > 0
+          ? base.sellPriceThb
+          : Number(match.sellPriceThb || 0),
+      stock: Number.isFinite(base.stock) ? base.stock : Number(match.stock || 0),
+      lowThreshold:
+        Number(base.lowThreshold || 0) > 0
+          ? base.lowThreshold
+          : Number(match.lowThreshold || 5),
+      origin: base.origin || match.origin || "cn",
+      colors: mergedColors,
+    };
+  });
+
+  for (const inc of incomingProducts) {
+    const skuKey = normalizeSku(inc.sku);
+    if (!byId.has(inc.id) && (!skuKey || !bySku.has(skuKey))) {
+      mergedList.push(inc);
+    }
+  }
+
+  return mergedList;
+}
+
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export default function App() {
-  const [publicTrackToken, setPublicTrackToken] = useState<string | null>(() =>
-    getTrackTokenFromLocation()
-  );
-  const [publicShopToken, setPublicShopToken] = useState<string | null>(() =>
-    getShopTokenFromLocation()
-  );
-
-  useEffect(() => {
-    const syncPublicRoutes = () => {
-      setPublicTrackToken(getTrackTokenFromLocation());
-      setPublicShopToken(getShopTokenFromLocation());
-    };
-    window.addEventListener("popstate", syncPublicRoutes);
-    return () => window.removeEventListener("popstate", syncPublicRoutes);
-  }, []);
-
-  if (publicShopToken) {
-    return <PublicShopOrderView shopToken={publicShopToken} />;
-  }
-
-  if (publicTrackToken) {
-    return <PublicOrderStatusView shareToken={publicTrackToken} />;
-  }
-
   return <DenewStockApp />;
 }
 
@@ -339,6 +565,9 @@ function DenewStockApp() {
   const [lastJsonBackupLabel, setLastJsonBackupLabel] = useState<string | null>(
     () => loadLastJsonBackupLabel()
   );
+  const [legacyDeviceCache, setLegacyDeviceCache] =
+    useState<LegacyDeviceStoreMatch | null>(null);
+  const autoRecoveredLegacyRef = useRef<Set<string>>(new Set());
 
   const accountIdentifier = formatAccountIdentifier(cloudUser);
 
@@ -366,6 +595,198 @@ function DenewStockApp() {
   const [confirmingDeliveryOrder, setConfirmingDeliveryOrder] =
     useState<Order | null>(null);
   const [showOwnerPinModal, setShowOwnerPinModal] = useState(false);
+
+  // Staff Work Check-In & Progressive Monthly Late Deduction state
+  const [attendanceConfig, setAttendanceConfig] = useState<AttendanceConfig>(
+    DEFAULT_ATTENDANCE_CONFIG
+  );
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(
+    []
+  );
+  const [isLoadingAttendance, setIsLoadingAttendance] = useState(false);
+  const hasLoadedAttendanceUidRef = useRef<string | null>(null);
+
+  const loadAttendanceForUser = async (uid: string, force = false) => {
+    if (!force && hasLoadedAttendanceUidRef.current === uid) return;
+    const localKey = `denew_attendance_v1_${uid}`;
+    try {
+      const raw = window.localStorage.getItem(localKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          config?: AttendanceConfig;
+          records?: AttendanceRecord[];
+        };
+        if (parsed.config) setAttendanceConfig(parsed.config);
+        if (Array.isArray(parsed.records)) setAttendanceRecords(parsed.records);
+      }
+    } catch {
+      // Ignore corrupt local attendance cache
+    }
+    setIsLoadingAttendance(true);
+    try {
+      const [cloudCfg, cloudRecs] = await Promise.all([
+        fetchAttendanceConfigOnce(uid),
+        fetchAttendanceRecordsOnce(uid),
+      ]);
+      if (cloudCfg) {
+        setAttendanceConfig(cloudCfg);
+      }
+      if (cloudRecs.length > 0) {
+        setAttendanceRecords((prev) => {
+          const map = new Map<string, AttendanceRecord>();
+          for (const r of prev) map.set(r.id, r);
+          for (const r of cloudRecs) map.set(r.id, r);
+          return Array.from(map.values()).sort(
+            (a, b) => b.checkInMillis - a.checkInMillis
+          );
+        });
+      }
+      hasLoadedAttendanceUidRef.current = uid;
+    } finally {
+      setIsLoadingAttendance(false);
+    }
+  };
+
+  const persistAttendanceLocal = (
+    uid: string,
+    nextConfig: AttendanceConfig,
+    nextRecords: AttendanceRecord[]
+  ) => {
+    try {
+      window.localStorage.setItem(
+        `denew_attendance_v1_${uid}`,
+        JSON.stringify({ config: nextConfig, records: nextRecords })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleAttendanceCheckIn = async (payload: {
+    staffName: string;
+    photoUrl: string;
+    note?: string;
+  }) => {
+    const uid = cloudUserRef.current?.uid || "local";
+    const nowMillis = Date.now();
+    const dateIso = getTodayIsoDate(new Date(nowMillis));
+    const monthKey = getMonthKey(dateIso);
+    const cleanName = payload.staffName.trim().slice(0, 80);
+
+    const lateInfo = calculateCheckInLateInfo({
+      staffName: cleanName,
+      checkInMillis: nowMillis,
+      dateIso,
+      config: attendanceConfig,
+      records: attendanceRecords,
+    });
+
+    // Auto-register staff profile on first check-in so their firstWorkMonth is tracked
+    let nextConfig = attendanceConfig;
+    let staffProfile = findStaffProfile(cleanName, attendanceConfig.staffProfiles);
+    if (!staffProfile) {
+      staffProfile = {
+        id: `stf_${Date.now().toString(36)}`,
+        name: cleanName,
+        firstWorkMonth: lateInfo.firstWorkMonth,
+        active: true,
+      };
+      nextConfig = {
+        ...attendanceConfig,
+        staffProfiles: [...attendanceConfig.staffProfiles, staffProfile],
+      };
+      setAttendanceConfig(nextConfig);
+      if (cloudUserRef.current?.uid) {
+        void saveAttendanceConfigDoc(cloudUserRef.current.uid, nextConfig);
+      }
+    }
+
+    const newRecord: AttendanceRecord = {
+      id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      staffId: staffProfile.id,
+      staffName: cleanName,
+      date: dateIso,
+      monthKey,
+      checkInMillis: nowMillis,
+      checkInAtLabel: formatThaiTimeLabel(nowMillis),
+      photoUrl: payload.photoUrl,
+      workStartTime: lateInfo.workStartTime,
+      firstWorkMonth: lateInfo.firstWorkMonth,
+      monthNumber: lateInfo.monthNumber,
+      lateMinutes: lateInfo.lateMinutes,
+      ratePerMinuteThb: lateInfo.ratePerMinuteThb,
+      deductionThb: lateInfo.deductionThb,
+      note: payload.note,
+    };
+
+    const nextRecords = [newRecord, ...attendanceRecords];
+    setAttendanceRecords(nextRecords);
+    persistAttendanceLocal(uid, nextConfig, nextRecords);
+
+    if (cloudUserRef.current?.uid) {
+      void createAttendanceRecordDoc(cloudUserRef.current.uid, newRecord);
+    }
+
+    if (lateInfo.isLate) {
+      showToast(
+        `${cleanName} เช็คอินแล้ว (สาย ${lateInfo.lateMinutes} นาที · หัก ฿${lateInfo.deductionThb.toLocaleString()})`,
+        "schedule"
+      );
+    } else {
+      showToast(`${cleanName} เช็คอินเข้างานตรงเวลาเรียบร้อยแล้ว`, "how_to_reg");
+    }
+  };
+
+  const handleAttendanceCheckOut = async (recordId: string) => {
+    const uid = cloudUserRef.current?.uid || "local";
+    const target = attendanceRecords.find((r) => r.id === recordId);
+    if (!target) return;
+    const nowMillis = Date.now();
+    const checkOutAtLabel = formatThaiTimeLabel(nowMillis);
+    const durationMinutes = Math.max(
+      1,
+      Math.round((nowMillis - target.checkInMillis) / 60000)
+    );
+    const nextRecords = attendanceRecords.map((r) =>
+      r.id === recordId
+        ? { ...r, checkOutMillis: nowMillis, checkOutAtLabel, durationMinutes }
+        : r
+    );
+    setAttendanceRecords(nextRecords);
+    persistAttendanceLocal(uid, attendanceConfig, nextRecords);
+    if (cloudUserRef.current?.uid) {
+      void checkOutAttendanceRecordDoc(
+        cloudUserRef.current.uid,
+        recordId,
+        nowMillis,
+        checkOutAtLabel,
+        durationMinutes
+      );
+    }
+    showToast(`บันทึกเวลาเลิกงาน ${target.staffName} (${checkOutAtLabel} น.) แล้ว`, "logout");
+  };
+
+  const handleDeleteAttendanceRecord = async (recordId: string) => {
+    const uid = cloudUserRef.current?.uid || "local";
+    const nextRecords = attendanceRecords.filter((r) => r.id !== recordId);
+    setAttendanceRecords(nextRecords);
+    persistAttendanceLocal(uid, attendanceConfig, nextRecords);
+    if (cloudUserRef.current?.uid) {
+      void deleteAttendanceRecordDoc(cloudUserRef.current.uid, recordId);
+    }
+    showToast("ลบรายการเช็คอินเรียบร้อยแล้ว", "delete");
+  };
+
+  const handleUpdateAttendanceConfig = async (nextConfig: AttendanceConfig) => {
+    const uid = cloudUserRef.current?.uid || "local";
+    setAttendanceConfig(nextConfig);
+    persistAttendanceLocal(uid, nextConfig, attendanceRecords);
+    if (cloudUserRef.current?.uid) {
+      void saveAttendanceConfigDoc(cloudUserRef.current.uid, nextConfig);
+    }
+    showToast("บันทึกกติกาเข้างานและอัตราหักสายแล้ว", "tune");
+  };
+
   const pwa = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [soundPrefs, setSoundPrefs] = useState<SoundAlertPreferences>(() =>
@@ -378,14 +799,6 @@ function DenewStockApp() {
   const hasHydratedOrdersRef = useRef(false);
   const seenApprovalIdsRef = useRef<Set<string>>(new Set());
   const hasHydratedApprovalsRef = useRef(false);
-
-  // Browser / PWA Push Notification state for Low-Stock Threshold alerts
-  const [pushPermission, setPushPermission] = useState<PushPermissionState>(
-    () => getPushPermissionState()
-  );
-  const [pushEnabled, setPushEnabled] = useState<boolean>(() =>
-    loadPushEnabledPreference()
-  );
   const prevLowStockMapRef = useRef<Map<string, number>>(new Map());
   const hasHydratedLowStockPushRef = useRef(false);
 
@@ -399,10 +812,6 @@ function DenewStockApp() {
   useEffect(() => {
     saveSoundPreferences(soundPrefs);
   }, [soundPrefs]);
-
-  useEffect(() => {
-    savePushEnabledPreference(pushEnabled);
-  }, [pushEnabled]);
 
   // Unlock browser Web Audio once on first user gesture (when sound is enabled), then detach listeners
   // so iOS Safari doesn't invoke AudioContext on every tap or keep an idle audio session active.
@@ -645,13 +1054,18 @@ function DenewStockApp() {
     stampSynced();
   };
 
-  // Auto-persist lightweight store cache strictly to the signed-in account's localStorage.
-  // Single-pass serialization strips large inline base64 images so iOS Safari never freezes or
-  // hits its 5MB UTF-16 quota (which would evict Firebase Auth tokens).
+  // Auto-persist lightweight store cache strictly to the signed-in account's localStorage
+  // during browser idle time so 1,000+ product JSON serialization never causes iOS UI jank.
   useEffect(() => {
     if (!cloudUser) return;
     const uid = cloudUser.uid;
-    const timer = window.setTimeout(() => {
+    let idleHandle: number | null = null;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const persistNow = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
       }
@@ -668,34 +1082,37 @@ function DenewStockApp() {
           orders,
           customers,
           approvals,
-          notifications,
-          accountingEntries,
+          notifications: [],
+          accountingEntries: [],
           stockInRecords,
         };
         const storageKey = getAccountStorageKey(uid);
-        const compactSerialized = JSON.stringify(payload, (_key, value) => {
-          if (
-            typeof value === "string" &&
-            value.startsWith("data:image/") &&
-            value.length > 8_000
-          ) {
-            return "";
-          }
-          return value;
-        });
+        const serialized = JSON.stringify(payload);
         if (
-          compactSerialized.length <= 1_500_000 &&
-          compactSerialized !== lastPersistedCacheRef.current
+          serialized.length <= 1_800_000 &&
+          serialized !== lastPersistedCacheRef.current
         ) {
-          window.localStorage.setItem(storageKey, compactSerialized);
-          lastPersistedCacheRef.current = compactSerialized;
+          window.localStorage.setItem(storageKey, serialized);
+          lastPersistedCacheRef.current = serialized;
         }
       } catch {
         // Ignore storage quota errors gracefully (iOS private mode / 5MB cap)
       }
-    }, 2500);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === "function") {
+        idleHandle = win.requestIdleCallback(persistNow, { timeout: 2500 });
+      } else {
+        persistNow();
+      }
+    }, 6000);
+
     return () => {
       window.clearTimeout(timer);
+      if (idleHandle !== null && typeof win.cancelIdleCallback === "function") {
+        win.cancelIdleCallback(idleHandle);
+      }
     };
   }, [
     cloudUser,
@@ -710,8 +1127,6 @@ function DenewStockApp() {
     orders,
     customers,
     approvals,
-    notifications,
-    accountingEntries,
     stockInRecords,
   ]);
 
@@ -820,6 +1235,91 @@ function DenewStockApp() {
           (cloudProducts) => {
             setProducts(cloudProducts);
             stampSynced();
+
+            const legacyMatch = findBestLegacyDeviceStore(user.uid);
+            setLegacyDeviceCache(legacyMatch);
+
+            if (legacyMatch) {
+              const migrationMarkerKey = `denewstock_auto_migrated_${legacyMatch.storageKey}_to_${user.uid}`;
+              let alreadyMigrated = false;
+              try {
+                alreadyMigrated = window.localStorage.getItem(migrationMarkerKey) === "1";
+              } catch {
+                // ignore
+              }
+              const cloudImgCount = countProductsWithImages(cloudProducts);
+              const cloudCostCount = countProductsWithCosts(cloudProducts);
+              const legacyHasRicherData =
+                (legacyMatch.imagesCount > cloudImgCount) ||
+                (legacyMatch.costsCount > cloudCostCount) ||
+                (legacyMatch.store.products.length > cloudProducts.length);
+
+              if (
+                !alreadyMigrated &&
+                legacyHasRicherData &&
+                !autoRecoveredLegacyRef.current.has(migrationMarkerKey)
+              ) {
+                autoRecoveredLegacyRef.current.add(migrationMarkerKey);
+                const mergedProducts = mergeRecoveredProducts(
+                  cloudProducts,
+                  legacyMatch.store.products
+                );
+                const mergedCategories = Array.from(
+                  new Set([
+                    ...localSnapshotRef.current.categories,
+                    ...legacyMatch.store.categories,
+                  ])
+                );
+                const mergedSnapshot: PersistedStore = {
+                  ...localSnapshotRef.current,
+                  ownerName:
+                    localSnapshotRef.current.ownerName !== DEFAULT_OWNER_NAME
+                      ? localSnapshotRef.current.ownerName
+                      : legacyMatch.store.ownerName,
+                  ownerPin: legacyMatch.store.ownerPin || localSnapshotRef.current.ownerPin,
+                  promptPayId:
+                    localSnapshotRef.current.promptPayId || legacyMatch.store.promptPayId,
+                  promptPayName:
+                    localSnapshotRef.current.promptPayName || legacyMatch.store.promptPayName,
+                  categories: mergedCategories.length > 0 ? mergedCategories : INITIAL_CATEGORIES,
+                  products: mergedProducts,
+                  orders:
+                    localSnapshotRef.current.orders.length > 0
+                      ? localSnapshotRef.current.orders
+                      : legacyMatch.store.orders,
+                  customers:
+                    localSnapshotRef.current.customers.length > 0
+                      ? localSnapshotRef.current.customers
+                      : legacyMatch.store.customers,
+                  accountingEntries:
+                    localSnapshotRef.current.accountingEntries.length > 0
+                      ? localSnapshotRef.current.accountingEntries
+                      : legacyMatch.store.accountingEntries,
+                  stockInRecords:
+                    localSnapshotRef.current.stockInRecords.length > 0
+                      ? localSnapshotRef.current.stockInRecords
+                      : legacyMatch.store.stockInRecords,
+                };
+                applyStoreState(mergedSnapshot);
+                void syncFullWorkspaceToCloud(user.uid, mergedSnapshot)
+                  .then((summary) => {
+                    try {
+                      window.localStorage.setItem(migrationMarkerKey, "1");
+                    } catch {
+                      // ignore
+                    }
+                    stampSynced();
+                    showToast(
+                      `กู้คืนข้อมูลเดิมจากเครื่องนี้ขึ้นคลาวด์สำเร็จ (สินค้า ${summary.products} รายการ)`,
+                      "cloud_done"
+                    );
+                  })
+                  .catch((err) => {
+                    console.error("Auto legacy recovery failed:", err);
+                    autoRecoveredLegacyRef.current.delete(migrationMarkerKey);
+                  });
+              }
+            }
           },
           handleSnapshotError
         ),
@@ -871,12 +1371,17 @@ function DenewStockApp() {
 
       setCloudStatus("connected");
 
-      // Load secondary collections once via getDocs (cached locally, refreshed on tab open or manual sync)
-      void refreshSecondaryCloudData(
-        user.uid,
-        ["approvals", "notifications", "customers", "stockInRecords"],
-        true
-      );
+      // Defer lightweight header-badge collections briefly after initial boot so first paint &
+      // products/orders stay instant; customers & stockInRecords load strictly on-demand when opened.
+      window.setTimeout(() => {
+        if (!cancelled && generation === activeSessionGeneration) {
+          void refreshSecondaryCloudData(
+            user.uid,
+            ["approvals", "notifications"],
+            true
+          );
+        }
+      }, 1500);
     };
 
     // Instantly retry pending cloud workspace attachment when iOS returns online or wakes up
@@ -941,13 +1446,9 @@ function DenewStockApp() {
         return;
       }
 
-      try {
-        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-      } catch {
-        // ignore
-      }
-
       const cachedForAccount = loadAccountStore(user.uid);
+      const detectedLegacy = findBestLegacyDeviceStore(user.uid);
+      setLegacyDeviceCache(detectedLegacy);
       applyStoreState(cachedForAccount || createEmptyStore());
       setAuthError(null);
       setAuthProviderDisabled(false);
@@ -1126,6 +1627,145 @@ function DenewStockApp() {
     }
   };
 
+  const handleRestoreLegacyDeviceCache = async () => {
+    const targetUser = cloudUserRef.current;
+    if (!targetUser) {
+      showToast("กรุณาเข้าสู่ระบบก่อนกู้คืนข้อมูล", "error");
+      return;
+    }
+    const legacyMatch = findBestLegacyDeviceStore(targetUser.uid);
+    if (!legacyMatch) {
+      setLegacyDeviceCache(null);
+      showToast("ไม่พบข้อมูลแคชเก่าบนเครื่องนี้", "info");
+      return;
+    }
+    if (isSyncingCloudAll) return;
+    setIsSyncingCloudAll(true);
+    try {
+      const mergedProducts = mergeRecoveredProducts(
+        localSnapshotRef.current.products,
+        legacyMatch.store.products
+      );
+      const mergedCategories = Array.from(
+        new Set([
+          ...localSnapshotRef.current.categories,
+          ...legacyMatch.store.categories,
+        ])
+      );
+      const mergedSnapshot: PersistedStore = {
+        ...localSnapshotRef.current,
+        ownerName:
+          localSnapshotRef.current.ownerName !== DEFAULT_OWNER_NAME
+            ? localSnapshotRef.current.ownerName
+            : legacyMatch.store.ownerName,
+        ownerPin: legacyMatch.store.ownerPin || localSnapshotRef.current.ownerPin,
+        promptPayId:
+          localSnapshotRef.current.promptPayId || legacyMatch.store.promptPayId,
+        promptPayName:
+          localSnapshotRef.current.promptPayName || legacyMatch.store.promptPayName,
+        categories: mergedCategories.length > 0 ? mergedCategories : INITIAL_CATEGORIES,
+        products: mergedProducts,
+        orders:
+          localSnapshotRef.current.orders.length > 0
+            ? localSnapshotRef.current.orders
+            : legacyMatch.store.orders,
+        customers:
+          localSnapshotRef.current.customers.length > 0
+            ? localSnapshotRef.current.customers
+            : legacyMatch.store.customers,
+        accountingEntries:
+          localSnapshotRef.current.accountingEntries.length > 0
+            ? localSnapshotRef.current.accountingEntries
+            : legacyMatch.store.accountingEntries,
+        stockInRecords:
+          localSnapshotRef.current.stockInRecords.length > 0
+            ? localSnapshotRef.current.stockInRecords
+            : legacyMatch.store.stockInRecords,
+      };
+      applyStoreState(mergedSnapshot);
+      const summary = await syncFullWorkspaceToCloud(targetUser.uid, mergedSnapshot);
+      stampSynced();
+      showToast(
+        `กู้คืนข้อมูลเดิมสำเร็จ (สินค้า ${summary.products}, ออเดอร์ ${summary.orders}, ลูกค้า ${summary.customers} รายการ)`,
+        "cloud_done"
+      );
+    } catch (err) {
+      console.error("Failed to restore legacy device cache:", err);
+      showToast("ไม่สามารถกู้คืนข้อมูลขึ้นคลาวด์ได้ กรุณาลองใหม่", "error");
+    } finally {
+      setIsSyncingCloudAll(false);
+    }
+  };
+
+  const handleImportStoreBackupJson = async (file: File) => {
+    const targetUser = cloudUserRef.current;
+    if (!targetUser) {
+      showToast("กรุณาเข้าสู่ระบบก่อนนำเข้าไฟล์สำรอง", "error");
+      return;
+    }
+    if (isSyncingCloudAll) return;
+    setIsSyncingCloudAll(true);
+    try {
+      const text = await file.text();
+      const imported = parseStoreBackupJson(text);
+      const mergedProducts = mergeRecoveredProducts(
+        localSnapshotRef.current.products,
+        imported.products
+      );
+      const mergedCategories = Array.from(
+        new Set([...localSnapshotRef.current.categories, ...imported.categories])
+      );
+      const mergedSnapshot: PersistedStore = {
+        ...localSnapshotRef.current,
+        ownerName: imported.ownerName || localSnapshotRef.current.ownerName,
+        promptPayId: imported.promptPayId || localSnapshotRef.current.promptPayId,
+        promptPayName:
+          imported.promptPayName || localSnapshotRef.current.promptPayName,
+        categories: mergedCategories.length > 0 ? mergedCategories : INITIAL_CATEGORIES,
+        products: mergedProducts,
+        orders:
+          imported.orders.length > 0
+            ? imported.orders
+            : localSnapshotRef.current.orders,
+        customers:
+          imported.customers.length > 0
+            ? imported.customers
+            : localSnapshotRef.current.customers,
+        accountingEntries:
+          imported.accountingEntries.length > 0
+            ? imported.accountingEntries
+            : localSnapshotRef.current.accountingEntries,
+        stockInRecords:
+          imported.stockInRecords.length > 0
+            ? imported.stockInRecords
+            : localSnapshotRef.current.stockInRecords,
+        approvals:
+          imported.approvals.length > 0
+            ? imported.approvals
+            : localSnapshotRef.current.approvals,
+        notifications:
+          imported.notifications.length > 0
+            ? imported.notifications
+            : localSnapshotRef.current.notifications,
+      };
+      applyStoreState(mergedSnapshot);
+      const summary = await syncFullWorkspaceToCloud(targetUser.uid, mergedSnapshot);
+      stampSynced();
+      showToast(
+        `นำเข้าไฟล์สำรองและซิงก์ขึ้นคลาวด์สำเร็จ (สินค้า ${summary.products}, ออเดอร์ ${summary.orders} รายการ)`,
+        "cloud_done"
+      );
+    } catch (err) {
+      console.error("Failed to import store JSON backup:", err);
+      showToast(
+        err instanceof Error ? err.message : "ไฟล์สำรองข้อมูลไม่ถูกต้อง",
+        "error"
+      );
+    } finally {
+      setIsSyncingCloudAll(false);
+    }
+  };
+
   // Accounting and weekly sales chart are restricted to Owner mode only
   useEffect(() => {
     if (role === "staff" && activeTab === "accounting") {
@@ -1247,18 +1887,6 @@ function DenewStockApp() {
       if (products.length > 0) {
         hasHydratedLowStockPushRef.current = true;
         prevLowStockMapRef.current = currentLowMap;
-
-        if (
-          lowStockProducts.length > 0 &&
-          pushPermission === "granted" &&
-          pushEnabled &&
-          !hasSentSessionInitialLowStockPush(cloudUser.uid)
-        ) {
-          markSessionInitialLowStockPushSent(cloudUser.uid);
-          void sendLowStockPushNotification(lowStockProducts, {
-            onClick: () => handleNavigateInventory("low"),
-          });
-        }
       }
       return;
     }
@@ -1266,7 +1894,6 @@ function DenewStockApp() {
     const prevMap = prevLowStockMapRef.current;
     const newlyTriggered = lowStockProducts.filter((p) => {
       const prevStock = prevMap.get(p.id);
-      // Trigger if newly dropped below threshold OR newly dropped to 0 (out of stock)
       return prevStock === undefined || (prevStock > 0 && p.stock <= 0);
     });
 
@@ -1274,118 +1901,16 @@ function DenewStockApp() {
 
     if (newlyTriggered.length > 0) {
       triggerAlertSound("urgent_alert");
-      if (pushPermission === "granted" && pushEnabled) {
-        void sendLowStockPushNotification(lowStockProducts, {
-          newlyTriggered,
-          onClick: () => handleNavigateInventory("low"),
-        });
-      }
       const firstItem = newlyTriggered[0];
       showToast(
         newlyTriggered.length === 1
-          ? `⚠️ สต็อกต่ำกว่าเกณฑ์: ${firstItem.sku} ${firstItem.name} (เหลือ ${firstItem.stock}/${firstItem.lowThreshold} ชิ้น)`
-          : `⚠️ มีสินค้า ${newlyTriggered.length} รายการลดต่ำกว่าเกณฑ์ ต้องสั่งซื้อเพิ่ม!`,
+          ? `สต็อกต่ำกว่าเกณฑ์: ${firstItem.sku} ${firstItem.name} (เหลือ ${firstItem.stock}/${firstItem.lowThreshold} ชิ้น)`
+          : `มีสินค้า ${newlyTriggered.length} รายการลดต่ำกว่าเกณฑ์ ต้องสั่งซื้อเพิ่ม!`,
         "notification_important"
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cloudUser?.uid, products, pushPermission, pushEnabled]);
-
-  const handleEnableOrTogglePush = async () => {
-    const currentPerm = getPushPermissionState();
-    setPushPermission(currentPerm);
-
-    if (currentPerm === "unsupported") {
-      showToast(
-        "เบราว์เซอร์นี้ไม่รองรับ Push Notification (แต่แถบสีแดงหน้าแรกยังแจ้งเตือนให้อัตโนมัติ)",
-        "info"
-      );
-      return;
-    }
-
-    if (currentPerm === "denied") {
-      showToast(
-        "การแจ้งเตือน Push ถูกบล็อกอยู่ กรุณาเปิดอนุญาตการแจ้งเตือนที่ไอคอนรูปกุญแจหน้าแถบ URL ของเบราว์เซอร์",
-        "notifications_paused"
-      );
-      return;
-    }
-
-    if (currentPerm === "granted") {
-      const nextEnabled = !pushEnabled;
-      setPushEnabled(nextEnabled);
-      if (nextEnabled) {
-        const sent = await sendPushEnabledConfirmation(lowStockProducts, () =>
-          handleNavigateInventory("low")
-        );
-        showToast(
-          sent
-            ? "เปิดการแจ้งเตือน Push สต็อกต่ำแล้ว"
-            : "เปิดการแจ้งเตือน Push แล้ว (ระบบพร้อมส่งแจ้งเตือนเมื่อสต็อกต่ำกว่าเกณฑ์)",
-          "notifications_active"
-        );
-      } else {
-        showToast("ปิดการแจ้งเตือน Push ชั่วคราวแล้ว", "notifications_off");
-      }
-      return;
-    }
-
-    // Request permission from the browser
-    const nextPerm = await requestBrowserPushPermission();
-    setPushPermission(nextPerm);
-    if (nextPerm === "granted") {
-      setPushEnabled(true);
-      const sent = await sendPushEnabledConfirmation(lowStockProducts, () =>
-        handleNavigateInventory("low")
-      );
-      showToast(
-        sent
-          ? "เปิดรับแจ้งเตือน Push สต็อกต่ำเรียบร้อยแล้ว!"
-          : "อนุญาตการแจ้งเตือน Push เรียบร้อยแล้ว",
-        "notifications_active"
-      );
-    } else if (nextPerm === "denied") {
-      showToast(
-        "ไม่อนุญาต Push Notification — คุณยังสามารถดูแถบแจ้งเตือนสีแดงที่หน้าแรกได้ตลอดเวลา",
-        "notifications_off"
-      );
-    } else {
-      showToast(
-        "ยังไม่ได้ยืนยันสิทธิ์ Push Notification (หากเปิดในหน้าต่างพรีวิว ลองเปิดแอปในแท็บเต็มเพื่อรับ Push)",
-        "info"
-      );
-    }
-  };
-
-  const handleSendLowStockPushNow = async () => {
-    const currentPerm = getPushPermissionState();
-    setPushPermission(currentPerm);
-    if (currentPerm !== "granted") {
-      await handleEnableOrTogglePush();
-      return;
-    }
-    const sent =
-      lowStockProducts.length > 0
-        ? await sendLowStockPushNotification(lowStockProducts, {
-            onClick: () => handleNavigateInventory("low"),
-          })
-        : await sendPushEnabledConfirmation([], () =>
-            handleNavigateInventory("low")
-          );
-    if (sent) {
-      showToast(
-        lowStockProducts.length > 0
-          ? `ส่ง Push Notification เตือนสินค้าใกล้หมด ${lowStockProducts.length} รายการแล้ว`
-          : "ส่ง Push Notification ทดสอบเรียบร้อยแล้ว",
-        "notifications_active"
-      );
-    } else {
-      showToast(
-        "ไม่สามารถแสดง Push ในหน้าต่างนี้ได้ (ลองเปิดแอปในแท็บเต็มหรือติดตั้งเป็นแอปบนมือถือ)",
-        "info"
-      );
-    }
-  };
+  }, [cloudUser?.uid, products]);
 
   const handleQuickCreateOrder = () => {
     setPreselectedOrderCustomer(null);
@@ -1410,16 +1935,19 @@ function DenewStockApp() {
       setActiveTab("dashboard");
       return;
     }
-    setActiveTab(nextTab);
+    const resolvedTab: TabId = nextTab === "owner-auth" ? "settings" : nextTab;
+    setActiveTab(resolvedTab);
     const uid = cloudUserRef.current?.uid;
     if (!uid) return;
-    if (nextTab === "customers") {
+    if (resolvedTab === "customers") {
       void refreshSecondaryCloudData(uid, ["customers"]);
-    } else if (nextTab === "stock-history") {
+    } else if (resolvedTab === "stock-history") {
       void refreshSecondaryCloudData(uid, ["stockInRecords"]);
-    } else if (nextTab === "owner-auth") {
+    } else if (resolvedTab === "settings") {
       void refreshSecondaryCloudData(uid, ["approvals", "workspace"]);
-    } else if (nextTab === "orders") {
+    } else if (resolvedTab === "attendance") {
+      void loadAttendanceForUser(uid);
+    } else if (resolvedTab === "orders") {
       void checkIncomingOrdersRef.current?.(false);
     }
   };
@@ -1813,38 +2341,6 @@ function DenewStockApp() {
       );
     }
 
-    // 4. Automatically record total bill cost as an Accounting Expense ("ค่าสินค้าเข้าสต็อก") in Owner mode when cost is provided
-    if (canRecordCost && roundedTotalCost > 0) {
-      const accId = makeId("acc");
-      const skuCount = groupedBySku.size;
-      const expenseTitle = (
-        `รับสินค้าเข้าสต็อก บิล ${finalBillNumber} (${skuCount} รุ่น · ${totalAddedUnits.toLocaleString()} ชิ้น)`
-      ).slice(0, 200);
-      const expenseNote = `รายการรับเข้า: ${summarySegments.join(", ")}`.slice(
-        0,
-        480
-      );
-      const entryBody: Omit<AccountingEntry, "id"> = {
-        date: cleanDate,
-        type: "expense",
-        category: "ค่าสินค้าเข้าสต็อก",
-        title: expenseTitle,
-        amountThb: roundedTotalCost,
-        paymentMethod: payload.paymentMethod,
-        referenceCode: finalBillNumber,
-        note: expenseNote,
-        receiptImageUrl: payload.receiptImageUrl || undefined,
-      };
-      const createdEntry: AccountingEntry = { id: accId, ...entryBody };
-      setAccountingEntries((prev) => [createdEntry, ...prev]);
-      if (cloudUser) {
-        runCloudWrite(
-          createAccountingDoc(cloudUser.uid, accId, entryBody),
-          "บันทึกรายจ่ายค่าสินค้าเข้าบัญชีคลาวด์ไม่สำเร็จ"
-        );
-      }
-    }
-
     // Shared notification stays free of purchase cost figures so staff mode never sees cost
     pushNotification(
       "รับสินค้าเข้าสต็อกเรียบร้อย",
@@ -1854,11 +2350,7 @@ function DenewStockApp() {
 
     triggerAlertSound("important_change");
     showToast(
-      `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น (บิล ${finalBillNumber})${
-        canRecordCost && roundedTotalCost > 0
-          ? ` และลงรายจ่าย ฿${roundedTotalCost.toLocaleString()} ในหน้าบัญชีแล้ว`
-          : " บันทึกประวัติเรียบร้อยแล้ว"
-      }`,
+      `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น (บิล ${finalBillNumber}) บันทึกประวัติเรียบร้อยแล้ว`,
       "move_to_inbox"
     );
   };
@@ -2026,12 +2518,14 @@ function DenewStockApp() {
     const updatedOrdersToPersist: {
       id: string;
       items: OrderItem[];
+      totalThb: number;
       shareToken?: string;
       order: Order;
     }[] = [];
 
     setOrders((prev) =>
       prev.map((ord) => {
+        const isActiveOrder = ord.status !== "shipped";
         let changed = false;
         const nextItems = ord.items.map((it) => {
           const itSkuLower = it.sku.trim().toLowerCase();
@@ -2052,15 +2546,27 @@ function DenewStockApp() {
           const resolved = resolveOrderItemImage(it, [updatedProduct]);
           const nextImageUrl = resolved.src;
           const nextProductId = updatedProduct.id;
+          const nextSku = updatedProduct.sku.trim() || it.sku;
+          const nextName = updatedProduct.name.trim() || it.name;
+          const nextPrice =
+            isActiveOrder && Number.isFinite(updatedProduct.sellPriceThb)
+              ? updatedProduct.sellPriceThb
+              : it.unitPriceThb;
 
           if (
             nextImageUrl !== it.imageUrl ||
-            nextProductId !== it.productId
+            nextProductId !== it.productId ||
+            nextSku !== it.sku ||
+            nextName !== it.name ||
+            nextPrice !== it.unitPriceThb
           ) {
             changed = true;
             return {
               ...it,
               productId: nextProductId,
+              sku: nextSku,
+              name: nextName,
+              unitPriceThb: nextPrice,
               ...(nextImageUrl ? { imageUrl: nextImageUrl } : {}),
             };
           }
@@ -2068,10 +2574,18 @@ function DenewStockApp() {
         });
 
         if (!changed) return ord;
-        const nextOrder = { ...ord, items: nextItems };
+        const nextTotalThb = isActiveOrder
+          ? Number(
+              nextItems
+                .reduce((sum, item) => sum + item.quantity * item.unitPriceThb, 0)
+                .toFixed(2)
+            )
+          : ord.totalThb;
+        const nextOrder = { ...ord, items: nextItems, totalThb: nextTotalThb };
         updatedOrdersToPersist.push({
           id: ord.id,
           items: nextItems,
+          totalThb: nextTotalThb,
           shareToken: ord.shareToken,
           order: nextOrder,
         });
@@ -2080,9 +2594,9 @@ function DenewStockApp() {
     );
 
     updatedOrdersToPersist.forEach(
-      ({ id, items, shareToken, order: updatedOrd }) => {
+      ({ id, items, totalThb, shareToken, order: updatedOrd }) => {
         if (cloudUser) {
-          runCloudWrite(updateOrderItemsDoc(cloudUser.uid, id, items));
+          runCloudWrite(updateOrderItemsDoc(cloudUser.uid, id, items, totalThb));
         }
         if (isValidShareToken(shareToken)) {
           void syncPublicOrderShare(updatedOrd, shareToken);
@@ -2360,23 +2874,26 @@ function DenewStockApp() {
     const enrichedOrder = enrichOrderWithProductImages(order, products);
     const publicShare = buildPublicOrderSharePayload(
       enrichedOrder,
-      ownerName || "DénewStock",
+      ownerName || "ร้านจง Dénew Bag Store",
       shareToken,
       cloudUser?.uid || "local"
     );
     setSyncingShareOrderId(order.id);
     try {
+      if (cloudUser) {
+        try {
+          await upsertPublicOrderShareDoc(cloudUser.uid, publicShare);
+          return;
+        } catch {
+          // Fallback to server route only if Firestore write fails
+        }
+      }
       let idToken: string | null = null;
       if (cloudUser) {
         try {
           idToken = await cloudUser.getIdToken();
         } catch {
           idToken = null;
-        }
-        try {
-          await upsertPublicOrderShareDoc(cloudUser.uid, publicShare);
-        } catch {
-          // Server fallback below still keeps the customer status link live
         }
       }
       await publishPublicOrderShareToServer(publicShare, idToken);
@@ -2435,7 +2952,7 @@ function DenewStockApp() {
     const payload = buildPublicShopPayload({
       shopToken: activeToken,
       ownerUid: activeUser.uid,
-      storeName: ownerName || "DénewStock",
+      storeName: ownerName || "ร้านจง Dénew Bag Store",
       enabled: activeEnabled,
       promptPayId,
       promptPayName,
@@ -2447,22 +2964,28 @@ function DenewStockApp() {
 
     setIsSyncingPublicShop(true);
     try {
+      const cloudOk = await upsertPublicShopDoc(activeUser.uid, payload).catch(
+        () => false
+      );
+      if (cloudOk) {
+        lastSyncedShopSigRef.current = sig;
+        return true;
+      }
       let idToken: string | null = null;
       try {
         idToken = await activeUser.getIdToken();
       } catch {
         idToken = null;
       }
-      const [cloudOk] = await Promise.all([
-        upsertPublicShopDoc(activeUser.uid, payload).catch(() => false),
-        syncPublicShopToServer(payload, { notifyEnabled: false }, idToken).catch(
-          () => false
-        ),
-      ]);
-      if (cloudOk) {
+      const serverOk = await syncPublicShopToServer(
+        payload,
+        { notifyEnabled: false },
+        idToken
+      ).catch(() => false);
+      if (serverOk) {
         lastSyncedShopSigRef.current = sig;
       }
-      return cloudOk;
+      return serverOk;
     } finally {
       setIsSyncingPublicShop(false);
     }
@@ -2472,6 +2995,68 @@ function DenewStockApp() {
     const activeToken = ensureShopToken();
     setShowShareShopLinkModal(true);
     void syncPublicShopNow({ token: activeToken, force: true });
+  };
+
+  const handleSyncCustomerShopLink = async () => {
+    const activeToken = ensureShopToken();
+    const ok = await syncPublicShopNow({ token: activeToken, force: true });
+    setShowShareShopLinkModal(true);
+    if (ok) {
+      showToast(
+        `เชื่อมข้อมูลสินค้า ${products.length.toLocaleString()} รายการไปที่ลิงก์ลูกค้าแล้ว`,
+        "storefront"
+      );
+    } else {
+      showToast(
+        "ไม่สามารถเชื่อมข้อมูลไปที่ลิงก์ลูกค้าได้ กรุณาตรวจสอบอินเทอร์เน็ต",
+        "cloud_off"
+      );
+    }
+  };
+
+  const handleClearAppCache = async () => {
+    try {
+      const uid = cloudUserRef.current?.uid;
+      if (uid) {
+        try {
+          window.localStorage.removeItem(getAccountStorageKey(uid));
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        window.sessionStorage.clear();
+      } catch {
+        // ignore
+      }
+      lastPersistedCacheRef.current = "";
+      lastSecondaryFetchRef.current = {};
+      lastSyncedShopSigRef.current = "";
+
+      if (typeof window !== "undefined" && "caches" in window) {
+        try {
+          const cacheNames = await window.caches.keys();
+          await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        try {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((reg) => reg.unregister()));
+        } catch {
+          // ignore
+        }
+      }
+
+      showToast("เคลียร์แคชเรียบร้อยแล้ว กำลังโหลดข้อมูลใหม่...", "cleaning_services");
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 450);
+    } catch {
+      showToast("ไม่สามารถเคลียร์แคชได้ กรุณารีเฟรชหน้าจออีกครั้ง", "error");
+    }
   };
 
   const handleToggleShopEnabled = (enabled: boolean) => {
@@ -2517,7 +3102,7 @@ function DenewStockApp() {
     const payload = buildPublicShopPayload({
       shopToken,
       ownerUid: cloudUser.uid,
-      storeName: ownerName || "DénewStock",
+      storeName: ownerName || "ร้านจง Dénew Bag Store",
       enabled: shopEnabled,
       promptPayId,
       promptPayName,
@@ -2532,18 +3117,9 @@ function DenewStockApp() {
       void (async () => {
         setIsSyncingPublicShop(true);
         try {
-          let idToken: string | null = null;
-          try {
-            idToken = await cloudUser.getIdToken();
-          } catch {
-            idToken = null;
-          }
-          const [cloudOk] = await Promise.all([
-            upsertPublicShopDoc(cloudUser.uid, payload).catch(() => false),
-            syncPublicShopToServer(payload, { notifyEnabled: false }, idToken).catch(
-              () => false
-            ),
-          ]);
+          const cloudOk = await upsertPublicShopDoc(cloudUser.uid, payload).catch(
+            () => false
+          );
           if (!cancelled && cloudOk) {
             lastSyncedShopSigRef.current = sig;
           }
@@ -2551,7 +3127,7 @@ function DenewStockApp() {
           if (!cancelled) setIsSyncingPublicShop(false);
         }
       })();
-    }, 1500);
+    }, 2000);
 
     return () => {
       cancelled = true;
@@ -2679,32 +3255,7 @@ function DenewStockApp() {
         prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
       );
 
-      let createdAccEntry: AccountingEntry | undefined;
-      if (newOrder.totalThb > 0) {
-        const accId = makeId("acc");
-        const accData: Omit<AccountingEntry, "id"> = {
-          date: getTodayIso(),
-          type: "income",
-          category: "ยอดขายสินค้า",
-          title: `ออเดอร์ลูกค้าสั่งเอง #${newOrder.id} (${newOrder.customerName})`,
-          amountThb: newOrder.totalThb,
-          paymentMethod:
-            newOrder.shippingOption === "store_pickup" ? "เงินสด" : "โอนธนาคาร",
-          referenceCode: newOrder.id,
-          note: orderItems
-            .map(
-              (i) =>
-                `${i.name}${i.colorName ? `(${i.colorName})` : ""} x${i.quantity}`
-            )
-            .join(", "),
-          sourceOrderId: newOrder.id,
-        };
-        createdAccEntry = { id: accId, ...accData };
-        setAccountingEntries((prev) => [createdAccEntry!, ...prev]);
-        runCloudWrite(createAccountingDoc(uid, accId, accData));
-      }
-
-      const noti = pushNotification(
+      pushNotification(
         `ออเดอร์ใหม่จากลิงก์ลูกค้า #${newOrder.id}`,
         `${newOrder.customerName} · ฿${newOrder.totalThb.toLocaleString()} (${orderItems.length} รายการ)`,
         "order",
@@ -2720,7 +3271,9 @@ function DenewStockApp() {
       void markIncomingShopOrderStatus(activeToken, inc.orderId, "imported").catch(
         () => {}
       );
-      void markServerShopOrderImported(activeToken, inc.orderId, idToken);
+      if (idToken) {
+        void markServerShopOrderImported(activeToken, inc.orderId, idToken);
+      }
 
       triggerAlertSound("new_order");
       showToast(
@@ -2738,21 +3291,12 @@ function DenewStockApp() {
       lastSecondaryFetchRef.current.incomingOrders = now;
 
       try {
-        let token: string | null = null;
-        try {
-          token = await cloudUser.getIdToken();
-        } catch {
-          token = null;
-        }
-        const [cloudIncoming, serverIncoming] = await Promise.all([
-          fetchIncomingShopOrdersOnce(uid, activeToken).catch(() => []),
-          token
-            ? fetchPendingShopOrdersFromServer(activeToken, token).catch(() => [])
-            : Promise.resolve([]),
-        ]);
-        const merged = [...cloudIncoming, ...serverIncoming];
-        for (const inc of merged) {
-          await importIncomingOrder(inc, token);
+        const cloudIncoming = await fetchIncomingShopOrdersOnce(
+          uid,
+          activeToken
+        ).catch(() => []);
+        for (const inc of cloudIncoming) {
+          await importIncomingOrder(inc, null);
         }
       } catch {
         // non-fatal
@@ -2829,11 +3373,10 @@ function DenewStockApp() {
       };
     });
 
-    setOrders((prev) =>
-      prev.map((order) =>
-        order.id === orderId ? { ...order, items: nextItems } : order
-      )
+    const nextOrders = orders.map((order) =>
+      order.id === orderId ? { ...order, items: nextItems } : order
     );
+    setOrders(nextOrders);
     if (cloudUser) {
       runCloudWrite(updateOrderItemsDoc(cloudUser.uid, orderId, nextItems));
     }
@@ -2842,6 +3385,20 @@ function DenewStockApp() {
         { ...targetOrder, items: nextItems },
         targetOrder.shareToken
       );
+    }
+    // Immediate local save for picking progress so closing Safari mid-pick never loses checks
+    const storageKey = cloudUser ? getAccountStorageKey(cloudUser.uid) : null;
+    if (storageKey) {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          parsed.orders = nextOrders;
+          window.localStorage.setItem(storageKey, JSON.stringify(parsed));
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
     }
   };
 
@@ -2874,11 +3431,10 @@ function DenewStockApp() {
       };
     });
 
-    setOrders((prev) =>
-      prev.map((order) =>
-        order.id === orderId ? { ...order, items: nextItems } : order
-      )
+    const nextOrders = orders.map((order) =>
+      order.id === orderId ? { ...order, items: nextItems } : order
     );
+    setOrders(nextOrders);
     if (cloudUser) {
       runCloudWrite(updateOrderItemsDoc(cloudUser.uid, orderId, nextItems));
     }
@@ -2887,6 +3443,19 @@ function DenewStockApp() {
         { ...targetOrder, items: nextItems },
         targetOrder.shareToken
       );
+    }
+    const storageKey = cloudUser ? getAccountStorageKey(cloudUser.uid) : null;
+    if (storageKey) {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          parsed.orders = nextOrders;
+          window.localStorage.setItem(storageKey, JSON.stringify(parsed));
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
     }
   };
 
@@ -3289,35 +3858,8 @@ function DenewStockApp() {
     );
     setOrders((prev) => [newOrder, ...prev]);
 
-    // Auto-log income entry in Accounting ledger for this order
-    let createdAccEntry: AccountingEntry | undefined;
-    if (totalThb > 0) {
-      const accId = makeId("acc");
-      const accEntryData: Omit<AccountingEntry, "id"> = {
-        date: getTodayIso(),
-        type: "income",
-        category: "ยอดขายสินค้า",
-        title: `ยอดขายออเดอร์ #${newId} (${customerName})`,
-        amountThb: totalThb,
-        paymentMethod: orderType === "walk_in" ? "เงินสด" : "โอนธนาคาร",
-        referenceCode: newId,
-        note: items
-          .map(
-            (i) =>
-              `${i.name}${i.colorName ? `(${i.colorName})` : ""} x${i.quantity}`
-          )
-          .join(", "),
-        sourceOrderId: newId,
-      };
-      createdAccEntry = { id: accId, ...accEntryData };
-      setAccountingEntries((prev) => [createdAccEntry!, ...prev]);
-      if (cloudUser) {
-        runCloudWrite(createAccountingDoc(cloudUser.uid, accId, accEntryData));
-      }
-    }
-
     const typeLabel = orderType === "walk_in" ? "Walk-in" : "ส่งของ";
-    const noti = pushNotification(
+    pushNotification(
       `ออเดอร์ใหม่ #${newId} (${typeLabel})`,
       `${customerName} · ฿${totalThb.toLocaleString()}`,
       "order",
@@ -3366,76 +3908,12 @@ function DenewStockApp() {
     order: Order,
     paidAmountThb: number
   ) => {
-    const amount = Number.isFinite(paidAmountThb) && paidAmountThb > 0
-      ? Number(paidAmountThb.toFixed(2))
-      : order.totalThb;
-    const existing = accountingEntries.find(
-      (e) => e.sourceOrderId === order.id
-    );
-
-    if (existing) {
-      const updatedFields: Omit<AccountingEntry, "id"> = {
-        date: existing.date || getTodayIso(),
-        type: "income",
-        category: existing.category || "ยอดขายสินค้า",
-        title: `รับโอนพร้อมเพย์ออเดอร์ #${order.id} (${order.customerName})`,
-        amountThb: amount,
-        paymentMethod: "พร้อมเพย์",
-        referenceCode: existing.referenceCode || order.id,
-        note:
-          existing.note ||
-          order.items
-            .map(
-              (i) =>
-                `${i.name}${i.colorName ? `(${i.colorName})` : ""} x${i.quantity}`
-            )
-            .join(", "),
-        sourceOrderId: order.id,
-        ...(existing.receiptImageUrl
-          ? { receiptImageUrl: existing.receiptImageUrl }
-          : {}),
-      };
-      setAccountingEntries((prev) =>
-        prev.map((e) =>
-          e.id === existing.id ? { id: existing.id, ...updatedFields } : e
-        )
-      );
-      if (cloudUser) {
-        runCloudWrite(
-          updateAccountingDoc(cloudUser.uid, existing.id, updatedFields),
-          "อัปเดตรายการรับโอนพร้อมเพย์บนคลาวด์ไม่สำเร็จ"
-        );
-      }
-    } else {
-      const accId = makeId("acc");
-      const entryData: Omit<AccountingEntry, "id"> = {
-        date: getTodayIso(),
-        type: "income",
-        category: "ยอดขายสินค้า",
-        title: `รับโอนพร้อมเพย์ออเดอร์ #${order.id} (${order.customerName})`,
-        amountThb: amount,
-        paymentMethod: "พร้อมเพย์",
-        referenceCode: order.id,
-        note: order.items
-          .map(
-            (i) =>
-              `${i.name}${i.colorName ? `(${i.colorName})` : ""} x${i.quantity}`
-          )
-          .join(", "),
-        sourceOrderId: order.id,
-      };
-      const created: AccountingEntry = { id: accId, ...entryData };
-      setAccountingEntries((prev) => [created, ...prev]);
-      if (cloudUser) {
-        runCloudWrite(
-          createAccountingDoc(cloudUser.uid, accId, entryData),
-          "บันทึกรับโอนพร้อมเพย์ลงคลาวด์ไม่สำเร็จ"
-        );
-      }
-    }
-
+    const amount =
+      Number.isFinite(paidAmountThb) && paidAmountThb > 0
+        ? Number(paidAmountThb.toFixed(2))
+        : order.totalThb;
     showToast(
-      `ยืนยันรับโอนพร้อมเพย์ #${order.id} (฿${amount.toLocaleString()}) และบันทึกลงบัญชีแล้ว`,
+      `ยืนยันรับโอนพร้อมเพย์ #${order.id} (฿${amount.toLocaleString()}) เรียบร้อยแล้ว`,
       "task_alt"
     );
   };
@@ -3666,7 +4144,7 @@ function DenewStockApp() {
   const handleTriggerInstallApp = async () => {
     const outcome = await pwa.promptInstall();
     if (outcome === "accepted") {
-      showToast("กำลังติดตั้งแอพ DénewStock ลงหน้าจอหลัก", "install_mobile");
+      showToast("กำลังติดตั้งแอพ ร้านจง Dénew Bag Store ลงหน้าจอหลัก", "install_mobile");
     } else if (outcome === "manual") {
       setShowInstallGuide(true);
     }
@@ -3677,7 +4155,7 @@ function DenewStockApp() {
       <div className="min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center gap-3 px-4 pt-safe pb-safe">
         <img
           src="/icon.svg"
-          alt="DénewStock"
+          alt="ร้านจง Dénew Bag Store"
           loading="lazy"
           decoding="async"
           className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"
@@ -3694,17 +4172,19 @@ function DenewStockApp() {
 
   if (!cloudUser) {
     return (
-      <LoginScreen
-        isSigningIn={cloudStatus === "connecting"}
-        errorMessage={authError}
-        providerDisabled={authProviderDisabled}
-        onSignInWithPassword={handleSignInWithPassword}
-        onRegisterWithPassword={handleRegisterWithPassword}
-        onClearError={() => {
-          setAuthError(null);
-          setAuthProviderDisabled(false);
-        }}
-      />
+      <Suspense fallback={<ViewChunkFallback />}>
+        <LoginScreen
+          isSigningIn={cloudStatus === "connecting"}
+          errorMessage={authError}
+          providerDisabled={authProviderDisabled}
+          onSignInWithPassword={handleSignInWithPassword}
+          onRegisterWithPassword={handleRegisterWithPassword}
+          onClearError={() => {
+            setAuthError(null);
+            setAuthProviderDisabled(false);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -3750,7 +4230,7 @@ function DenewStockApp() {
                 ? "stock-history"
                 : "inventory"
             );
-          } else if (noti.type === "approval") setActiveTab("owner-auth");
+          } else if (noti.type === "approval") handleTabChange("settings");
         }}
         onDeleteNotification={handleDeleteNotification}
         onClearAllNotifications={handleClearAllNotifications}
@@ -3797,10 +4277,8 @@ function DenewStockApp() {
           playAlertSound("new_order", { force: true });
           showToast("ทดสอบเสียงแจ้งเตือนออเดอร์ใหม่", "notifications_active");
         }}
-        pushPermission={pushPermission}
-        pushEnabled={pushEnabled}
-        onEnableOrTogglePush={() => void handleEnableOrTogglePush()}
-        onSendLowStockPushNow={() => void handleSendLowStockPushNow()}
+        onOpenShareShopLink={handleOpenShareShopLink}
+        shopEnabled={shopEnabled}
       />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 md:px-6 main-mobile-spacing">
@@ -3809,6 +4287,7 @@ function DenewStockApp() {
           onTriggerInstall={() => void handleTriggerInstallApp()}
         />
 
+        <Suspense fallback={<ViewChunkFallback />}>
         {activeTab === "dashboard" && (
           <DashboardView
             role={role}
@@ -3823,7 +4302,7 @@ function DenewStockApp() {
             onNavigateInventory={handleNavigateInventory}
             onNavigateOrdersWithTab={(tab) => {
               setActiveOrderTab(tab);
-              setActiveTab("orders");
+              handleTabChange("orders");
             }}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onSelectProductForEdit={(prod) => setEditingProduct(prod)}
@@ -3831,13 +4310,14 @@ function DenewStockApp() {
             onMarkReadyToShip={handleMarkReadyToShip}
             onOpenPaymentQr={(order) => setPaymentQrOrder(order)}
             onOpenShareOrder={handleOpenShareOrder}
-            onOpenShareShopLink={handleOpenShareShopLink}
+            onOpenAttendance={() => handleTabChange("attendance")}
+            attendanceRecords={attendanceRecords}
+            attendanceConfig={attendanceConfig}
+            onAttendanceCheckIn={handleAttendanceCheckIn}
+            onAttendanceCheckOut={handleAttendanceCheckOut}
+            onNotify={showToast}
             onDeleteOrder={handleDeleteOrder}
             onDeleteProduct={handleDeleteProduct}
-            pushPermission={pushPermission}
-            pushEnabled={pushEnabled}
-            onEnableOrTogglePush={() => void handleEnableOrTogglePush()}
-            onSendLowStockPushNow={() => void handleSendLowStockPushNow()}
           />
         )}
 
@@ -3854,8 +4334,7 @@ function DenewStockApp() {
             onNotify={showToast}
             onQuickCreateOrderForProduct={handleQuickCreateOrderForProduct}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
-            onOpenStockHistory={() => setActiveTab("stock-history")}
-            onOpenShareShopLink={handleOpenShareShopLink}
+            onOpenStockHistory={() => handleTabChange("stock-history")}
             stockInCount={stockInRecords.length}
             onOpenAddProduct={() => setShowAddProductModal(true)}
             onAddCategory={handleAddCategory}
@@ -3872,7 +4351,7 @@ function DenewStockApp() {
             role={role}
             records={stockInRecords}
             accountingEntries={[]}
-            onBackToInventory={() => setActiveTab("inventory")}
+            onBackToInventory={() => handleTabChange("inventory")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onDeleteRecord={handleDeleteStockInRecord}
             onNotify={showToast}
@@ -3887,12 +4366,13 @@ function DenewStockApp() {
             activeOrderTab={activeOrderTab}
             onTabChange={setActiveOrderTab}
             onOpenCreateOrder={() => {
+              if (cloudUser) {
+                void refreshSecondaryCloudData(cloudUser.uid, ["customers"]);
+              }
               setPreselectedOrderCustomer(null);
               setPreselectedOrderProduct(null);
               setShowCreateOrderModal(true);
             }}
-            onOpenShareShopLink={handleOpenShareShopLink}
-            shopEnabled={shopEnabled}
             onToggleItemPicked={handleToggleItemPicked}
             onUpdateItemPick={handleUpdateOrderItemPick}
             onConfirmPack={handleConfirmPack}
@@ -3921,8 +4401,22 @@ function DenewStockApp() {
           />
         )}
 
-        {activeTab === "owner-auth" && (
-          <OwnerAuthView
+        {activeTab === "attendance" && (
+          <AttendanceView
+            role={role}
+            records={attendanceRecords}
+            config={attendanceConfig}
+            isLoading={isLoadingAttendance}
+            onCheckIn={handleAttendanceCheckIn}
+            onCheckOut={handleAttendanceCheckOut}
+            onDeleteRecord={handleDeleteAttendanceRecord}
+            onUpdateConfig={handleUpdateAttendanceConfig}
+            onNotify={showToast}
+          />
+        )}
+
+        {(activeTab === "settings" || activeTab === "owner-auth") && (
+          <SettingsView
             role={role}
             ownerName={ownerName}
             onUpdateOwnerName={(newName) => {
@@ -3932,7 +4426,7 @@ function DenewStockApp() {
                   updateWorkspaceSettings(cloudUser.uid, { ownerName: newName })
                 );
               }
-              showToast(`อัปเดตชื่อเจ้าของร้านเป็น "${newName}" แล้ว`, "badge");
+              showToast(`อัปเดตชื่อร้านค้าเป็น "${newName}" แล้ว`, "badge");
             }}
             ownerPin={ownerPin}
             onChangeOwnerPin={(newPin) => {
@@ -3942,40 +4436,75 @@ function DenewStockApp() {
                   updateWorkspaceSettings(cloudUser.uid, { ownerPin: newPin })
                 );
               }
-              showToast("เปลี่ยนรหัสผ่านเจ้าของร้านเรียบร้อยแล้ว", "key");
+              showToast("เปลี่ยนรหัส PIN เจ้าของร้านเรียบร้อยแล้ว", "key");
             }}
             promptPayId={promptPayId}
             promptPayName={promptPayName}
-            onUpdatePromptPayConfig={handleUpdatePromptPayConfig}
-            pendingCount={pendingOrdersCount}
-            packingCount={packingOrdersCount}
-            readyToShipCount={readyToShipOrdersCount}
-            shippedCount={shippedOrdersCount}
+            onUpdatePromptPayConfig={(nextPromptPayId, nextPromptPayName) =>
+              handleUpdatePromptPayConfig({
+                promptPayId: nextPromptPayId,
+                promptPayName: nextPromptPayName,
+              })
+            }
+            shopEnabled={shopEnabled}
+            onToggleShopEnabled={handleToggleShopEnabled}
+            onOpenShareShopLink={handleOpenShareShopLink}
+            onSyncCustomerShopLink={handleSyncCustomerShopLink}
+            isSyncingCustomerShopLink={isSyncingPublicShop}
+            soundEnabled={soundPrefs.enabled}
+            remindReadyToShip={soundPrefs.remindReadyToShip}
+            onToggleSound={() => {
+              unlockAudioContext();
+              setSoundPrefs((prev) => {
+                const nextEnabled = !prev.enabled;
+                if (nextEnabled) {
+                  playAlertSound("important_change", { force: true });
+                  showToast("เปิดเสียงแจ้งเตือนร้านค้าแล้ว", "volume_up");
+                } else {
+                  showToast("ปิดเสียงแจ้งเตือนชั่วคราวแล้ว", "volume_off");
+                }
+                return { ...prev, enabled: nextEnabled };
+              });
+            }}
+            onToggleRemindReadyToShip={() => {
+              setSoundPrefs((prev) => ({
+                ...prev,
+                remindReadyToShip: !prev.remindReadyToShip,
+              }));
+            }}
+            onTestSound={() => {
+              unlockAudioContext();
+              playAlertSound("new_order", { force: true });
+              showToast("ทดสอบเสียงแจ้งเตือนออเดอร์ใหม่", "notifications_active");
+            }}
             approvalRequests={approvals}
-            onQuickCreateOrder={handleQuickCreateOrder}
-            onGoToOrders={() => setActiveTab("orders")}
-            onAuthenticateOwner={() =>
-              handleRoleChange(
-                "owner",
-                "ปลดล็อกโหมดเจ้าของร้านแล้ว",
-                "admin_panel_settings"
-              )
-            }
-            onSwitchToStaff={() =>
-              handleRoleChange("staff", "เข้าสู่โหมดพนักงานแล้ว", "badge")
-            }
             onApproveStockRequest={handleApproveStockRequest}
             onDeleteApprovalRequest={handleDeleteApprovalRequest}
             onClearAllApprovals={handleClearAllApprovals}
-            onNotify={showToast}
             cloudStatus={cloudStatus}
             cloudUserEmail={accountIdentifier}
             cloudUserName={cloudUser?.displayName}
-            onChangeLoginPassword={handleChangeLoginPassword}
+            lastSyncedLabel={liveSyncDisplayLabel}
             isSyncingCloudAll={isSyncingCloudAll}
             onRefreshCloudData={handleSyncNow}
-            onDisconnectCloud={() => void handleDisconnectCloud()}
             onSyncAllToCloud={() => void handleSyncAllToCloud()}
+            onClearCache={handleClearAppCache}
+            onChangeLoginPassword={async (currentPassword, newPassword) => {
+              const result = await handleChangeLoginPassword(
+                currentPassword,
+                newPassword
+              );
+              if (!result.ok) {
+                throw new Error(
+                  result.error || "ไม่สามารถเปลี่ยนรหัสผ่านได้ กรุณาลองใหม่"
+                );
+              }
+            }}
+            onDisconnectCloud={() => void handleDisconnectCloud()}
+            onSwitchToStaff={() =>
+              handleRoleChange("staff", "เข้าสู่โหมดพนักงานแล้ว", "badge")
+            }
+            onOpenOwnerLogin={() => setShowOwnerPinModal(true)}
             backupCounts={{
               products: products.length,
               orders: orders.length,
@@ -3984,10 +4513,24 @@ function DenewStockApp() {
             }}
             lastJsonBackupLabel={lastJsonBackupLabel}
             onExportStoreBackupJson={handleExportStoreBackupJson}
+            onImportStoreBackupJson={handleImportStoreBackupJson}
+            legacyBackupInfo={
+              legacyDeviceCache
+                ? {
+                    productsCount: legacyDeviceCache.store.products.length,
+                    imagesCount: legacyDeviceCache.imagesCount,
+                    costsCount: legacyDeviceCache.costsCount,
+                    ordersCount: legacyDeviceCache.store.orders.length,
+                  }
+                : null
+            }
+            onRestoreLegacyDeviceCache={handleRestoreLegacyDeviceCache}
             isStandalone={pwa.isStandalone}
             onInstallApp={() => void handleTriggerInstallApp()}
+            onNotify={showToast}
           />
         )}
+        </Suspense>
       </main>
 
       <BottomNav
@@ -4018,8 +4561,8 @@ function DenewStockApp() {
         </div>
       </div>
 
-      {/* Modals */}
-
+      {/* Modals (Lazy-loaded on demand so initial mobile bundle stays ultra-light) */}
+      <Suspense fallback={null}>
       {showAddProductModal && (
         <AddProductModal
           role={role}
@@ -4065,7 +4608,7 @@ function DenewStockApp() {
             if (role === "staff") {
               setShowOwnerPinModal(true);
             } else {
-              setActiveTab("owner-auth");
+              handleTabChange("settings");
             }
           }}
         />
@@ -4128,11 +4671,11 @@ function DenewStockApp() {
             <ShareOrderModal
               order={enrichedSharingOrder}
               products={products}
-              storeName={ownerName || "DénewStock"}
+              storeName={ownerName || STORE_BRAND_NAME}
               shareToken={shareToken}
               publicShare={buildPublicOrderSharePayload(
                 enrichedSharingOrder,
-                ownerName || "DénewStock",
+                ownerName || STORE_BRAND_NAME,
                 shareToken,
                 cloudUser?.uid || "local"
               )}
@@ -4152,13 +4695,13 @@ function DenewStockApp() {
       {showShareShopLinkModal && isValidShareToken(shopToken) && (
         <ShareShopLinkModal
           role={role}
-          storeName={ownerName || "DénewStock"}
+          storeName={ownerName || STORE_BRAND_NAME}
           shopToken={shopToken}
           shopEnabled={shopEnabled}
           catalogPreview={buildPublicShopPayload({
             shopToken,
             ownerUid: cloudUser?.uid || "local",
-            storeName: ownerName || "DénewStock",
+            storeName: ownerName || STORE_BRAND_NAME,
             enabled: shopEnabled,
             promptPayId,
             promptPayName,
@@ -4210,12 +4753,15 @@ function DenewStockApp() {
         />
       )}
 
-      <PWAInstallGuideModal
-        open={showInstallGuide}
-        onClose={() => setShowInstallGuide(false)}
-        isIOS={pwa.isIOS}
-        isAndroid={pwa.isAndroid}
-      />
+      {showInstallGuide && (
+        <PWAInstallGuideModal
+          open={showInstallGuide}
+          onClose={() => setShowInstallGuide(false)}
+          isIOS={pwa.isIOS}
+          isAndroid={pwa.isAndroid}
+        />
+      )}
+      </Suspense>
     </div>
   );
 }

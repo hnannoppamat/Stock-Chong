@@ -156,7 +156,7 @@ export function ShareOrderModal({
     if (!canNativeShare) return;
     try {
       await navigator.share({
-        title: `${shareTitle} · DénewStock`,
+        title: `${shareTitle} · ร้านจง Dénew Bag Store`,
         text: summaryText,
         url: shareUrl,
       });
@@ -260,7 +260,7 @@ export function ShareOrderModal({
                   />
                   <div className="p-2.5 min-w-0 flex-1 flex flex-col justify-center gap-0.5">
                     <p className="text-[12.5px] font-bold text-on-surface line-clamp-2 leading-snug">
-                      {shareTitle} · DénewStock
+                      {shareTitle} · ร้านจง Dénew Bag Store
                     </p>
                     <p className="text-[11px] text-on-surface-variant line-clamp-2 leading-snug tabular-nums">
                       สรุปออเดอร์ของ{ownerLabel} · {totalQty} ชิ้น · ยอดรวม ฿

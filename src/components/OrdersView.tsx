@@ -24,7 +24,6 @@ import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
-import { WeeklySalesChart } from "./WeeklySalesChart";
 
 const ORDERS_PER_PAGE = 20;
 
@@ -35,8 +34,6 @@ interface OrdersViewProps {
   activeOrderTab: OrdersTab;
   onTabChange: (tab: OrdersTab) => void;
   onOpenCreateOrder: () => void;
-  onOpenShareShopLink?: () => void;
-  shopEnabled?: boolean;
   onToggleItemPicked: (orderId: string, itemIndex: number) => void;
   onUpdateItemPick?: (
     orderId: string,
@@ -189,8 +186,6 @@ export const OrdersView = memo(function OrdersView({
   activeOrderTab,
   onTabChange,
   onOpenCreateOrder,
-  onOpenShareShopLink,
-  shopEnabled = true,
   onToggleItemPicked,
   onUpdateItemPick,
   onConfirmPack,
@@ -251,6 +246,22 @@ export const OrdersView = memo(function OrdersView({
   } | null>(null);
   const [editingPickKey, setEditingPickKey] = useState<string | null>(null);
   const [pickQtyDraft, setPickQtyDraft] = useState<string>("");
+  const [pickFilterByOrder, setPickFilterByOrder] = useState<
+    Record<string, "all" | "unpicked" | "picked">
+  >({});
+  const [autoSavedPickByOrder, setAutoSavedPickByOrder] = useState<
+    Record<string, string>
+  >({});
+
+  const markPickAutoSaved = (orderId: string) => {
+    const nowLabel = new Date().toLocaleTimeString("th-TH", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    setAutoSavedPickByOrder((prev) => ({ ...prev, [orderId]: nowLabel }));
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -374,11 +385,7 @@ export const OrdersView = memo(function OrdersView({
     });
   }, [orders, deferredSearchQuery, trackingByOrder]);
 
-  const isWeeklyChartTab =
-    role === "owner" && activeOrderTab === "weekly_chart" && !hasActiveSearch;
-
   const visibleOrders = useMemo(() => {
-    if (isWeeklyChartTab) return [];
     if (hasActiveSearch) {
       return allSearchMatches;
     }
@@ -386,9 +393,8 @@ export const OrdersView = memo(function OrdersView({
     if (activeOrderTab === "packing") return packingOrders;
     if (activeOrderTab === "ready_to_ship") return readyToShipOrders;
     if (activeOrderTab === "shipped") return shippedOrders;
-    return [];
+    return pendingOrders;
   }, [
-    isWeeklyChartTab,
     hasActiveSearch,
     allSearchMatches,
     activeOrderTab,
@@ -478,15 +484,6 @@ export const OrdersView = memo(function OrdersView({
       label: "จัดส่งแล้ว",
       count: statusSource.filter((o) => o.status === "shipped").length,
     },
-    ...(role === "owner"
-      ? [
-          {
-            id: "weekly_chart" as const,
-            label: "กราฟรายสัปดาห์",
-            icon: "bar_chart",
-          },
-        ]
-      : []),
   ];
 
   const handleSelectStatusCard = (status: OrdersTab) => {
@@ -519,8 +516,7 @@ export const OrdersView = memo(function OrdersView({
     try {
       const result = await uploadPhoto(file, {
         folder: target.hasColor ? "colors" : "products",
-        maxDimension: 1600,
-        maxFallbackChars: target.hasColor ? 72000 : 140000,
+        maxDimension: 800,
       });
       onAttachItemImage(target.orderId, target.itemIndex, result.url);
       if (result.warningMessage) {
@@ -551,7 +547,7 @@ export const OrdersView = memo(function OrdersView({
       <input
         ref={attachPhotoInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.heic,.heif"
         className="hidden"
         onChange={handleAttachPhotoFileChange}
       />
@@ -644,40 +640,17 @@ export const OrdersView = memo(function OrdersView({
         </div>
       </div>
 
-      {/* Top Quick Order CTA + Customer Self-Order Link */}
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-        <button
-          type="button"
-          onClick={onOpenCreateOrder}
-          className={`${
-            onOpenShareShopLink ? "sm:col-span-7" : "sm:col-span-12"
-          } w-full min-h-[48px] px-4 rounded-xl bg-primary text-on-primary font-semibold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim`}
-        >
-          <span className="material-symbols-outlined text-[20px]">
-            add_shopping_cart
-          </span>
-          <span>+ สร้างออเดอร์ใหม่</span>
-        </button>
-
-        {onOpenShareShopLink && (
-          <button
-            type="button"
-            onClick={onOpenShareShopLink}
-            className="sm:col-span-5 w-full min-h-[48px] px-4 rounded-xl bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] font-semibold text-[13.5px] flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[20px]">
-              storefront
-            </span>
-            <span className="truncate">ลิงก์สั่งซื้อลูกค้า</span>
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                shopEnabled ? "bg-[#16a34a]" : "bg-outline-variant"
-              }`}
-              title={shopEnabled ? "เปิดรับออเดอร์อยู่" : "ปิดรับชั่วคราว"}
-            />
-          </button>
-        )}
-      </div>
+      {/* Top Quick Order CTA */}
+      <button
+        type="button"
+        onClick={onOpenCreateOrder}
+        className="w-full min-h-[48px] px-4 rounded-xl bg-primary text-on-primary font-semibold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
+      >
+        <span className="material-symbols-outlined text-[20px]">
+          add_shopping_cart
+        </span>
+        <span>+ สร้างออเดอร์ใหม่</span>
+      </button>
 
       {/* Top Grid: Live Orders + Today Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
@@ -867,18 +840,6 @@ export const OrdersView = memo(function OrdersView({
                 </p>
               </div>
             </div>
-            {role === "owner" && (
-              <button
-                type="button"
-                onClick={() => onTabChange("weekly_chart")}
-                className="h-9 px-2.5 rounded-lg bg-primary-fixed/70 text-on-primary-fixed hover:bg-primary hover:text-on-primary text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[16px]">
-                  bar_chart
-                </span>
-                <span>ดูกราฟ</span>
-              </button>
-            )}
           </div>
           <div className="flex items-center gap-1.5 bg-secondary-container/70 text-on-secondary-container px-2.5 py-1.5 rounded-lg w-fit">
             <span className="material-symbols-outlined text-[15px]">
@@ -891,13 +852,9 @@ export const OrdersView = memo(function OrdersView({
         </div>
       </div>
 
-      {/* Status + Weekly Chart Tabs */}
+      {/* Status Tabs */}
       <div
-        className={`bg-surface-container rounded-xl p-1 grid gap-1 ${
-          role === "owner"
-            ? "grid-cols-2 sm:grid-cols-5"
-            : "grid-cols-2 sm:grid-cols-4"
-        }`}
+        className="bg-surface-container rounded-xl p-1 grid grid-cols-2 sm:grid-cols-4 gap-1"
         role="tablist"
       >
         {tabs.map((tab) => {
@@ -913,8 +870,6 @@ export const OrdersView = memo(function OrdersView({
                 isActive
                   ? "bg-surface-container-lowest text-primary shadow-sm font-semibold"
                   : "text-on-surface-variant hover:text-on-surface"
-              } ${
-                tab.id === "weekly_chart" ? "col-span-2 sm:col-span-1" : ""
               }`}
             >
               {tab.icon && (
@@ -956,14 +911,8 @@ export const OrdersView = memo(function OrdersView({
         </div>
       )}
 
-      {/* Weekly Sales Chart Tab (Owner Only — lightweight pure HTML/CSS) */}
       <div ref={ordersListTopRef} />
-      {isWeeklyChartTab ? (
-        <WeeklySalesChart
-          orders={orders}
-          onOpenCreateOrder={onOpenCreateOrder}
-        />
-      ) : visibleOrders.length === 0 ? (
+      {visibleOrders.length === 0 ? (
         <div className="bg-surface-container-lowest rounded-xl p-10 text-center flex flex-col items-center justify-center gap-2 shadow-sm border border-outline-variant/30">
           <div className="w-14 h-14 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
             <span className="material-symbols-outlined text-[28px]">
@@ -1013,10 +962,18 @@ export const OrdersView = memo(function OrdersView({
             const pickedCount = order.items.filter(
               (i) => !i.outOfStock && getItemPickedQty(i) >= i.quantity
             ).length;
+            const unpickedCount = Math.max(0, order.items.length - pickedCount);
             const shortOrOutCount = order.items.filter((i) => {
               const qty = getItemPickedQty(i);
               return Boolean(i.outOfStock) || (qty > 0 && qty < i.quantity);
             }).length;
+            const canPickItems =
+              order.status === "pending" || order.status === "packing";
+            const activePickFilter = pickFilterByOrder[order.id] ?? "all";
+            const pickPercent =
+              order.items.length > 0
+                ? Math.round((pickedCount / order.items.length) * 100)
+                : 0;
             const statusMeta = ORDER_STATUS_META[order.status];
             const orderTypeLabel =
               order.orderType === "walk_in"
@@ -1059,13 +1016,21 @@ export const OrdersView = memo(function OrdersView({
                           <span>{orderTypeLabel}</span>
                         </span>
                       )}
-                      {order.status === "pending" && (
-                        <span className="text-[11px] text-on-surface-variant tabular-nums">
-                          · หยิบครบ {pickedCount}/{order.items.length}
+                      {canPickItems && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
+                            unpickedCount === 0
+                              ? "bg-secondary-container text-on-secondary-container"
+                              : "bg-amber-100 text-amber-900"
+                          }`}
+                        >
+                          {unpickedCount === 0
+                            ? `หยิบครบ ${pickedCount}/${order.items.length}`
+                            : `ยังไม่หยิบ ${unpickedCount}/${order.items.length}`}
                         </span>
                       )}
                       {shortOrOutCount > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10.5px] font-semibold tabular-nums">
+                        <span className="px-1.5 py-0.5 rounded-md bg-error-container text-error text-[10.5px] font-semibold tabular-nums">
                           ไม่ครบ/หมด {shortOrOutCount} รายการ
                         </span>
                       )}
@@ -1133,9 +1098,91 @@ export const OrdersView = memo(function OrdersView({
 
                 {/* Order Items Checklist */}
                 <div className="bg-surface-container-low rounded-lg p-2.5 flex flex-col gap-2.5">
+                  {canPickItems && (
+                    <div className="bg-surface-container-lowest/90 rounded-lg p-2.5 border border-outline-variant/35 flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 text-[11.5px] font-semibold">
+                          <span className="material-symbols-outlined text-[15px] text-secondary">
+                            {unpickedCount === 0 ? "task_alt" : "checklist"}
+                          </span>
+                          <span className="text-on-surface tabular-nums">
+                            หยิบแล้ว {pickedCount}/{order.items.length} รายการ
+                          </span>
+                          {unpickedCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10.5px] font-bold tabular-nums">
+                              ยังไม่หยิบ {unpickedCount}
+                            </span>
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-secondary">
+                          <span className="material-symbols-outlined text-[13px]">
+                            cloud_done
+                          </span>
+                          <span>
+                            {autoSavedPickByOrder[order.id]
+                              ? `บันทึกอัตโนมัติ ${autoSavedPickByOrder[order.id]}`
+                              : "บันทึกอัตโนมัติทุกครั้งที่กดหยิบ"}
+                          </span>
+                        </span>
+                      </div>
+
+                      <div className="w-full h-1.5 rounded-full bg-surface-container overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            unpickedCount === 0 ? "bg-secondary" : "bg-primary"
+                          }`}
+                          style={{ width: `${pickPercent}%` }}
+                        />
+                      </div>
+
+                      {order.items.length > 1 && (
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {(
+                            [
+                              {
+                                id: "all",
+                                label: `ทั้งหมด (${order.items.length})`,
+                              },
+                              {
+                                id: "unpicked",
+                                label: `ยังไม่หยิบ (${unpickedCount})`,
+                              },
+                              {
+                                id: "picked",
+                                label: `หยิบแล้ว (${pickedCount})`,
+                              },
+                            ] as const
+                          ).map((tabOpt) => {
+                            const isSelected = activePickFilter === tabOpt.id;
+                            return (
+                              <button
+                                key={tabOpt.id}
+                                type="button"
+                                onClick={() =>
+                                  setPickFilterByOrder((prev) => ({
+                                    ...prev,
+                                    [order.id]: tabOpt.id,
+                                  }))
+                                }
+                                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer tabular-nums ${
+                                  isSelected
+                                    ? tabOpt.id === "unpicked" && unpickedCount > 0
+                                      ? "bg-amber-600 text-white"
+                                      : "bg-primary text-on-primary"
+                                    : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                                }`}
+                              >
+                                {tabOpt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {order.items.map((item, itemIdx) => {
                     const resolvedImg = resolveOrderItemImage(item, products);
-                    const isPendingOrder = order.status === "pending";
                     const itemPhotoKey = `${order.id}:${itemIdx}`;
                     const imageSignature = [
                       resolvedImg.src || "",
@@ -1158,6 +1205,15 @@ export const OrdersView = memo(function OrdersView({
                     const missingQty = Math.max(0, item.quantity - itemPickedQty);
                     const isEditingPick = editingPickKey === itemPhotoKey;
 
+                    if (canPickItems) {
+                      if (activePickFilter === "unpicked" && isFullyPicked) {
+                        return null;
+                      }
+                      if (activePickFilter === "picked" && !isFullyPicked) {
+                        return null;
+                      }
+                    }
+
                     const commitPickQuantity = (rawVal: number) => {
                       const clamped = Math.max(
                         0,
@@ -1168,8 +1224,10 @@ export const OrdersView = memo(function OrdersView({
                           pickedQuantity: clamped,
                           outOfStock: clamped === 0,
                         });
+                        markPickAutoSaved(order.id);
                       } else if (clamped >= item.quantity && !item.picked) {
                         onToggleItemPicked(order.id, itemIdx);
+                        markPickAutoSaved(order.id);
                       }
                       setEditingPickKey(null);
                     };
@@ -1182,9 +1240,11 @@ export const OrdersView = memo(function OrdersView({
                             ? "border-error/55 bg-error-container/15"
                             : isPartialPicked
                               ? "border-amber-400/75 bg-amber-50/40"
-                              : isPendingOrder && isFullyPicked
-                                ? "border-secondary/45"
-                                : "border-outline-variant/35"
+                              : canPickItems && isFullyPicked
+                                ? "border-secondary/45 bg-secondary-container/10"
+                                : canPickItems && !isFullyPicked
+                                  ? "border-l-4 border-l-amber-500 border-outline-variant/45"
+                                  : "border-outline-variant/35"
                         }`}
                       >
                         <div className="flex items-center gap-3">
@@ -1319,13 +1379,14 @@ export const OrdersView = memo(function OrdersView({
                                 </span>
                               )}
                             </div>
-                            {isPendingOrder ? (
+                            {canPickItems ? (
                               <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setEditingPickKey(null);
                                     onToggleItemPicked(order.id, itemIdx);
+                                    markPickAutoSaved(order.id);
                                   }}
                                   className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold active:scale-[0.98] transition-transform cursor-pointer shrink-0 tabular-nums ${
                                     isOutOfStock
@@ -1334,7 +1395,7 @@ export const OrdersView = memo(function OrdersView({
                                         ? "bg-amber-100 text-amber-900"
                                         : isFullyPicked
                                           ? "bg-secondary-container text-on-secondary-container"
-                                          : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                                          : "bg-amber-50 text-amber-900 border border-amber-300/80 hover:bg-amber-100"
                                   }`}
                                 >
                                   <span className="material-symbols-outlined text-[15px]">
@@ -1350,10 +1411,10 @@ export const OrdersView = memo(function OrdersView({
                                     {isOutOfStock
                                       ? `สินค้าหมด (0/${item.quantity})`
                                       : isPartialPicked
-                                        ? `ไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`
+                                        ? `หยิบไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`
                                         : isFullyPicked
-                                          ? `จัดแล้ว (${item.quantity}/${item.quantity})`
-                                          : `รอหยิบ (0/${item.quantity})`}
+                                          ? `หยิบแล้ว (${item.quantity}/${item.quantity})`
+                                          : `ยังไม่หยิบ (0/${item.quantity})`}
                                   </span>
                                 </button>
                                 {onUpdateItemPick && (
@@ -1413,7 +1474,7 @@ export const OrdersView = memo(function OrdersView({
                         </div>
                         </div>
 
-                        {isPendingOrder && isEditingPick && onUpdateItemPick && (
+                        {canPickItems && isEditingPick && onUpdateItemPick && (
                           <div className="pt-2 border-t border-outline-variant/30 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <button
@@ -1423,6 +1484,7 @@ export const OrdersView = memo(function OrdersView({
                                     pickedQuantity: 0,
                                     outOfStock: true,
                                   });
+                                  markPickAutoSaved(order.id);
                                   setEditingPickKey(null);
                                 }}
                                 className={`h-8 px-2.5 rounded-lg text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
@@ -1530,6 +1592,7 @@ export const OrdersView = memo(function OrdersView({
                                     pickedQuantity: item.quantity,
                                     outOfStock: false,
                                   });
+                                  markPickAutoSaved(order.id);
                                   setEditingPickKey(null);
                                 }}
                                 className="h-8 px-2.5 rounded-lg bg-secondary-container text-on-secondary-container text-[11.5px] font-semibold cursor-pointer"
@@ -1542,6 +1605,23 @@ export const OrdersView = memo(function OrdersView({
                       </div>
                     );
                   })}
+                  {canPickItems &&
+                    activePickFilter === "unpicked" &&
+                    unpickedCount === 0 && (
+                      <div className="py-3 px-2 text-center text-[12px] font-semibold text-secondary flex items-center justify-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]">
+                          check_circle
+                        </span>
+                        <span>หยิบสินค้าครบทุกรายการในออเดอร์นี้แล้ว</span>
+                      </div>
+                    )}
+                  {canPickItems &&
+                    activePickFilter === "picked" &&
+                    pickedCount === 0 && (
+                      <div className="py-3 px-2 text-center text-[12px] text-on-surface-variant">
+                        ยังไม่มีรายการที่หยิบครบ
+                      </div>
+                    )}
                 </div>
 
                 {/* Ready-to-Ship Fulfillment Options: ส่งถึงหน้าร้าน / ส่งขนส่ง (พร้อมระบุขนส่ง) / มารับหน้าร้าน */}
@@ -1815,7 +1895,7 @@ export const OrdersView = memo(function OrdersView({
                         share
                       </span>
                       <span className="truncate">
-                        แชร์ออเดอร์ · {formatOrderOwnerLabel(order.customerName)}
+                        ส่งสถานะให้ลูกค้า · {formatOrderOwnerLabel(order.customerName)}
                       </span>
                     </button>
 

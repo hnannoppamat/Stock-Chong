@@ -25,8 +25,8 @@ export default defineConfig(() => {
           id: '/',
           start_url: '/',
           scope: '/',
-          name: 'DénewStock — สต็อกและออเดอร์',
-          short_name: 'DénewStock',
+          name: 'ร้านจง Dénew Bag Store',
+          short_name: 'ร้านจง Dénew',
           description:
             'ระบบจัดการสต็อกสินค้า ออเดอร์ ลูกค้า พร้อมเพย์ QR และบัญชีร้านค้าสำหรับมือถือ',
           lang: 'th',
@@ -59,6 +59,7 @@ export default defineConfig(() => {
         workbox: {
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globIgnores: ['**/heic2any*.js'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/uploads\//, /^\/__\//],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

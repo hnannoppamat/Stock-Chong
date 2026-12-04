@@ -113,7 +113,7 @@ export function PublicOrderStatusView({
   useEffect(() => {
     if (!share || isPreview) return;
     const prevTitle = document.title;
-    document.title = `${buildOrderShareTitle(share.customerName, share.orderId)} · DénewStock`;
+    document.title = `${buildOrderShareTitle(share.customerName, share.orderId)} · ร้านจง Dénew Bag Store`;
     return () => {
       document.title = prevTitle;
     };
@@ -192,7 +192,24 @@ export function PublicOrderStatusView({
   const statusMeta = PUBLIC_STATUS_META[share.status];
   const currentStepIdx = statusMeta.stepIndex;
   const totalQty = share.items.reduce((sum, item) => sum + item.quantity, 0);
-  const pickedItemsCount = share.items.filter((item) => item.picked).length;
+  const getPublicPickedQty = (item: PublicOrderShare["items"][number]) => {
+    if (item.outOfStock) return 0;
+    if (typeof item.pickedQuantity === "number") {
+      return Math.max(0, Math.min(item.quantity, item.pickedQuantity));
+    }
+    return item.picked ? item.quantity : 0;
+  };
+  const pickedItemsCount = share.items.filter(
+    (item) =>
+      share.status === "shipped" ||
+      share.status === "ready_to_ship" ||
+      (!item.outOfStock && getPublicPickedQty(item) >= item.quantity)
+  ).length;
+  const unpickedItemsCount = Math.max(0, share.items.length - pickedItemsCount);
+  const pickPercent =
+    share.items.length > 0
+      ? Math.round((pickedItemsCount / share.items.length) * 100)
+      : 0;
   const shippingLabel = getPublicShippingLabel(
     share.shippingOption,
     share.carrierName,
@@ -313,14 +330,39 @@ export function PublicOrderStatusView({
                 {statusMeta.icon}
               </span>
             </div>
-            <div className="min-w-0">
-              <p className="text-[14.5px] font-bold leading-snug">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2 py-0.5 rounded-md bg-surface-container-lowest/80 text-primary text-[10.5px] font-bold tabular-nums">
+                  ขั้นตอนที่ {currentStepIdx + 1} / {TIMELINE_STEPS.length}
+                </span>
+              </div>
+              <p className="text-[14.5px] font-bold leading-snug mt-1">
                 {statusMeta.label}
               </p>
               <p className="text-[12px] opacity-85 mt-0.5 leading-relaxed">
                 {statusMeta.description}
               </p>
-              <p className="text-[11px] opacity-70 mt-1 tabular-nums">
+              {(share.status === "pending" || share.status === "packing") && (
+                <div className="mt-2.5 flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums">
+                    <span>
+                      จัดเตรียมแล้ว {pickedItemsCount}/{share.items.length} รายการ
+                    </span>
+                    <span>
+                      {unpickedItemsCount > 0
+                        ? `รอหยิบอีก ${unpickedItemsCount} รายการ`
+                        : "หยิบครบทุกรายการแล้ว"}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-black/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all duration-300"
+                      style={{ width: `${pickPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              <p className="text-[11px] opacity-70 mt-1.5 tabular-nums">
                 อัปเดตล่าสุด: {share.updatedAtLabel}
               </p>
             </div>
@@ -484,24 +526,50 @@ export function PublicOrderStatusView({
                       )}
                     </div>
                     <div className="flex items-center gap-2 mt-1">
-                      <span
-                        className={`inline-flex items-center gap-0.5 text-[10.5px] font-semibold ${
-                          item.picked || share.status === "shipped"
-                            ? "text-secondary"
-                            : "text-on-surface-variant"
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[13px]">
-                          {item.picked || share.status === "shipped"
-                            ? "check_circle"
-                            : "schedule"}
-                        </span>
-                        <span>
-                          {item.picked || share.status === "shipped"
-                            ? "จัดเตรียมเรียบร้อย"
-                            : "กำลังจัดเตรียม"}
-                        </span>
-                      </span>
+                      {(() => {
+                        const isShippedOrReady =
+                          share.status === "shipped" ||
+                          share.status === "ready_to_ship";
+                        const qtyPicked = getPublicPickedQty(item);
+                        const isOut = Boolean(item.outOfStock);
+                        const isPartial =
+                          !isOut && qtyPicked > 0 && qtyPicked < item.quantity;
+                        const isDone =
+                          isShippedOrReady || (!isOut && qtyPicked >= item.quantity);
+
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-0.5 text-[10.5px] font-semibold tabular-nums ${
+                              isOut
+                                ? "text-error"
+                                : isPartial
+                                  ? "text-amber-700"
+                                  : isDone
+                                    ? "text-secondary"
+                                    : "text-on-surface-variant"
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[13px]">
+                              {isOut
+                                ? "block"
+                                : isPartial
+                                  ? "pending"
+                                  : isDone
+                                    ? "check_circle"
+                                    : "schedule"}
+                            </span>
+                            <span>
+                              {isOut
+                                ? "สินค้าหมดชั่วคราว"
+                                : isPartial
+                                  ? `หยิบแล้วบางส่วน (${qtyPicked}/${item.quantity} ชิ้น)`
+                                  : isDone
+                                    ? "หยิบและจัดเตรียมเรียบร้อย"
+                                    : "ยังไม่หยิบ · รอจัดเตรียม"}
+                            </span>
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
 

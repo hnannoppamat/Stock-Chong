@@ -5,11 +5,11 @@ import {
   RoleMode,
   TabId,
 } from "../types";
-import { PushPermissionState } from "../utils/pushNotifications";
+import { STORE_BRAND_NAME } from "../utils/i18n";
 
 interface HeaderProps {
   role: RoleMode;
-  ownerName: string;
+  ownerName?: string;
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
   onEnterStaffMode: () => void;
@@ -40,15 +40,12 @@ interface HeaderProps {
   onToggleSound: () => void;
   onToggleRemindReadyToShip: () => void;
   onTestSound: () => void;
-  pushPermission: PushPermissionState;
-  pushEnabled: boolean;
-  onEnableOrTogglePush: () => void;
-  onSendLowStockPushNow: () => void;
+  onOpenShareShopLink?: () => void;
+  shopEnabled?: boolean;
 }
 
 export const Header = memo(function Header({
   role,
-  ownerName,
   activeTab,
   onTabChange,
   onEnterStaffMode,
@@ -77,10 +74,8 @@ export const Header = memo(function Header({
   onToggleSound,
   onToggleRemindReadyToShip,
   onTestSound,
-  pushPermission,
-  pushEnabled,
-  onEnableOrTogglePush,
-  onSendLowStockPushNow,
+  onOpenShareShopLink,
+  shopEnabled = true,
 }: HeaderProps) {
   const [openNoti, setOpenNoti] = useState(false);
   const [openAccount, setOpenAccount] = useState(false);
@@ -101,9 +96,6 @@ export const Header = memo(function Header({
     }
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [openNoti, openAccount]);
-
-  const roleTabLabel = role === "staff" ? "พนักงาน" : ownerName;
-  const roleTabIcon = role === "staff" ? "badge" : "admin_panel_settings";
 
   const navItems: {
     id: TabId;
@@ -140,80 +132,115 @@ export const Header = memo(function Header({
       isAlertBadge: pendingOrdersCount > 0,
     },
     { id: "customers", label: "ลูกค้า", icon: "group" },
-    { id: "owner-auth", label: roleTabLabel, icon: roleTabIcon },
+    { id: "attendance", label: "เช็คอิน", icon: "how_to_reg" },
+    {
+      id: "settings",
+      label: "ตั้งค่า",
+      icon: "settings",
+      badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+      badgeTitle:
+        pendingApprovalsCount > 0
+          ? `คำขออนุมัติ ${pendingApprovalsCount} รายการ`
+          : undefined,
+    },
   ];
 
+  const renderNavButton = (item: (typeof navItems)[number], fullWidth = false) => {
+    const isActive =
+      activeTab === item.id ||
+      (item.id === "inventory" && activeTab === "stock-history");
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => onTabChange(item.id)}
+        className={`${
+          fullWidth ? "justify-center px-2" : "px-2.5"
+        } py-1.5 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+          isActive
+            ? "bg-surface-container-lowest text-primary shadow-sm font-semibold"
+            : "text-on-surface-variant hover:text-on-surface"
+        }`}
+      >
+        <span
+          className={`material-symbols-outlined text-[17px] shrink-0 ${
+            isActive ? "material-symbols-filled" : ""
+          }`}
+        >
+          {item.icon}
+        </span>
+        <span className="truncate">{item.label}</span>
+        {item.badge !== undefined && (
+          <span
+            title={item.badgeTitle}
+            className={`min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0 ${
+              item.isAlertBadge
+                ? "bg-error text-on-error"
+                : "bg-secondary-container text-on-secondary-container border border-secondary/30"
+            }`}
+          >
+            {item.badge > 99 ? "99+" : item.badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 bg-white border-b border-outline-variant pt-safe select-none">
-      <div className="h-[3px] w-full bg-[linear-gradient(90deg,#ff8fb8_0%,#ffb07c_25%,#ffe37a_50%,#85ccff_75%,#7ce0b5_100%)]" aria-hidden="true" />
-      <div className="h-14 md:h-16 max-w-6xl mx-auto px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 md:gap-4">
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
+    <header className="sticky top-0 z-50 bg-white border-b border-outline-variant pt-safe select-none">
+      <div
+        className="h-[3px] w-full bg-[linear-gradient(90deg,#ff8fb8_0%,#ffb07c_25%,#ffe37a_50%,#85ccff_75%,#7ce0b5_100%)]"
+        aria-hidden="true"
+      />
+      <div className="h-14 xl:h-16 max-w-7xl mx-auto px-2.5 sm:px-4 flex items-center justify-between gap-2">
+        {/* Store Brand Name — two lines, always fully visible, never overlapped */}
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             onClick={() => onTabChange("dashboard")}
-            className="text-[16px] leading-6 font-bold text-primary tracking-tight whitespace-nowrap cursor-pointer active:opacity-80"
+            className="flex flex-col items-start text-left leading-none cursor-pointer active:opacity-80 shrink-0"
+            aria-label={STORE_BRAND_NAME}
           >
-            DénewStock
-          </button>
-          <button
-            type="button"
-            onClick={() => onTabChange("owner-auth")}
-            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap truncate max-w-[84px] sm:max-w-[120px] transition-colors cursor-pointer active:scale-95 border ${
-              role === "owner"
-                ? "bg-[#fff0b3] text-[#7a4b00] border-[#f0c74d]/70"
-                : "bg-secondary-container text-on-secondary-container border-secondary/30"
-            }`}
-          >
-            {roleTabLabel}
+            <span className="text-[13.5px] sm:text-[15px] font-extrabold text-primary tracking-tight whitespace-nowrap">
+              ร้านจง
+            </span>
+            <span className="text-[10px] sm:text-[11px] font-bold text-on-surface-variant tracking-tight whitespace-nowrap mt-0.5">
+              Dénew Bag Store
+            </span>
           </button>
         </div>
 
-        {/* Desktop navigation links */}
+        {/* Wide Desktop (xl+) inline navigation — single spacious row with zero overlap */}
         <nav
           aria-label="เมนูหลัก"
-          className="hidden md:flex items-center gap-1 bg-tertiary-fixed/85 border border-tertiary/20 p-1 rounded-xl"
+          className="hidden xl:flex items-center gap-1 bg-tertiary-fixed/85 border border-tertiary/20 p-1 rounded-xl shrink-0"
         >
-          {navItems.map((item) => {
-            const isActive =
-              activeTab === item.id ||
-              (item.id === "inventory" && activeTab === "stock-history");
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onTabChange(item.id)}
-                className={`px-2.5 lg:px-3 py-1.5 rounded-lg text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  isActive
-                    ? "bg-surface-container-lowest text-primary shadow-sm font-semibold"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-              >
-                <span
-                  className={`material-symbols-outlined text-[18px] ${
-                    isActive ? "material-symbols-filled" : ""
-                  }`}
-                >
-                  {item.icon}
-                </span>
-                <span>{item.label}</span>
-                {item.badge !== undefined && (
-                  <span
-                    title={item.badgeTitle}
-                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
-                      item.isAlertBadge
-                        ? "bg-error text-on-error"
-                        : "bg-secondary-container text-on-secondary-container border border-secondary/30"
-                    }`}
-                  >
-                    {item.badge > 99 ? "99+" : item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {navItems.map((item) => renderNavButton(item, false))}
         </nav>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 relative" ref={popoverRef}>
+          {/* Single Customer Shop Link Button in Top Bar */}
+          {onOpenShareShopLink && (
+            <button
+              type="button"
+              onClick={onOpenShareShopLink}
+              aria-label="ลิงก์สั่งซื้อลูกค้า"
+              title="แชร์ลิงก์ให้ลูกค้าสั่งซื้อสินค้า"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
+            >
+              <span className="material-symbols-outlined text-[16px]">
+                storefront
+              </span>
+              <span className="hidden sm:inline whitespace-nowrap">ลิงก์ลูกค้า</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  shopEnabled ? "bg-[#16a34a]" : "bg-outline-variant"
+                }`}
+              />
+            </button>
+          )}
+
+          {/* Cloud Sync (visible lg+ and inside Account menu on small screens) */}
           <button
             type="button"
             onClick={onCloudSyncClick}
@@ -224,10 +251,10 @@ export const Header = memo(function Header({
             }
             title={
               cloudStatus === "connected"
-                ? `เชื่อมต่อ Firebase แล้ว (${cloudUserEmail || "บัญชีร้าน"}) · แตะเพื่อรีเฟรชข้อมูลล่าสุด`
-                : "รีเฟรชการเชื่อมต่อคลาวด์ Firebase"
+                ? `Firebase (${cloudUserEmail || STORE_BRAND_NAME})`
+                : "รีเฟรชการเชื่อมต่อคลาวด์"
             }
-            className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 border ${
+            className={`hidden lg:flex relative w-8 h-8 sm:w-9 sm:h-9 rounded-full items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 border ${
               cloudStatus === "connected"
                 ? "bg-secondary-container/75 text-on-secondary-container border-secondary/35 hover:bg-secondary-container"
                 : cloudStatus === "connecting"
@@ -235,7 +262,7 @@ export const Header = memo(function Header({
                   : "bg-surface-container-lowest text-primary border-primary/35 hover:bg-primary-fixed/40"
             }`}
           >
-            <span className="material-symbols-outlined text-[19px]">
+            <span className="material-symbols-outlined text-[18px]">
               {cloudStatus === "connected" ? "cloud_done" : "cloud_sync"}
             </span>
             <span
@@ -249,48 +276,51 @@ export const Header = memo(function Header({
             />
           </button>
 
+          {/* Staff / Owner Mode Button */}
           {role === "owner" ? (
             <button
               type="button"
               onClick={onEnterStaffMode}
-              aria-label="พนักงานเข้าใช้งาน"
-              title="สลับเป็นโหมดพนักงาน"
-              className="w-9 h-9 rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95"
+              aria-label="โหมดเจ้าของร้าน — แตะเพื่อสลับเป็นพนักงาน"
+              title="โหมดเจ้าของร้าน (แตะเพื่อสลับเป็นโหมดพนักงาน)"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
             >
-              <span className="material-symbols-outlined text-[19px]">badge</span>
+              <span className="material-symbols-outlined text-[16px]">
+                admin_panel_settings
+              </span>
+              <span>เจ้าของร้าน</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={onOpenOwnerLogin}
-              aria-label="เข้าเจ้าของร้าน"
-              title="เข้าโหมดเจ้าของร้าน"
-              className="w-9 h-9 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95"
+              aria-label="โหมดพนักงาน — แตะเพื่อเข้าเจ้าของร้าน"
+              title="โหมดพนักงาน (แตะเพื่อเข้าโหมดเจ้าของร้าน)"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
             >
-              <span className="material-symbols-outlined text-[19px]">lock_open</span>
+              <span className="material-symbols-outlined text-[16px]">badge</span>
+              <span>พนักงาน</span>
             </button>
           )}
 
+          {/* Sound toggle (visible xl+, also inside Notification dropdown on mobile) */}
           <button
             type="button"
             aria-label={soundEnabled ? "ปิดเสียงแจ้งเตือน" : "เปิดเสียงแจ้งเตือน"}
-            title={
-              soundEnabled
-                ? "เสียงแจ้งเตือน: เปิดอยู่ (คลิกเพื่อปิด)"
-                : "เสียงแจ้งเตือน: ปิดอยู่ (คลิกเพื่อเปิด)"
-            }
+            title={soundEnabled ? "เสียงแจ้งเตือน: เปิดอยู่" : "เสียงแจ้งเตือน: ปิดอยู่"}
             onClick={onToggleSound}
-            className={`w-9 h-9 flex items-center justify-center rounded-full transition-colors cursor-pointer active:scale-95 shrink-0 ${
+            className={`hidden xl:flex w-9 h-9 items-center justify-center rounded-full transition-colors cursor-pointer active:scale-95 shrink-0 ${
               soundEnabled
                 ? "bg-primary-fixed/55 text-primary hover:bg-primary-fixed"
                 : "text-on-surface-variant/65 hover:text-on-surface hover:bg-surface-container"
             }`}
           >
-            <span className="material-symbols-outlined text-[20px]">
+            <span className="material-symbols-outlined text-[19px]">
               {soundEnabled ? "volume_up" : "volume_off"}
             </span>
           </button>
 
+          {/* Notification Bell */}
           <button
             type="button"
             aria-label="การแจ้งเตือน"
@@ -298,11 +328,11 @@ export const Header = memo(function Header({
               setOpenAccount(false);
               setOpenNoti((prev) => !prev);
             }}
-            className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center text-on-surface-variant hover:text-on-surface rounded-full transition-colors cursor-pointer active:scale-95"
+            className="relative w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center text-on-surface-variant hover:text-on-surface rounded-full transition-colors cursor-pointer active:scale-95 shrink-0"
           >
-            <span className="material-symbols-outlined text-[22px]">notifications</span>
+            <span className="material-symbols-outlined text-[21px]">notifications</span>
             {totalAlertCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-error text-on-error text-[10px] font-bold flex items-center justify-center tabular-nums">
+              <span className="absolute top-1 right-1 min-w-[15px] h-4 px-1 rounded-full bg-error text-on-error text-[9.5px] font-bold flex items-center justify-center tabular-nums">
                 {totalAlertCount}
               </span>
             )}
@@ -326,7 +356,7 @@ export const Header = memo(function Header({
           )}
 
           {openAccount && cloudUserEmail && (
-            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3.5 z-50 space-y-3">
+            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-full sm:mt-2 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3.5 z-50 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-full overflow-hidden border border-outline-variant/60 bg-primary-fixed text-on-primary-fixed font-bold flex items-center justify-center shrink-0">
                   <span>
@@ -350,6 +380,19 @@ export const Header = memo(function Header({
               </div>
 
               <div className="flex flex-col gap-1.5 pt-2 border-t border-surface-container">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenAccount(false);
+                    onTabChange("settings");
+                  }}
+                  className="w-full h-9 px-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-on-surface text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-primary">
+                    settings
+                  </span>
+                  <span>เปิดหน้าตั้งค่าร้านค้า</span>
+                </button>
                 {onSyncAllToCloud && (
                   <button
                     type="button"
@@ -405,7 +448,7 @@ export const Header = memo(function Header({
           )}
 
           {openNoti && (
-            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-13 w-[calc(100vw-1.5rem)] sm:w-88 max-w-md bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3 z-50">
+            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-full sm:mt-2 w-[calc(100vw-1.5rem)] sm:w-88 max-w-md bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3 z-50">
               <div className="flex items-center justify-between pb-2 border-b border-surface-container gap-2">
                 <span className="text-[14px] font-semibold text-on-surface">
                   การแจ้งเตือน ({totalAlertCount})
@@ -476,57 +519,6 @@ export const Header = memo(function Header({
                     <span>เตือนซ้ำทุก 5 นาทีเมื่อมีออเดอร์ใหม่หรือรอจัดส่ง</span>
                   </label>
                 )}
-
-                {/* Browser/PWA Push Notification Control for Low Stock */}
-                {pushPermission !== "unsupported" && (
-                  <div className="flex items-center justify-between gap-2 bg-error-container/35 border border-error/20 rounded-lg px-2.5 py-2 mt-0.5">
-                    <button
-                      type="button"
-                      onClick={onEnableOrTogglePush}
-                      className="flex items-center gap-1.5 text-[12px] font-semibold text-on-surface cursor-pointer min-w-0 text-left"
-                    >
-                      <span
-                        className={`material-symbols-outlined text-[18px] ${
-                          pushPermission === "granted" && pushEnabled
-                            ? "text-error"
-                            : "text-on-surface-variant"
-                        }`}
-                      >
-                        {pushPermission === "granted" && pushEnabled
-                          ? "add_alert"
-                          : "notifications_paused"}
-                      </span>
-                      <span className="truncate">
-                        Push สต็อกต่ำ:{" "}
-                        {pushPermission === "granted" && pushEnabled
-                          ? "เปิดอยู่"
-                          : pushPermission === "denied"
-                            ? "ถูกบล็อก"
-                            : "ปิดอยู่"}
-                      </span>
-                    </button>
-                    {pushPermission === "granted" && pushEnabled ? (
-                      <button
-                        type="button"
-                        onClick={onSendLowStockPushNow}
-                        className="h-7 px-2.5 rounded-md bg-error text-on-error text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          send
-                        </span>
-                        <span>ทดสอบ Push</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={onEnableOrTogglePush}
-                        className="h-7 px-2.5 rounded-md bg-primary text-on-primary text-[11px] font-semibold shrink-0 cursor-pointer active:scale-95"
-                      >
-                        {pushPermission === "denied" ? "วิธีเปิด" : "เปิดรับ Push"}
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* Critical Store Queue Shortcuts (New Orders / Ready to Ship / Approvals) */}
@@ -586,7 +578,7 @@ export const Header = memo(function Header({
                     <button
                       type="button"
                       onClick={() => {
-                        onTabChange("owner-auth");
+                        onTabChange("settings");
                         setOpenNoti(false);
                       }}
                       className="text-left px-2.5 py-2 rounded-lg bg-error-container/55 hover:bg-error-container/80 transition-colors flex items-center justify-between gap-2 cursor-pointer"
@@ -727,6 +719,18 @@ export const Header = memo(function Header({
               </div>
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Tablet & Medium Desktop (md to <xl) dedicated full-width 6-column nav row — zero overlap */}
+      <div className="hidden md:block xl:hidden border-t border-outline-variant/60 bg-white">
+        <div className="max-w-7xl mx-auto px-3 py-1.5">
+          <nav
+            aria-label="เมนูหลัก"
+            className="grid grid-cols-6 gap-1 bg-tertiary-fixed/85 border border-tertiary/20 p-1 rounded-xl"
+          >
+            {navItems.map((item) => renderNavButton(item, true))}
+          </nav>
         </div>
       </div>
     </header>

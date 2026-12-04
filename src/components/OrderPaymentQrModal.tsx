@@ -51,7 +51,7 @@ export function OrderPaymentQrModal({
   );
   const [draftId, setDraftId] = useState(promptPayId);
   const [draftName, setDraftName] = useState(
-    promptPayName || `DénewStock (${ownerName})`
+    promptPayName || `ร้านจง Dénew Bag Store (${ownerName})`
   );
   const [accountError, setAccountError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
@@ -111,7 +111,7 @@ export function OrderPaymentQrModal({
   }, [qrPayload]);
 
   const recipientDisplay =
-    promptPayName.trim() || `DénewStock (${ownerName})`;
+    promptPayName.trim() || `ร้านจง Dénew Bag Store (${ownerName})`;
 
   const totalPieces = order.items.reduce((sum, i) => sum + i.quantity, 0);
 
@@ -125,7 +125,7 @@ export function OrderPaymentQrModal({
       );
       return;
     }
-    const cleanName = draftName.trim().slice(0, 80) || `DénewStock (${ownerName})`;
+    const cleanName = draftName.trim().slice(0, 80) || `ร้านจง Dénew Bag Store (${ownerName})`;
     onSavePromptPayConfig({
       promptPayId: check.digits,
       promptPayName: cleanName,
@@ -337,7 +337,7 @@ export function OrderPaymentQrModal({
                     type="button"
                     onClick={() => {
                       setDraftId(promptPayId);
-                      setDraftName(promptPayName || `DénewStock (${ownerName})`);
+                      setDraftName(promptPayName || `ร้านจง Dénew Bag Store (${ownerName})`);
                       setAccountError("");
                       setIsEditingAccount(false);
                     }}
@@ -375,7 +375,7 @@ export function OrderPaymentQrModal({
                   maxLength={80}
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
-                  placeholder={`DénewStock (${ownerName})`}
+                  placeholder={`ร้านจง Dénew Bag Store (${ownerName})`}
                   className="h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-[13px] text-on-surface focus:outline-none focus:border-primary"
                 />
               </label>

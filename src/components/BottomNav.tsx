@@ -12,7 +12,6 @@ interface BottomNavProps {
 }
 
 export const BottomNav = memo(function BottomNav({
-  role,
   activeTab,
   onTabChange,
   lowStockCount,
@@ -31,7 +30,7 @@ export const BottomNav = memo(function BottomNav({
   }[] = [
     {
       id: "dashboard",
-      label: "แดชบอร์ด",
+      label: "หน้าหลัก",
       icon: "dashboard",
     },
     {
@@ -40,7 +39,9 @@ export const BottomNav = memo(function BottomNav({
       icon: "inventory_2",
       badge: lowStockCount > 0 ? lowStockCount : undefined,
       badgeTitle:
-        lowStockCount > 0 ? `สินค้าใกล้หมด ${lowStockCount} รายการ` : undefined,
+        lowStockCount > 0
+          ? `สินค้าใกล้หมด ${lowStockCount} รายการ`
+          : undefined,
     },
     {
       id: "orders",
@@ -59,9 +60,14 @@ export const BottomNav = memo(function BottomNav({
       icon: "group",
     },
     {
-      id: "owner-auth",
-      label: role === "staff" ? "พนักงาน" : "เจ้าของ",
-      icon: role === "staff" ? "badge" : "admin_panel_settings",
+      id: "attendance",
+      label: "เช็คอิน",
+      icon: "how_to_reg",
+    },
+    {
+      id: "settings",
+      label: "ตั้งค่า",
+      icon: "settings",
       badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
       badgeTitle:
         pendingApprovalsCount > 0
@@ -75,7 +81,7 @@ export const BottomNav = memo(function BottomNav({
       aria-label="แถบนำทางล่าง"
       className="md:hidden fixed bottom-0 left-0 right-0 z-50 pb-safe bg-white border-t border-outline-variant select-none"
     >
-      <div className="grid grid-cols-5 items-center h-[64px] px-1">
+      <div className="grid grid-cols-6 items-center h-[64px] px-0.5">
         {tabs.map((tab) => {
           const isActive =
             activeTab === tab.id ||
@@ -87,7 +93,9 @@ export const BottomNav = memo(function BottomNav({
                 ? { text: "text-[#a34400]", pill: "bg-[#ffe6cc]" }
                 : tab.id === "customers"
                   ? { text: "text-[#855500]", pill: "bg-[#fff3b8]" }
-                  : { text: "text-primary", pill: "bg-primary-fixed" };
+                  : tab.id === "attendance"
+                    ? { text: "text-[#0f766e]", pill: "bg-[#d5f5ef]" }
+                    : { text: "text-primary", pill: "bg-primary-fixed" };
           return (
             <button
               key={tab.id}
@@ -105,12 +113,12 @@ export const BottomNav = memo(function BottomNav({
               }`}
             >
               <span
-                className={`relative flex items-center justify-center w-11 h-7 rounded-full transition-colors ${
+                className={`relative flex items-center justify-center w-10 h-7 rounded-full transition-colors ${
                   isActive ? activeAccent.pill : "bg-transparent"
                 }`}
               >
                 <span
-                  className={`material-symbols-outlined text-[21px] ${
+                  className={`material-symbols-outlined text-[20px] ${
                     isActive ? "material-symbols-filled" : ""
                   }`}
                 >
@@ -119,7 +127,7 @@ export const BottomNav = memo(function BottomNav({
                 {tab.badge !== undefined && (
                   <span
                     aria-live={tab.id === "orders" ? "polite" : undefined}
-                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-error text-on-error ring-2 ring-surface text-[10px] font-bold flex items-center justify-center tabular-nums"
+                    className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-error text-on-error ring-2 ring-surface text-[9.5px] font-bold flex items-center justify-center tabular-nums"
                   >
                     <span className="relative z-10">
                       {tab.badge > 99 ? "99+" : tab.badge}

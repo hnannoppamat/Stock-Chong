@@ -178,7 +178,7 @@ export function exportStockAndSalesReportCsv(
   });
 
   const rows: (string | number | null | undefined)[][] = [
-    ["รายงานสต็อกสินค้าและประวัติการขาย (DénewStock)", `สร้างเมื่อ: ${exportedAt}`],
+    ["รายงานสต็อกสินค้าและประวัติการขาย (ร้านจง Dénew Bag Store)", `สร้างเมื่อ: ${exportedAt}`],
     [],
     ["ส่วนที่ 1: ข้อมูลสต็อกสินค้าทั้งหมด"],
     [

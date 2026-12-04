@@ -17,10 +17,8 @@ import {
   User,
 } from "firebase/auth";
 import {
-  doc,
   enableNetwork,
   Firestore,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
 } from "firebase/firestore";
@@ -40,6 +38,7 @@ export function isIOSWebKit(): boolean {
 const IS_IOS = isIOSWebKit();
 
 function createStableFirestore(): Firestore {
+  const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
   try {
     // On iOS Safari & standalone PWAs, WebChannel HTTP/2 streams frequently stall on
     // cellular/Wi-Fi handoff or background wake; forced long-polling avoids 15-30s hangs.
@@ -48,25 +47,47 @@ function createStableFirestore(): Firestore {
       IS_IOS
         ? { experimentalForceLongPolling: true }
         : { experimentalAutoDetectLongPolling: true },
-      firebaseConfig.firestoreDatabaseId
+      databaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return getFirestore(app, databaseId);
   }
 }
 
+function canUseBrowserLocalStorage(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const testKey = "__denewstock_ls_probe__";
+    window.localStorage.setItem(testKey, "1");
+    window.localStorage.removeItem(testKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HAS_LOCAL_STORAGE = canUseBrowserLocalStorage();
+
 function createStableAuth(): Auth {
   try {
-    // On iOS WebKit, IndexedDB can hang indefinitely after background suspension,
-    // freezing onAuthStateChanged. Prefer localStorage + in-memory persistence on iOS.
-    return initializeAuth(app, {
-      persistence: IS_IOS
+    // On iOS Safari / standalone PWA, IndexedDB persistence frequently stalls after
+    // background suspension and freezes onAuthStateChanged. Use browserLocalPersistence
+    // when localStorage is writable and always fall back cleanly to inMemoryPersistence
+    // (e.g. iOS Safari Private Browsing or full storage) so startup never hangs.
+    const persistenceOrder = IS_IOS
+      ? HAS_LOCAL_STORAGE
         ? [browserLocalPersistence, inMemoryPersistence]
-        : [
-            indexedDBLocalPersistence,
+        : [inMemoryPersistence]
+      : HAS_LOCAL_STORAGE
+        ? [
             browserLocalPersistence,
+            indexedDBLocalPersistence,
             inMemoryPersistence,
-          ],
+          ]
+        : [inMemoryPersistence];
+
+    return initializeAuth(app, {
+      persistence: persistenceOrder,
     });
   } catch {
     return getAuth(app);
@@ -75,6 +96,40 @@ function createStableAuth(): Auth {
 
 export const db = createStableFirestore();
 export const auth = createStableAuth();
+
+async function ensureSafeAuthPersistence(): Promise<void> {
+  const targetPersistence = HAS_LOCAL_STORAGE
+    ? browserLocalPersistence
+    : inMemoryPersistence;
+
+  const withTimeout = <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer =
+        typeof window !== "undefined"
+          ? window.setTimeout(() => reject(new Error("persistence_timeout")), timeoutMs)
+          : null;
+      promise
+        .then((val) => {
+          if (timer !== null) window.clearTimeout(timer);
+          resolve(val);
+        })
+        .catch((err) => {
+          if (timer !== null) window.clearTimeout(timer);
+          reject(err);
+        });
+    });
+
+  try {
+    await withTimeout(setPersistence(auth, targetPersistence), IS_IOS ? 1200 : 2500);
+  } catch {
+    // Fallback to in-memory persistence so iOS Safari Private Mode / restricted storage never blocks login
+    try {
+      await withTimeout(setPersistence(auth, inMemoryPersistence), 1000);
+    } catch {
+      // Proceed with existing initialized persistence
+    }
+  }
+}
 
 // Recover Firestore network cleanly when iOS Safari/PWA resumes from background or screen lock
 if (typeof window !== "undefined") {
@@ -99,18 +154,13 @@ if (typeof window !== "undefined") {
   });
 }
 
-export const USERNAME_EMAIL_DOMAIN = "denewstock.app";
+const USERNAME_EMAIL_DOMAIN = "denewstock.app";
 export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
 const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 const BASIC_EMAIL_REGEX = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 
-// Keep session signed in across mobile browser & installed PWA restarts
-if (!IS_IOS) {
-  void setPersistence(auth, browserLocalPersistence).catch(() => {});
-}
-
-export function resolveUsernameToAuthEmail(
+function resolveUsernameToAuthEmail(
   rawInput: string
 ): { email: string; displayUsername: string } | { error: string } {
   const normalized = rawInput.trim().toLowerCase();
@@ -164,7 +214,7 @@ export async function signInWithUsernamePassword(
   if (!password || password.length < 6 || password.length > 128) {
     throw new Error("กรุณากรอกรหัสผ่านความยาวอย่างน้อย 6 ตัวอักษร");
   }
-  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+  await ensureSafeAuthPersistence();
   return signInWithEmailAndPassword(auth, resolved.email, password);
 }
 
@@ -180,7 +230,7 @@ export async function registerWithUsernamePassword(
   if (!password || password.length < 6 || password.length > 128) {
     throw new Error("รหัสผ่านต้องมีความยาว 6–128 ตัวอักษร");
   }
-  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+  await ensureSafeAuthPersistence();
   const cred = await createUserWithEmailAndPassword(
     auth,
     resolved.email,
@@ -283,11 +333,34 @@ export function formatPasswordAuthError(err: unknown): {
       message: "ไม่สามารถเชื่อมต่ออินเทอร์เน็ตได้ กรุณาตรวจสอบสัญญาณแล้วลองใหม่",
     };
   }
+  if (
+    code.includes("api-key-not-valid") ||
+    code === "auth/invalid-api-key" ||
+    code === "auth/app-not-authorized"
+  ) {
+    return {
+      message:
+        "Firebase API Key ของโปรเจกต์ไม่ถูกต้องหรือถูกยกเลิกใน Firebase Console กรุณาเชื่อมต่อ Firebase ใหม่อีกครั้ง",
+    };
+  }
+  if (code === "auth/unauthorized-domain") {
+    return {
+      message:
+        "โดเมนของแอพนี้ยังไม่ได้รับอนุญาตใน Firebase Authentication (Authorized domains)",
+    };
+  }
+  if (code === "auth/user-disabled") {
+    return {
+      message: "บัญชีผู้ใช้นี้ถูกปิดการใช้งานใน Firebase Console",
+    };
+  }
   if (err instanceof Error && err.message && !code) {
     return { message: err.message };
   }
   return {
-    message: "ไม่สามารถเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง",
+    message: code
+      ? `ไม่สามารถเข้าสู่ระบบได้ (${code})`
+      : "ไม่สามารถเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง",
   };
 }
 
@@ -342,19 +415,3 @@ export function handleFirestoreError(
   console.error("Firestore Error: ", JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
-
-async function testConnection() {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-  try {
-    await getDocFromServer(doc(db, "test", "connection"));
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes("the client is offline")
-    ) {
-      console.error("Please check your Firebase configuration.");
-    }
-  }
-}
-
-void testConnection();

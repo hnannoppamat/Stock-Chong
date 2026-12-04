@@ -20,14 +20,14 @@ import {
 import { db, handleFirestoreError, OperationType } from "../firebase";
 import {
   AccountingEntry,
-  AccountingEntryType,
   AccountingPaymentMethod,
   AppNotification,
-  ConnectedDevice,
+  AttendanceConfig,
+  AttendanceRecord,
+  AttendanceStaffProfile,
   CourierName,
   Customer,
   DeliveryConfirmationMethod,
-  DeviceFormFactor,
   IncomingShopOrder,
   IncomingShopOrderItem,
   Order,
@@ -48,6 +48,7 @@ import {
   StockInRecord,
   StockInRecordItem,
 } from "../types";
+import { sanitizeFirestoreImageUrl } from "../utils/image";
 import { isSafePublicImageUrl, isValidShareToken } from "../utils/orderShare";
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
@@ -59,7 +60,7 @@ export const LIMITS = {
   PRODUCT_NAME_MAX: 160,
   SKU_MAX: 64,
   CATEGORY_MAX: 80,
-  CATEGORIES_COUNT_MAX: 40,
+  CATEGORIES_COUNT_MAX: 100,
   CUSTOMER_NAME_MAX: 120,
   CUSTOMER_PHONE_MAX: 40,
   CUSTOMER_LINE_MAX: 80,
@@ -143,7 +144,7 @@ function clampNumber(value: number, minVal: number, maxVal: number): number {
   return Math.min(maxVal, Math.max(minVal, value));
 }
 
-export function sanitizeDocId(raw: string): string {
+function sanitizeDocId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120);
   return cleaned || `id-${Date.now()}`;
 }
@@ -160,7 +161,6 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 
 function sanitizeColors(colors?: ProductColorVariant[]): ProductColorVariant[] | undefined {
   if (!Array.isArray(colors) || colors.length === 0) return undefined;
-  let remainingInlineBudget = 700_000;
   return colors.slice(0, 20).map((c) => {
     const clean: ProductColorVariant = {
       name: clampString(c.name, 40, "สีทั่วไป"),
@@ -169,18 +169,9 @@ function sanitizeColors(colors?: ProductColorVariant[]): ProductColorVariant[] |
     if (typeof c.stock === "number" && Number.isFinite(c.stock)) {
       clean.stock = clampNumber(Math.round(c.stock), 0, 1000000);
     }
-    if (typeof c.imageUrl === "string") {
-      const trimmedUrl = c.imageUrl.trim();
-      if (trimmedUrl.startsWith("https://") && trimmedUrl.length <= 4000) {
-        clean.imageUrl = trimmedUrl;
-      } else if (
-        trimmedUrl.length > 0 &&
-        trimmedUrl.length <= 85000 &&
-        trimmedUrl.length <= remainingInlineBudget
-      ) {
-        clean.imageUrl = trimmedUrl;
-        remainingInlineBudget -= trimmedUrl.length;
-      }
+    const safeColorUrl = sanitizeFirestoreImageUrl(c.imageUrl);
+    if (safeColorUrl) {
+      clean.imageUrl = safeColorUrl;
     }
     return clean;
   });
@@ -205,8 +196,9 @@ function buildProductPayload(uid: string, prod: Omit<ProductItem, "id" | "update
   if (typeof prod.freightPerUnitThb === "number") {
     payload.freightPerUnitThb = clampNumber(prod.freightPerUnitThb, 0, 1000000);
   }
-  if (typeof prod.imageUrl === "string" && prod.imageUrl.length <= LIMITS.IMAGE_URL_MAX) {
-    payload.imageUrl = prod.imageUrl;
+  const safeImageUrl = sanitizeFirestoreImageUrl(prod.imageUrl);
+  if (safeImageUrl) {
+    payload.imageUrl = safeImageUrl;
   }
   const cleanColors = sanitizeColors(prod.colors);
   if (cleanColors && cleanColors.length > 0) {
@@ -236,8 +228,9 @@ function sanitizeOrderItems(items: OrderItem[]): OrderItem[] {
       clean.picked = false;
       clean.pickedQuantity = 0;
     }
-    if (typeof item.imageUrl === "string" && item.imageUrl.length <= LIMITS.IMAGE_URL_MAX) {
-      clean.imageUrl = item.imageUrl;
+    const safeItemImage = sanitizeFirestoreImageUrl(item.imageUrl);
+    if (safeItemImage) {
+      clean.imageUrl = safeItemImage;
     }
     if (typeof item.colorName === "string" && item.colorName.trim()) {
       clean.colorName = item.colorName.trim().slice(0, 40);
@@ -289,12 +282,7 @@ function buildAccountingPayload(
       typeof entry.sourceOrderId === "string" && entry.sourceOrderId.trim()
         ? sanitizeDocId(entry.sourceOrderId)
         : undefined,
-    receiptImageUrl:
-      typeof entry.receiptImageUrl === "string" &&
-      entry.receiptImageUrl.trim().length > 0 &&
-      entry.receiptImageUrl.trim().length <= LIMITS.IMAGE_URL_MAX
-        ? entry.receiptImageUrl.trim()
-        : undefined,
+    receiptImageUrl: sanitizeFirestoreImageUrl(entry.receiptImageUrl),
   });
 }
 
@@ -344,12 +332,7 @@ function buildStockInRecordPayload(
         ? Number(clampNumber(record.totalCostThb, 0, 100000000).toFixed(2))
         : undefined,
     recordedBy: clampString(record.recordedBy, LIMITS.OWNER_NAME_MAX, "อุปกรณ์ร้านค้า"),
-    receiptImageUrl:
-      typeof record.receiptImageUrl === "string" &&
-      record.receiptImageUrl.trim().length > 0 &&
-      record.receiptImageUrl.trim().length <= LIMITS.IMAGE_URL_MAX
-        ? record.receiptImageUrl.trim()
-        : undefined,
+    receiptImageUrl: sanitizeFirestoreImageUrl(record.receiptImageUrl),
     items: cleanItems,
   });
 }
@@ -853,29 +836,6 @@ export async function fetchStockInRecordsOnce(
   }
 }
 
-export function subscribeWorkspace(
-  uid: string,
-  onData: (ws: WorkspaceDoc) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}`;
-  return onSnapshot(
-    doc(db, "users", uid),
-    (snap) => {
-      if (snap.exists()) {
-        onData(snap.data() as WorkspaceDoc);
-      }
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
 export function subscribeProducts(
   uid: string,
   onData: (products: ProductItem[]) => void,
@@ -902,6 +862,9 @@ export function subscribeProducts(
             typeof data.freightPerUnitThb === "number" ? data.freightPerUnitThb : undefined,
           sellPriceThb: Number(data.sellPriceThb || 0),
           imageUrl: typeof data.imageUrl === "string" ? data.imageUrl : undefined,
+          thumbUrl: typeof data.thumbUrl === "string" ? data.thumbUrl : undefined,
+          mediumUrl: typeof data.mediumUrl === "string" ? data.mediumUrl : undefined,
+          image: typeof data.image === "string" ? data.image : undefined,
           colors: Array.isArray(data.colors)
             ? (data.colors as ProductColorVariant[])
             : undefined,
@@ -986,299 +949,6 @@ export function subscribeOrders(
         })
         .sort((a, b) => b._sort - a._sort)
         .map((entry) => entry.order);
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
-export function subscribeApprovals(
-  uid: string,
-  onData: (approvals: StockApprovalRequest[]) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}/approvals`;
-  const q = query(collection(db, "users", uid, "approvals"), where("ownerUid", "==", uid));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: StockApprovalRequest[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        const rawReqColors = Array.isArray(data.requestedColors)
-          ? (data.requestedColors as Array<Record<string, unknown>>)
-              .slice(0, 20)
-              .filter((c) => c && typeof c.name === "string" && c.name.trim().length > 0)
-              .map((c) => ({
-                name: String(c.name).trim().slice(0, 40),
-                hex: typeof c.hex === "string" && c.hex.trim() ? c.hex.trim().slice(0, 16) : "#94A3B8",
-                currentStock: clampNumber(Number(c.currentStock ?? 0), 0, 1000000),
-                requestedStock: clampNumber(Number(c.requestedStock ?? 0), 0, 1000000),
-              }))
-          : undefined;
-        return {
-          id: d.id,
-          productId: String(data.productId || ""),
-          productName: String(data.productName || ""),
-          sku: String(data.sku || ""),
-          requestedBy: String(data.requestedBy || "พนักงานหน้าร้าน"),
-          currentStock: Number(data.currentStock || 0),
-          requestedStock: Number(data.requestedStock || 0),
-          requestedColors:
-            rawReqColors && rawReqColors.length > 0 ? rawReqColors : undefined,
-          reason: String(data.reason || ""),
-          createdAt: String(data.createdAtLabel || ""),
-          status: data.status || "pending",
-        };
-      });
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
-export function subscribeNotifications(
-  uid: string,
-  onData: (notis: AppNotification[]) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}/notifications`;
-  const q = query(collection(db, "users", uid, "notifications"), where("ownerUid", "==", uid));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: AppNotification[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const createdMillis =
-            data.createdAt && typeof data.createdAt.toMillis === "function"
-              ? data.createdAt.toMillis()
-              : 0;
-          return {
-            _sort: createdMillis,
-            noti: {
-              id: d.id,
-              title: String(data.title || ""),
-              detail: String(data.detail || ""),
-              time: String(data.timeLabel || ""),
-              type: data.type || "system",
-              read: Boolean(data.read),
-            } as AppNotification,
-          };
-        })
-        .sort((a, b) => b._sort - a._sort)
-        .map((entry) => entry.noti);
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
-export function subscribeCustomers(
-  uid: string,
-  onData: (customers: Customer[]) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}/customers`;
-  const q = query(
-    collection(db, "users", uid, "customers"),
-    where("ownerUid", "==", uid)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: Customer[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const createdMillis =
-            data.createdAt && typeof data.createdAt.toMillis === "function"
-              ? data.createdAt.toMillis()
-              : 0;
-          return {
-            _sort: createdMillis,
-            customer: {
-              id: d.id,
-              name: String(data.name || ""),
-              phone:
-                typeof data.phone === "string" && data.phone.trim()
-                  ? data.phone
-                  : undefined,
-              lineId:
-                typeof data.lineId === "string" && data.lineId.trim()
-                  ? data.lineId
-                  : undefined,
-              email:
-                typeof data.email === "string" && data.email.trim()
-                  ? data.email
-                  : undefined,
-              address:
-                typeof data.address === "string" && data.address.trim()
-                  ? data.address
-                  : undefined,
-              note:
-                typeof data.note === "string" && data.note.trim()
-                  ? data.note
-                  : undefined,
-              createdAt: String(data.createdAtLabel || "วันนี้"),
-            } as Customer,
-          };
-        })
-        .sort((a, b) => b._sort - a._sort)
-        .map((entry) => entry.customer);
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
-export function subscribeAccounting(
-  uid: string,
-  onData: (entries: AccountingEntry[]) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}/accounting`;
-  const q = query(
-    collection(db, "users", uid, "accounting"),
-    where("ownerUid", "==", uid)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: AccountingEntry[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const createdMillis =
-            data.createdAt && typeof data.createdAt.toMillis === "function"
-              ? data.createdAt.toMillis()
-              : 0;
-          return {
-            _sort: createdMillis,
-            entry: {
-              id: d.id,
-              date: String(data.date || normalizeIsoDate("")),
-              type: (data.type === "expense"
-                ? "expense"
-                : "income") as AccountingEntryType,
-              category: String(data.category || "รายรับอื่นๆ"),
-              title: String(data.title || ""),
-              amountThb: Number(data.amountThb || 0),
-              paymentMethod: (ALLOWED_PAYMENT_METHODS.includes(
-                data.paymentMethod as AccountingPaymentMethod
-              )
-                ? data.paymentMethod
-                : "โอนธนาคาร") as AccountingPaymentMethod,
-              referenceCode:
-                typeof data.referenceCode === "string"
-                  ? data.referenceCode
-                  : undefined,
-              note: typeof data.note === "string" ? data.note : undefined,
-              sourceOrderId:
-                typeof data.sourceOrderId === "string"
-                  ? data.sourceOrderId
-                  : undefined,
-              receiptImageUrl:
-                typeof data.receiptImageUrl === "string" &&
-                data.receiptImageUrl.trim().length > 0
-                  ? data.receiptImageUrl
-                  : undefined,
-            } as AccountingEntry,
-          };
-        })
-        .sort((a, b) => b._sort - a._sort)
-        .map((item) => item.entry);
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
-export function subscribeStockInRecords(
-  uid: string,
-  onData: (records: StockInRecord[]) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}/stockInRecords`;
-  const q = query(
-    collection(db, "users", uid, "stockInRecords"),
-    where("ownerUid", "==", uid)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: StockInRecord[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const createdMillis =
-            data.createdAt && typeof data.createdAt.toMillis === "function"
-              ? data.createdAt.toMillis()
-              : 0;
-          return {
-            _sort: createdMillis,
-            record: {
-              id: d.id,
-              date: String(data.date || normalizeIsoDate("")),
-              receivedAtLabel: String(data.receivedAtLabel || ""),
-              createdAtMillis: createdMillis > 0 ? createdMillis : undefined,
-              billNumber: String(data.billNumber || "-"),
-              paymentMethod: (ALLOWED_PAYMENT_METHODS.includes(
-                data.paymentMethod as AccountingPaymentMethod
-              )
-                ? data.paymentMethod
-                : "โอนธนาคาร") as AccountingPaymentMethod,
-              totalUnits: Number(data.totalUnits || 0),
-              skuCount: Number(data.skuCount || 1),
-              totalCostThb:
-                typeof data.totalCostThb === "number"
-                  ? data.totalCostThb
-                  : undefined,
-              recordedBy: String(data.recordedBy || "อุปกรณ์ร้านค้า"),
-              receiptImageUrl:
-                typeof data.receiptImageUrl === "string" &&
-                data.receiptImageUrl.trim().length > 0
-                  ? data.receiptImageUrl
-                  : undefined,
-              items: Array.isArray(data.items)
-                ? (data.items as StockInRecordItem[])
-                : [],
-            } as StockInRecord,
-          };
-        })
-        .sort((a, b) => {
-          if (b.record.date !== a.record.date) {
-            return b.record.date.localeCompare(a.record.date);
-          }
-          return b._sort - a._sort;
-        })
-        .map((entry) => entry.record);
       onData(list);
     },
     (error) => {
@@ -1415,8 +1085,13 @@ export async function updateProductDoc(
   if (updates.cnyUnitPrice !== undefined) clean.cnyUnitPrice = clampNumber(updates.cnyUnitPrice, 0, 1000000);
   if (updates.freightPerUnitThb !== undefined) clean.freightPerUnitThb = clampNumber(updates.freightPerUnitThb, 0, 1000000);
   if (updates.sellPriceThb !== undefined) clean.sellPriceThb = clampNumber(updates.sellPriceThb, 0, 10000000);
-  if (updates.imageUrl !== undefined && updates.imageUrl.length <= LIMITS.IMAGE_URL_MAX) {
-    clean.imageUrl = updates.imageUrl;
+  if (updates.imageUrl !== undefined) {
+    const safeUpdateImg = sanitizeFirestoreImageUrl(updates.imageUrl);
+    if (safeUpdateImg) {
+      clean.imageUrl = safeUpdateImg;
+    } else if (updates.imageUrl === "") {
+      clean.imageUrl = deleteField();
+    }
   }
   if (updates.colors !== undefined) {
     const cleanColors = sanitizeColors(updates.colors);
@@ -1478,15 +1153,20 @@ export async function createOrderDoc(uid: string, order: Order) {
 export async function updateOrderItemsDoc(
   uid: string,
   orderId: string,
-  items: OrderItem[]
+  items: OrderItem[],
+  totalThb?: number
 ) {
   const id = sanitizeDocId(orderId);
   const path = `users/${uid}/orders/${id}`;
+  const patch: Record<string, unknown> = {
+    items: sanitizeOrderItems(items),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof totalThb === "number" && Number.isFinite(totalThb) && totalThb >= 0) {
+    patch.totalThb = Math.min(100_000_000, Number(totalThb.toFixed(2)));
+  }
   try {
-    await updateDoc(doc(db, "users", uid, "orders", id), {
-      items: sanitizeOrderItems(items),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, "users", uid, "orders", id), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1591,12 +1271,9 @@ export async function confirmOrderDeliveryDoc(
     deliveryConfirmedAt: clampString(payload.confirmedAt, LIMITS.LABEL_MAX),
     updatedAt: serverTimestamp(),
   };
-  if (
-    typeof payload.proofImage === "string" &&
-    payload.proofImage.length > 0 &&
-    payload.proofImage.length <= LIMITS.IMAGE_URL_MAX
-  ) {
-    updatePayload.deliveryProofImage = payload.proofImage;
+  const safeProofImage = sanitizeFirestoreImageUrl(payload.proofImage);
+  if (safeProofImage) {
+    updatePayload.deliveryProofImage = safeProofImage;
   }
   if (typeof payload.cashReceivedThb === "number") {
     updatePayload.cashReceivedThb = clampNumber(payload.cashReceivedThb, 0, 10000000);
@@ -1875,16 +1552,6 @@ export async function updateAccountingDoc(
   }
 }
 
-export async function deleteAccountingDoc(uid: string, entryId: string) {
-  const id = sanitizeDocId(entryId);
-  const path = `users/${uid}/accounting/${id}`;
-  try {
-    await deleteDoc(doc(db, "users", uid, "accounting", id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
 export async function createStockInRecordDoc(
   uid: string,
   recordId: string,
@@ -1928,145 +1595,6 @@ export async function deleteDocsBatch(
   });
   try {
     await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-// --- Multi-Device Presence (Firestore) ---
-
-export function subscribeDevices(
-  uid: string,
-  onData: (devices: ConnectedDevice[]) => void,
-  onError: (err: unknown) => void
-) {
-  const path = `users/${uid}/devices`;
-  const q = query(
-    collection(db, "users", uid, "devices"),
-    where("ownerUid", "==", uid)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const now = Date.now();
-      const STALE_MS = 5 * 60 * 1000;
-      const list: ConnectedDevice[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const lastActiveMs =
-            data.lastActiveAt && typeof data.lastActiveAt.toMillis === "function"
-              ? data.lastActiveAt.toMillis()
-              : now;
-          const deviceType: DeviceFormFactor =
-            data.deviceType === "mobile" ||
-            data.deviceType === "tablet" ||
-            data.deviceType === "desktop"
-              ? data.deviceType
-              : "desktop";
-          return {
-            deviceId: d.id,
-            deviceName: String(data.deviceName || "อุปกรณ์ออนไลน์"),
-            deviceType,
-            roleMode: (data.roleMode === "owner" ? "owner" : "staff") as RoleMode,
-            roomId: typeof data.roomId === "string" ? data.roomId : "denewstock-main",
-            lastActiveAt: lastActiveMs,
-            source: "cloud" as const,
-          };
-        })
-        .filter((d) => now - d.lastActiveAt <= STALE_MS)
-        .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError(wrapped);
-      }
-    }
-  );
-}
-
-const deviceUpsertQueues = new Map<string, Promise<void>>();
-
-export async function upsertDeviceSessionDoc(
-  uid: string,
-  deviceId: string,
-  session: {
-    deviceName: string;
-    deviceType: DeviceFormFactor;
-    roleMode: RoleMode;
-    roomId: string;
-  }
-) {
-  const id = sanitizeDocId(deviceId);
-  const queueKey = `${uid}:${id}`;
-  const previous = deviceUpsertQueues.get(queueKey) ?? Promise.resolve();
-
-  const run = previous.catch(() => undefined).then(async () => {
-    const path = `users/${uid}/devices/${id}`;
-    const ref = doc(db, "users", uid, "devices", id);
-    const cleanName = clampString(session.deviceName, 80, "อุปกรณ์ออนไลน์");
-    const cleanType: DeviceFormFactor =
-      session.deviceType === "mobile" ||
-      session.deviceType === "tablet" ||
-      session.deviceType === "desktop"
-        ? session.deviceType
-        : "desktop";
-    const cleanRole: RoleMode = session.roleMode === "owner" ? "owner" : "staff";
-    const cleanRoom =
-      sanitizeDocId(session.roomId).slice(0, 64) || "denewstock-main";
-
-    const updateFields = {
-      deviceName: cleanName,
-      deviceType: cleanType,
-      roleMode: cleanRole,
-      roomId: cleanRoom,
-      lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) {
-        await updateDoc(ref, updateFields);
-      } else {
-        try {
-          await setDoc(ref, {
-            ownerUid: uid,
-            ...updateFields,
-            createdAt: serverTimestamp(),
-          });
-        } catch (createErr) {
-          // If another tab/session created this device doc concurrently, retry as updateDoc
-          const code = (createErr as { code?: string })?.code;
-          if (code === "permission-denied") {
-            await updateDoc(ref, updateFields);
-          } else {
-            throw createErr;
-          }
-        }
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
-    }
-  });
-
-  deviceUpsertQueues.set(queueKey, run);
-  try {
-    await run;
-  } finally {
-    if (deviceUpsertQueues.get(queueKey) === run) {
-      deviceUpsertQueues.delete(queueKey);
-    }
-  }
-}
-
-export async function deleteDeviceSessionDoc(uid: string, deviceId: string) {
-  const id = sanitizeDocId(deviceId);
-  const path = `users/${uid}/devices/${id}`;
-  try {
-    await deleteDoc(doc(db, "users", uid, "devices", id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2308,12 +1836,9 @@ export async function syncFullWorkspaceToCloud(
     if (order.deliveryMethod === "photo_proof" || order.deliveryMethod === "cash") {
       orderDoc.deliveryMethod = order.deliveryMethod;
     }
-    if (
-      typeof order.deliveryProofImage === "string" &&
-      order.deliveryProofImage.length > 0 &&
-      order.deliveryProofImage.length <= LIMITS.IMAGE_URL_MAX
-    ) {
-      orderDoc.deliveryProofImage = order.deliveryProofImage;
+    const safeProof = sanitizeFirestoreImageUrl(order.deliveryProofImage);
+    if (safeProof) {
+      orderDoc.deliveryProofImage = safeProof;
     }
     if (typeof order.cashReceivedThb === "number") {
       orderDoc.cashReceivedThb = clampNumber(order.cashReceivedThb, 0, 10000000);
@@ -2469,14 +1994,27 @@ const VALID_ORDER_STATUSES: OrderStatus[] = [
 function sanitizePublicOrderShareItems(
   items: PublicOrderShareItem[]
 ): PublicOrderShareItem[] {
-  return items.slice(0, LIMITS.ORDER_ITEMS_MAX).map((item) =>
-    stripUndefined({
+  return items.slice(0, LIMITS.ORDER_ITEMS_MAX).map((item) => {
+    const qty = Math.max(
+      1,
+      clampNumber(Math.round(Number(item.quantity) || 1), 1, 100000)
+    );
+    const isOut = item.outOfStock === true;
+    const pickedQty = isOut
+      ? 0
+      : typeof item.pickedQuantity === "number" &&
+          Number.isFinite(item.pickedQuantity)
+        ? clampNumber(Math.round(item.pickedQuantity), 0, qty)
+        : undefined;
+    return stripUndefined({
       name: clampString(item.name || "สินค้า", LIMITS.PRODUCT_NAME_MAX),
       sku: clampString(item.sku || "SKU", LIMITS.SKU_MAX),
-      quantity: Math.max(1, clampNumber(Math.round(Number(item.quantity) || 1), 1, 100000)),
+      quantity: qty,
       unitPriceThb: clampNumber(Number(item.unitPriceThb) || 0, 0, 10000000),
       imageUrl: isSafePublicImageUrl(item.imageUrl) ? item.imageUrl : undefined,
-      picked: Boolean(item.picked),
+      picked: isOut ? false : Boolean(item.picked),
+      pickedQuantity: pickedQty,
+      outOfStock: isOut ? true : undefined,
       colorName:
         typeof item.colorName === "string" && item.colorName.trim()
           ? item.colorName.trim().slice(0, 40)
@@ -2485,8 +2023,8 @@ function sanitizePublicOrderShareItems(
         typeof item.colorHex === "string" && item.colorHex.trim()
           ? item.colorHex.trim().slice(0, 16)
           : undefined,
-    })
-  ) as PublicOrderShareItem[];
+    });
+  }) as PublicOrderShareItem[];
 }
 
 export async function saveOrderShareTokenDoc(
@@ -2524,7 +2062,7 @@ export async function upsertPublicOrderShareDoc(
   if (safeItems.length === 0) return;
 
   const mutableFields = stripUndefined({
-    storeName: clampString(share.storeName || "DénewStock", LIMITS.OWNER_NAME_MAX),
+    storeName: clampString(share.storeName || "ร้านจง Dénew Bag Store", LIMITS.OWNER_NAME_MAX),
     customerName: clampString(share.customerName || "ลูกค้า", LIMITS.CUSTOMER_NAME_MAX),
     orderType:
       share.orderType === "walk_in" || share.orderType === "delivery"
@@ -2627,6 +2165,12 @@ export function subscribePublicOrderShare(
           unitPriceThb: Math.max(0, Number(item.unitPriceThb || 0)),
           imageUrl: isSafePublicImageUrl(item.imageUrl) ? item.imageUrl : undefined,
           picked: Boolean(item.picked),
+          pickedQuantity:
+            typeof item.pickedQuantity === "number" &&
+            Number.isFinite(item.pickedQuantity)
+              ? Math.max(0, Math.round(item.pickedQuantity))
+              : undefined,
+          outOfStock: item.outOfStock === true ? true : undefined,
           colorName:
             typeof item.colorName === "string" && item.colorName.trim()
               ? item.colorName
@@ -2646,7 +2190,7 @@ export function subscribePublicOrderShare(
         shareToken,
         ownerUid: "",
         orderId: String(data.orderId || ""),
-        storeName: String(data.storeName || "DénewStock"),
+        storeName: String(data.storeName || "ร้านจง Dénew Bag Store"),
         customerName: String(data.customerName || "ลูกค้า"),
         orderType:
           data.orderType === "walk_in" || data.orderType === "delivery"
@@ -2694,25 +2238,13 @@ export function subscribePublicOrderShare(
 function sanitizePublicShopProducts(
   products: PublicShopProduct[]
 ): PublicShopProduct[] {
-  let inlineImageBudget = 280_000;
   const keepSafeImage = (raw: unknown): string | undefined => {
-    if (!isSafePublicImageUrl(raw)) return undefined;
-    const trimmed = raw.trim();
-    if (trimmed.startsWith("https://") || trimmed.startsWith("/api/photos/")) {
-      return trimmed.slice(0, 2000);
-    }
-    if (trimmed.startsWith("data:image/")) {
-      if (trimmed.length <= 24_000 && inlineImageBudget - trimmed.length >= 0) {
-        inlineImageBudget -= trimmed.length;
-        return trimmed;
-      }
-      return undefined;
-    }
-    return undefined;
+    const safeUrl = sanitizeFirestoreImageUrl(raw);
+    return safeUrl ? safeUrl.slice(0, 2000) : undefined;
   };
 
   return products
-    .slice(0, 120)
+    .slice(0, 2000)
     .map((p) => {
       const clean: PublicShopProduct = {
         id: sanitizeDocId(p.id),
@@ -2722,7 +2254,9 @@ function sanitizePublicShopProducts(
         stock: Math.round(clampNumber(p.stock, 0, 1000000)),
         sellPriceThb: Number(clampNumber(p.sellPriceThb, 0, 10000000).toFixed(2)),
       };
-      const safeMainImg = keepSafeImage(p.imageUrl);
+      const safeMainImg = keepSafeImage(
+        p.thumbUrl || p.mediumUrl || p.imageUrl || p.image
+      );
       if (safeMainImg) {
         clean.imageUrl = safeMainImg;
       }
@@ -2772,9 +2306,9 @@ export async function upsertPublicShopDoc(
 
   const mutableFields = stripUndefined({
     storeName: clampString(
-      catalog.storeName || "DénewStock",
+      catalog.storeName || "ร้านจง Dénew Bag Store",
       LIMITS.OWNER_NAME_MAX,
-      "DénewStock"
+      "ร้านจง Dénew Bag Store"
     ),
     enabled: Boolean(catalog.enabled),
     promptPayId:
@@ -2830,7 +2364,7 @@ function mapPublicShopSnap(
 ): PublicShopCatalog {
   const rawProducts = Array.isArray(data.products) ? data.products : [];
   const mappedProducts: PublicShopProduct[] = rawProducts
-    .slice(0, 120)
+    .slice(0, 2000)
     .map((p: Record<string, unknown>) => ({
       id: String(p.id || ""),
       name: String(p.name || "สินค้า"),
@@ -2848,7 +2382,7 @@ function mapPublicShopSnap(
   return {
     shopToken,
     ownerUid: String(data.ownerUid || ""),
-    storeName: String(data.storeName || "DénewStock"),
+    storeName: String(data.storeName || "ร้านจง Dénew Bag Store"),
     enabled: data.enabled !== false,
     promptPayId:
       typeof data.promptPayId === "string" && data.promptPayId.trim()
@@ -2885,73 +2419,6 @@ export async function fetchPublicShopOnce(
     handleFirestoreError(error, OperationType.GET, path);
     return null;
   }
-}
-
-export function subscribePublicShop(
-  shopToken: string,
-  onData: (catalog: PublicShopCatalog) => void,
-  onMissing: () => void,
-  onError?: (err: unknown) => void
-): () => void {
-  if (!isValidShareToken(shopToken)) {
-    onMissing();
-    return () => {};
-  }
-  const ref = doc(db, "publicShops", shopToken);
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        onMissing();
-        return;
-      }
-      const data = snap.data();
-      const rawProducts = Array.isArray(data.products) ? data.products : [];
-      const mappedProducts: PublicShopProduct[] = rawProducts
-        .slice(0, 120)
-        .map((p: Record<string, unknown>) => ({
-          id: String(p.id || ""),
-          name: String(p.name || "สินค้า"),
-          sku: String(p.sku || "SKU"),
-          category: String(p.category || "ทั่วไป"),
-          stock: Math.max(0, Number(p.stock || 0)),
-          sellPriceThb: Math.max(0, Number(p.sellPriceThb || 0)),
-          imageUrl: isSafePublicImageUrl(p.imageUrl) ? p.imageUrl : undefined,
-          colors: Array.isArray(p.colors)
-            ? (p.colors as PublicShopColorOption[])
-            : undefined,
-        }))
-        .filter((p) => p.id.length > 0);
-
-      const catalog: PublicShopCatalog = {
-        shopToken,
-        ownerUid: String(data.ownerUid || ""),
-        storeName: String(data.storeName || "DénewStock"),
-        enabled: data.enabled !== false,
-        promptPayId:
-          typeof data.promptPayId === "string" && data.promptPayId.trim()
-            ? data.promptPayId
-            : undefined,
-        promptPayName:
-          typeof data.promptPayName === "string" && data.promptPayName.trim()
-            ? data.promptPayName
-            : undefined,
-        shopWelcomeNote:
-          typeof data.shopWelcomeNote === "string" && data.shopWelcomeNote.trim()
-            ? data.shopWelcomeNote
-            : undefined,
-        categories: Array.isArray(data.categories)
-          ? data.categories.filter((c: unknown): c is string => typeof c === "string")
-          : [],
-        products: mappedProducts,
-        updatedAtLabel: String(data.updatedAtLabel || ""),
-      };
-      onData(catalog);
-    },
-    (err) => {
-      if (onError) onError(err);
-    }
-  );
 }
 
 export async function createIncomingShopOrderDoc(
@@ -3110,91 +2577,6 @@ export async function fetchIncomingShopOrdersOnce(
   }
 }
 
-export function subscribeIncomingShopOrders(
-  uid: string,
-  shopToken: string,
-  onData: (orders: IncomingShopOrder[]) => void,
-  onError?: (err: unknown) => void
-): () => void {
-  if (!isValidShareToken(shopToken)) return () => {};
-  const path = `publicShops/${shopToken}/incomingOrders`;
-  const q = query(
-    collection(db, "publicShops", shopToken, "incomingOrders"),
-    where("ownerUid", "==", uid)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: IncomingShopOrder[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const rawItems = Array.isArray(data.items) ? data.items : [];
-          return {
-            orderId: String(data.orderId || d.id),
-            shopToken,
-            ownerUid: String(data.ownerUid || uid),
-            shareToken: String(data.shareToken || ""),
-            customerName: String(data.customerName || "ลูกค้าออนไลน์"),
-            customerPhone: String(data.customerPhone || ""),
-            customerLineId:
-              typeof data.customerLineId === "string" && data.customerLineId.trim()
-                ? data.customerLineId
-                : undefined,
-            shippingOption:
-              data.shippingOption === "store_delivery" ||
-              data.shippingOption === "store_pickup"
-                ? (data.shippingOption as ShippingOption)
-                : "carrier",
-            shippingAddress:
-              typeof data.shippingAddress === "string" &&
-              data.shippingAddress.trim()
-                ? data.shippingAddress
-                : undefined,
-            note:
-              typeof data.note === "string" && data.note.trim()
-                ? data.note
-                : undefined,
-            totalThb: Number(data.totalThb || 0),
-            status:
-              data.status === "imported" || data.status === "rejected"
-                ? data.status
-                : "new",
-            createdAtLabel: String(data.createdAtLabel || "วันนี้"),
-            items: rawItems.slice(0, LIMITS.ORDER_ITEMS_MAX).map(
-              (item: Record<string, unknown>): IncomingShopOrderItem => ({
-                productId: String(item.productId || ""),
-                name: String(item.name || "สินค้า"),
-                sku: String(item.sku || "SKU"),
-                quantity: Math.max(1, Number(item.quantity || 1)),
-                unitPriceThb: Math.max(0, Number(item.unitPriceThb || 0)),
-                imageUrl: isSafePublicImageUrl(item.imageUrl)
-                  ? item.imageUrl
-                  : undefined,
-                colorName:
-                  typeof item.colorName === "string" && item.colorName.trim()
-                    ? item.colorName
-                    : undefined,
-                colorHex:
-                  typeof item.colorHex === "string" && item.colorHex.trim()
-                    ? item.colorHex
-                    : undefined,
-              })
-            ),
-          } as IncomingShopOrder;
-        })
-        .filter((o) => o.status === "new");
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        if (onError) onError(wrapped);
-      }
-    }
-  );
-}
-
 export async function markIncomingShopOrderStatus(
   shopToken: string,
   orderId: string,
@@ -3215,5 +2597,212 @@ export async function markIncomingShopOrderStatus(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+// --- Staff Work Check-In Attendance & Late Deduction Policy ---
+
+export async function fetchAttendanceConfigOnce(
+  uid: string
+): Promise<AttendanceConfig | null> {
+  const path = `users/${uid}/attendanceMeta/config`;
+  try {
+    const snap = await getDoc(doc(db, "users", uid, "attendanceMeta", "config"));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    const rawProfiles = Array.isArray(data.staffProfiles)
+      ? data.staffProfiles
+      : [];
+    const staffProfiles: AttendanceStaffProfile[] = rawProfiles
+      .slice(0, 50)
+      .map((p: Record<string, unknown>, idx) => ({
+        id: sanitizeDocId(String(p.id || `staff-${idx}`)),
+        name: clampString(String(p.name || "พนักงาน"), 80, "พนักงาน"),
+        firstWorkMonth:
+          typeof p.firstWorkMonth === "string" &&
+          /^\d{4}-\d{2}$/.test(p.firstWorkMonth)
+            ? p.firstWorkMonth
+            : normalizeIsoDate("").slice(0, 7),
+        active: p.active !== false,
+      }));
+    return {
+      workStartTime:
+        typeof data.workStartTime === "string" &&
+        /^([01]\d|2[0-3]):([0-5]\d)$/.test(data.workStartTime)
+          ? data.workStartTime
+          : "08:15",
+      graceMinutes: Math.round(
+        clampNumber(Number(data.graceMinutes ?? 0), 0, 120)
+      ),
+      baseLateRateThb: clampNumber(Number(data.baseLateRateThb ?? 1), 0, 1000),
+      escalationMode: data.escalationMode === "linear" ? "linear" : "double",
+      staffProfiles,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAttendanceConfigDoc(
+  uid: string,
+  config: AttendanceConfig
+): Promise<boolean> {
+  const safeProfiles = (config.staffProfiles || []).slice(0, 50).map((p) => ({
+    id: sanitizeDocId(p.id),
+    name: clampString(p.name, 80, "พนักงาน"),
+    firstWorkMonth: /^\d{4}-\d{2}$/.test(p.firstWorkMonth)
+      ? p.firstWorkMonth
+      : normalizeIsoDate("").slice(0, 7),
+    active: p.active !== false,
+  }));
+  const mutableFields = {
+    workStartTime: /^([01]\d|2[0-3]):([0-5]\d)$/.test(config.workStartTime)
+      ? config.workStartTime
+      : "08:15",
+    graceMinutes: Math.round(clampNumber(config.graceMinutes, 0, 120)),
+    baseLateRateThb: clampNumber(config.baseLateRateThb, 0, 1000),
+    escalationMode: config.escalationMode === "linear" ? "linear" : "double",
+    staffProfiles: safeProfiles,
+  };
+  const ref = doc(db, "users", uid, "attendanceMeta", "config");
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(ref, {
+        ownerUid: uid,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchAttendanceRecordsOnce(
+  uid: string
+): Promise<AttendanceRecord[]> {
+  const q = query(
+    collection(db, "users", uid, "attendanceRecords"),
+    where("ownerUid", "==", uid)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          staffId: String(data.staffId || "staff"),
+          staffName: String(data.staffName || "พนักงาน"),
+          date: normalizeIsoDate(String(data.date || "")),
+          monthKey:
+            typeof data.monthKey === "string" && /^\d{4}-\d{2}$/.test(data.monthKey)
+              ? data.monthKey
+              : normalizeIsoDate(String(data.date || "")).slice(0, 7),
+          checkInMillis: Number(data.checkInMillis || 0),
+          checkInAtLabel: String(data.checkInAtLabel || "--:--"),
+          checkOutMillis:
+            typeof data.checkOutMillis === "number"
+              ? data.checkOutMillis
+              : undefined,
+          checkOutAtLabel:
+            typeof data.checkOutAtLabel === "string"
+              ? data.checkOutAtLabel
+              : undefined,
+          durationMinutes:
+            typeof data.durationMinutes === "number"
+              ? data.durationMinutes
+              : undefined,
+          photoUrl: sanitizeFirestoreImageUrl(data.photoUrl) || "",
+          workStartTime: String(data.workStartTime || "08:15"),
+          firstWorkMonth: String(data.firstWorkMonth || ""),
+          monthNumber: Math.max(1, Number(data.monthNumber || 1)),
+          lateMinutes: Math.max(0, Number(data.lateMinutes || 0)),
+          ratePerMinuteThb: Math.max(0, Number(data.ratePerMinuteThb || 1)),
+          deductionThb: Math.max(0, Number(data.deductionThb || 0)),
+          note: typeof data.note === "string" ? data.note : undefined,
+        } as AttendanceRecord;
+      })
+      .sort((a, b) => b.checkInMillis - a.checkInMillis);
+  } catch {
+    return [];
+  }
+}
+
+export async function createAttendanceRecordDoc(
+  uid: string,
+  record: AttendanceRecord
+): Promise<boolean> {
+  const id = sanitizeDocId(record.id);
+  const safePhoto = sanitizeFirestoreImageUrl(record.photoUrl);
+  const payload = stripUndefined({
+    ownerUid: uid,
+    staffId: sanitizeDocId(record.staffId),
+    staffName: clampString(record.staffName, 80, "พนักงาน"),
+    date: normalizeIsoDate(record.date),
+    monthKey: /^\d{4}-\d{2}$/.test(record.monthKey)
+      ? record.monthKey
+      : normalizeIsoDate(record.date).slice(0, 7),
+    checkInMillis: clampNumber(record.checkInMillis, 0, 9999999999999),
+    checkInAtLabel: clampString(record.checkInAtLabel, 60, "--:--"),
+    photoUrl: safePhoto || "",
+    workStartTime: clampString(record.workStartTime, 10, "08:15"),
+    firstWorkMonth: clampString(record.firstWorkMonth, 10, ""),
+    monthNumber: Math.round(clampNumber(record.monthNumber, 1, 600)),
+    lateMinutes: Math.round(clampNumber(record.lateMinutes, 0, 1440)),
+    ratePerMinuteThb: clampNumber(record.ratePerMinuteThb, 0, 10000),
+    deductionThb: clampNumber(record.deductionThb, 0, 10000000),
+    note: record.note?.trim() ? record.note.trim().slice(0, 300) : undefined,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await setDoc(doc(db, "users", uid, "attendanceRecords", id), payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function checkOutAttendanceRecordDoc(
+  uid: string,
+  recordId: string,
+  checkOutMillis: number,
+  checkOutAtLabel: string,
+  durationMinutes: number
+): Promise<boolean> {
+  const id = sanitizeDocId(recordId);
+  try {
+    await updateDoc(doc(db, "users", uid, "attendanceRecords", id), {
+      checkOutMillis: clampNumber(checkOutMillis, 0, 9999999999999),
+      checkOutAtLabel: clampString(checkOutAtLabel, 60, "--:--"),
+      durationMinutes: Math.round(clampNumber(durationMinutes, 0, 100000)),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteAttendanceRecordDoc(
+  uid: string,
+  recordId: string
+): Promise<boolean> {
+  const id = sanitizeDocId(recordId);
+  try {
+    await deleteDoc(doc(db, "users", uid, "attendanceRecords", id));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 
 

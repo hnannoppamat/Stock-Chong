@@ -12,7 +12,11 @@ import {
   StockApprovalRequest,
 } from "../types";
 import { uploadPhoto } from "../utils/image";
-import { resolveOrderItemImage } from "../utils/orderItemImage";
+import {
+  resolveOrderItemImage,
+  resolveProductDisplayImage,
+  resolveProductHighResImage,
+} from "../utils/orderItemImage";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
@@ -97,8 +101,7 @@ export function AddProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 1600,
-        maxFallbackChars: 140000,
+        maxDimension: 800,
       });
       setImageUrl(result.url);
       if (result.warningMessage) {
@@ -182,8 +185,7 @@ export function AddProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 1600,
-        maxFallbackChars: 72000,
+        maxDimension: 800,
       });
       setSelectedColors((prev) =>
         prev.map((c, idx) =>
@@ -348,7 +350,7 @@ export function AddProductModal({
               <input
                 ref={cameraInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif"
                 capture="environment"
                 className="hidden"
                 onChange={handleImageChange}
@@ -356,7 +358,7 @@ export function AddProductModal({
               <input
                 ref={galleryInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif"
                 className="hidden"
                 onChange={handleImageChange}
               />
@@ -948,7 +950,7 @@ export function AddProductModal({
             <input
               ref={colorCameraInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               capture="environment"
               className="hidden"
               onChange={handleColorImageChange}
@@ -956,7 +958,7 @@ export function AddProductModal({
             <input
               ref={colorGalleryInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               className="hidden"
               onChange={handleColorImageChange}
             />
@@ -978,101 +980,6 @@ export function AddProductModal({
               {isUploadingMainPhoto || uploadingColorIdx !== null
                 ? "กำลังอัปโหลดรูป..."
                 : "บันทึกสินค้าใหม่"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-interface AddCategoryModalProps {
-  existingCategories: string[];
-  onClose: () => void;
-  onAdd: (categoryName: string) => void;
-}
-
-export function AddCategoryModal({
-  existingCategories,
-  onClose,
-  onAdd,
-}: AddCategoryModalProps) {
-  const [name, setName] = useState("");
-  const [error, setError] = useState("");
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError("กรุณาระบุชื่อหมวดหมู่");
-      return;
-    }
-    if (existingCategories.includes(trimmed)) {
-      setError("หมวดหมู่นี้มีอยู่แล้ว");
-      return;
-    }
-    onAdd(trimmed);
-    onClose();
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full sm:max-w-sm bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl p-5 shadow-md"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-[16px] font-semibold text-on-surface flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary">category</span>
-            <span>เพิ่มหมวดหมู่สินค้า</span>
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="ปิดหน้าต่าง"
-            title="ปิดหน้าต่าง"
-            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
-          >
-            <span className="material-symbols-outlined text-[18px]">close</span>
-            <span>ปิด</span>
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-          <div>
-            <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
-              ชื่อหมวดหมู่ใหม่
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                setError("");
-              }}
-              placeholder="เช่น กระเป๋าคลัทช์, กระเป๋าคาดอก, กระเป๋าเครื่องสำอาง"
-              className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
-            />
-            {error && <p className="text-[12px] text-error mt-1">{error}</p>}
-          </div>
-
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[14px] cursor-pointer"
-            >
-              ยกเลิก
-            </button>
-            <button
-              type="submit"
-              className="flex-1 h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md cursor-pointer"
-            >
-              เพิ่มหมวดหมู่
             </button>
           </div>
         </form>
@@ -1270,8 +1177,7 @@ export function EditProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 1600,
-        maxFallbackChars: 140000,
+        maxDimension: 800,
       });
       setImageUrl(result.url);
       if (result.warningMessage) {
@@ -1303,8 +1209,7 @@ export function EditProductModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 1600,
-        maxFallbackChars: 72000,
+        maxDimension: 800,
       });
       setEditableColors((prev) =>
         prev.map((c, idx) =>
@@ -1607,7 +1512,7 @@ export function EditProductModal({
                 <input
                   ref={editCameraInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,.heic,.heif"
                   capture="environment"
                   className="hidden"
                   onChange={handleEditPhotoUpload}
@@ -1615,7 +1520,7 @@ export function EditProductModal({
                 <input
                   ref={editGalleryInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,.heic,.heif"
                   className="hidden"
                   onChange={handleEditPhotoUpload}
                 />
@@ -2070,7 +1975,7 @@ export function EditProductModal({
               <input
                 ref={editColorCameraInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif"
                 capture="environment"
                 className="hidden"
                 onChange={handleEditColorPhotoUpload}
@@ -2078,7 +1983,7 @@ export function EditProductModal({
               <input
                 ref={editColorGalleryInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif"
                 className="hidden"
                 onChange={handleEditColorPhotoUpload}
               />
@@ -2569,7 +2474,7 @@ export function PrintLabelModal({
           <div className="flex items-center justify-between border-b border-surface-container pb-2">
             <div>
               <p className="text-[11px] text-on-surface-variant">ผู้ส่ง</p>
-              <p className="text-[13px] font-bold">DénewStock Hub</p>
+              <p className="text-[13px] font-bold">ร้านจง Dénew Bag Store</p>
             </div>
             <div className="flex flex-col items-end gap-1">
               {(order.orderType || order.channel) && (
@@ -2720,13 +2625,16 @@ export function DeliveryConfirmModal({
     try {
       const result = await uploadPhoto(file, {
         folder: "delivery",
-        maxDimension: 1600,
-        maxFallbackChars: 145000,
+        maxDimension: 800,
       });
       setProofImage(result.url);
       setError("");
-    } catch {
-      setError("ไม่สามารถอัปโหลดไฟล์รูปภาพได้ กรุณาลองใหม่");
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : "ไม่สามารถอัปโหลดไฟล์รูปภาพได้ กรุณาลองใหม่"
+      );
     } finally {
       setIsUploadingProof(false);
       if (cameraInputRef.current) cameraInputRef.current.value = "";
@@ -3049,7 +2957,7 @@ export function DeliveryConfirmModal({
             <input
               ref={cameraInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               capture="environment"
               className="hidden"
               onChange={handlePhotoPick}
@@ -3057,7 +2965,7 @@ export function DeliveryConfirmModal({
             <input
               ref={galleryInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               className="hidden"
               onChange={handlePhotoPick}
             />
@@ -3242,6 +3150,12 @@ export function CreateOrderModal({
     setCustomerSearchOpen(false);
   };
 
+  const [lightboxImage, setLightboxImage] = useState<{
+    src: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+
   const filteredProducts = useMemo(() => {
     const normalizedQuery = deferredSearchQuery.trim().toLowerCase();
     return products.filter((p) => {
@@ -3343,7 +3257,10 @@ export function CreateOrderModal({
           quantity: clampedQty,
           unitPriceThb: prod.sellPriceThb,
           picked: false,
-          imageUrl: color.imageUrl || prod.imageUrl,
+          imageUrl:
+            color.imageUrl ||
+            resolveProductHighResImage(prod) ||
+            resolveProductDisplayImage(prod).src,
           colorName: color.name,
           colorHex: color.hex,
         },
@@ -3684,7 +3601,11 @@ export function CreateOrderModal({
                   const usedQty = getCartQtyForProduct(prod.id);
                   const remainingStock = Math.max(0, prod.stock - usedQty);
                   const previewColor = previewColorByProduct[prod.id];
-                  const previewImg = previewColor?.imageUrl || prod.imageUrl;
+                  const productDisplayImg = resolveProductDisplayImage(prod);
+                  const productHighResImg = resolveProductHighResImage(prod);
+                  const previewImg = previewColor?.imageUrl || productDisplayImg.src;
+                  const zoomSrc =
+                    previewColor?.imageUrl || productHighResImg || previewImg;
                   const isProductOutOfStock = prod.stock <= 0;
 
                   return (
@@ -3699,17 +3620,32 @@ export function CreateOrderModal({
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
-                        <ResilientImage
-                          src={previewImg}
-                          fallbackUrls={[
-                            prod.imageUrl || "",
-                            ...(prod.colors ?? []).map((c) => c.imageUrl || ""),
-                          ]}
-                          alt={prod.name}
-                          className={`w-14 h-14 rounded-lg object-cover bg-surface-container shrink-0 border border-outline-variant/30 ${
-                            isProductOutOfStock ? "grayscale opacity-70" : ""
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (zoomSrc) {
+                              setLightboxImage({
+                                src: zoomSrc,
+                                title: prod.name,
+                                subtitle: `${prod.sku} · ฿${prod.sellPriceThb.toLocaleString()}`,
+                              });
+                            }
+                          }}
+                          disabled={!zoomSrc}
+                          aria-label={`ดูรูปขนาดใหญ่ ${prod.name}`}
+                          className={`relative w-14 h-14 rounded-lg overflow-hidden shrink-0 border border-outline-variant/30 bg-surface-container ${
+                            zoomSrc ? "cursor-zoom-in active:scale-95 transition-transform" : "cursor-default"
                           }`}
-                        />
+                        >
+                          <ResilientImage
+                            src={previewImg}
+                            fallbackUrls={productDisplayImg.fallbackUrls}
+                            alt={prod.name}
+                            className={`w-full h-full object-cover ${
+                              isProductOutOfStock ? "grayscale opacity-70" : ""
+                            }`}
+                          />
+                        </button>
                         <div className="flex-1 min-w-0">
                           <p className="text-[13px] font-semibold text-on-surface truncate">
                             {prod.name}
@@ -3792,7 +3728,7 @@ export function CreateOrderModal({
                                 {c.imageUrl ? (
                                   <ResilientImage
                                     src={c.imageUrl}
-                                    fallbackSrc={prod.imageUrl}
+                                    fallbackSrc={productDisplayImg.src}
                                     alt={c.name}
                                     className={`w-10 h-10 rounded-lg object-cover border border-black/10 shrink-0 ${
                                       isColorOutOfStock
@@ -4010,6 +3946,19 @@ export function CreateOrderModal({
           </button>
         </div>
       </div>
+      {lightboxImage && (
+        <ImageLightboxModal
+          images={[
+            {
+              url: lightboxImage.src,
+              label: lightboxImage.title,
+              subtitle: lightboxImage.subtitle,
+            },
+          ]}
+          initialIndex={0}
+          onClose={() => setLightboxImage(null)}
+        />
+      )}
     </div>
   );
 }

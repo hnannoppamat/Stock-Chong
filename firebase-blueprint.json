@@ -1266,6 +1266,193 @@
         "updatedAt"
       ]
     },
+    "AttendanceConfig": {
+      "title": "AttendanceConfig",
+      "description": "Store work check-in schedule and progressive monthly late deduction policy.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "workStartTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Scheduled daily work start time in HH:mm format."
+        },
+        "graceMinutes": {
+          "type": "number",
+          "description": "Grace period in minutes before late deductions start (0-120)."
+        },
+        "baseLateRateThb": {
+          "type": "number",
+          "description": "Base late deduction rate in THB per minute for Month 1 (default 1)."
+        },
+        "escalationMode": {
+          "type": "string",
+          "enum": ["double", "linear"],
+          "description": "Monthly escalation formula for late deduction rate (default double: 2x previous month)."
+        },
+        "staffProfiles": {
+          "type": "array",
+          "description": "Bounded list of up to 50 staff profiles recording each staff member's first work month (YYYY-MM)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was last updated."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "workStartTime",
+        "graceMinutes",
+        "baseLateRateThb",
+        "escalationMode",
+        "staffProfiles",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily staff work check-in log with storefront arrival photo URL and progressive monthly late deduction calculation.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Staff identifier."
+        },
+        "staffName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the staff member checking in."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Check-in date in YYYY-MM-DD format."
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-[0-9]{2}$",
+          "description": "Check-in month in YYYY-MM format."
+        },
+        "checkInMillis": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds at check-in."
+        },
+        "checkInAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display time label at check-in."
+        },
+        "checkOutMillis": {
+          "type": "number",
+          "description": "Optional epoch timestamp in milliseconds at check-out."
+        },
+        "checkOutAtLabel": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional display time label at check-out."
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Optional total shift duration in minutes."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "HTTPS URL of the storefront arrival photo uploaded to ImgBB."
+        },
+        "workStartTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "description": "Shift start time applied to this check-in."
+        },
+        "firstWorkMonth": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Staff member's first work month (YYYY-MM)."
+        },
+        "monthNumber": {
+          "type": "number",
+          "description": "1-indexed work month count relative to firstWorkMonth."
+        },
+        "lateMinutes": {
+          "type": "number",
+          "description": "Minutes late after grace period (0-1440)."
+        },
+        "ratePerMinuteThb": {
+          "type": "number",
+          "description": "Late fine rate in THB per minute applied to this check-in."
+        },
+        "deductionThb": {
+          "type": "number",
+          "description": "Calculated late deduction amount in THB."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional staff check-in note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was last updated."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "staffId",
+        "staffName",
+        "date",
+        "monthKey",
+        "checkInMillis",
+        "checkInAtLabel",
+        "photoUrl",
+        "workStartTime",
+        "firstWorkMonth",
+        "monthNumber",
+        "lateMinutes",
+        "ratePerMinuteThb",
+        "deductionThb",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
       "description": "Server-managed administrator role record.",
@@ -1318,6 +1505,14 @@
     "/users/{userId}/shiftRecords/{shiftId}": {
       "schema": { "$ref": "#/entities/ShiftRecord" },
       "description": "Staff shift check-in and check-out attendance logs belonging to a user's store workspace."
+    },
+    "/users/{userId}/attendanceMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/AttendanceConfig" },
+      "description": "Store work check-in schedule and progressive monthly late deduction settings."
+    },
+    "/users/{userId}/attendanceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Staff storefront photo check-in records with monthly doubling late deductions."
     },
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceSession" },

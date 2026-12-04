@@ -53,13 +53,10 @@ export function getTrackTokenFromLocation(): string | null {
 export function isSafePublicImageUrl(url: unknown): url is string {
   if (typeof url !== "string") return false;
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 150_000) return false;
+  if (!trimmed || trimmed.length > 4000 || trimmed.startsWith("data:")) return false;
   return (
     trimmed.startsWith("https://") ||
-    trimmed.startsWith("/api/photos/") ||
-    trimmed.startsWith("data:image/jpeg;base64,") ||
-    trimmed.startsWith("data:image/png;base64,") ||
-    trimmed.startsWith("data:image/webp;base64,")
+    trimmed.startsWith("/api/photos/")
   );
 }
 
@@ -148,6 +145,17 @@ export function buildPublicOrderSharePayload(
         unitPriceThb: Math.max(0, Math.min(10_000_000, Number(item.unitPriceThb) || 0)),
         picked: Boolean(item.picked),
       };
+      if (typeof item.pickedQuantity === "number" && Number.isFinite(item.pickedQuantity)) {
+        cleanItem.pickedQuantity = Math.max(
+          0,
+          Math.min(cleanItem.quantity, Math.round(item.pickedQuantity))
+        );
+      }
+      if (item.outOfStock === true) {
+        cleanItem.outOfStock = true;
+        cleanItem.picked = false;
+        cleanItem.pickedQuantity = 0;
+      }
       if (isSafePublicImageUrl(item.imageUrl)) {
         cleanItem.imageUrl = item.imageUrl;
       }
@@ -164,7 +172,9 @@ export function buildPublicOrderSharePayload(
     shareToken,
     ownerUid,
     orderId: order.id.trim().slice(0, 128),
-    storeName: (storeName || "DénewStock").trim().slice(0, 80) || "DénewStock",
+    storeName:
+      (storeName || "ร้านจง Dénew Bag Store").trim().slice(0, 80) ||
+      "ร้านจง Dénew Bag Store",
     customerName: (order.customerName || "ลูกค้า").trim().slice(0, 120) || "ลูกค้า",
     status: order.status,
     totalThb: Math.max(0, Math.min(10_000_000, Number(order.totalThb) || 0)),
@@ -227,8 +237,9 @@ export function buildQuickShareText(
     customerNameOverride ?? order.customerName
   );
   const statusInfo = PUBLIC_STATUS_META[order.status];
+  const stepNum = statusInfo.stepIndex + 1;
   return [
-    `ออเดอร์ของ${ownerLabel} (#${order.id}) · ฿${order.totalThb.toLocaleString()} (${statusInfo.shortLabel})`,
+    `ออเดอร์ของ${ownerLabel} (#${order.id}) · ขั้นตอน ${stepNum}/4 ${statusInfo.shortLabel} · ฿${order.totalThb.toLocaleString()}`,
     shareUrl,
   ].join("\n");
 }
@@ -239,32 +250,66 @@ export function buildOrderSummaryText(
   shareUrl: string,
   customerNameOverride?: string
 ): string {
-  const cleanStore = (storeName || "DénewStock").trim() || "DénewStock";
+  const cleanStore =
+    (storeName || "ร้านจง Dénew Bag Store").trim() || "ร้านจง Dénew Bag Store";
   const effectiveCustomerName =
     (customerNameOverride ?? order.customerName).trim() || "ลูกค้า";
   const ownerLabel = formatOrderOwnerLabel(effectiveCustomerName);
   const statusInfo = PUBLIC_STATUS_META[order.status];
+  const stepNum = statusInfo.stepIndex + 1;
   const shippingLine = getPublicShippingLabel(
     order.shippingOption,
     order.carrierName,
     order.courier
   );
 
+  const getItemPickedQty = (item: Order["items"][number]) => {
+    if (item.outOfStock) return 0;
+    if (typeof item.pickedQuantity === "number") {
+      return Math.max(0, Math.min(item.quantity, item.pickedQuantity));
+    }
+    return item.picked ? item.quantity : 0;
+  };
+
+  const pickedItemsCount = order.items.filter(
+    (i) => !i.outOfStock && getItemPickedQty(i) >= i.quantity
+  ).length;
+  const unpickedItemsCount = order.items.length - pickedItemsCount;
+
   const itemLines = order.items.map((item, idx) => {
     const colorPart = item.colorName ? ` (สี${item.colorName})` : "";
     const lineTotal = item.quantity * item.unitPriceThb;
-    return `${idx + 1}. ${item.name}${colorPart} x${item.quantity} = ฿${lineTotal.toLocaleString()}`;
+    let pickTag = "";
+    if (order.status === "pending" || order.status === "packing") {
+      const pickedQty = getItemPickedQty(item);
+      if (item.outOfStock) {
+        pickTag = " [สินค้าหมด]";
+      } else if (pickedQty >= item.quantity) {
+        pickTag = " [หยิบแล้ว]";
+      } else if (pickedQty > 0) {
+        pickTag = ` [หยิบแล้ว ${pickedQty}/${item.quantity}]`;
+      } else {
+        pickTag = " [ยังไม่หยิบ]";
+      }
+    }
+    return `${idx + 1}. ${item.name}${colorPart} x${item.quantity} = ฿${lineTotal.toLocaleString()}${pickTag}`;
   });
 
   const lines: string[] = [
     `ออเดอร์ของ${ownerLabel} (#${order.id})`,
     `ร้าน: ${cleanStore}`,
-    `สถานะ: ${statusInfo.label}`,
-    `--------------------`,
-    ...itemLines,
-    `--------------------`,
-    `ยอดรวมทั้งหมด: ฿${order.totalThb.toLocaleString()}`,
+    `ขั้นตอนปัจจุบัน (${stepNum}/4): ${statusInfo.label}`,
   ];
+
+  if (order.status === "pending" || order.status === "packing") {
+    lines.push(
+      `ความคืบหน้าการจัดของ: หยิบแล้ว ${pickedItemsCount}/${order.items.length} รายการ${
+        unpickedItemsCount > 0 ? ` (ยังไม่หยิบ ${unpickedItemsCount} รายการ)` : " (ครบแล้ว)"
+      }`
+    );
+  }
+
+  lines.push(`--------------------`, ...itemLines, `--------------------`, `ยอดรวมทั้งหมด: ฿${order.totalThb.toLocaleString()}`);
 
   if (shippingLine) {
     lines.push(`การจัดส่ง: ${shippingLine}`);
@@ -277,7 +322,7 @@ export function buildOrderSummaryText(
   }
 
   lines.push("");
-  lines.push(`เช็กสถานะออเดอร์ของ${ownerLabel}:`);
+  lines.push(`ดูสถานะแบบเรียลไทม์และรายละเอียดออเดอร์ของ${ownerLabel}:`);
   lines.push(shareUrl);
 
   return lines.join("\n");

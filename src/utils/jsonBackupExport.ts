@@ -190,3 +190,86 @@ export function exportStoreBackupJson(
     summary: payload.summary,
   };
 }
+
+export interface ParsedStoreJsonBackup {
+  ownerName?: string;
+  promptPayId?: string;
+  promptPayName?: string;
+  categories: string[];
+  products: ProductItem[];
+  orders: Order[];
+  customers: Customer[];
+  accountingEntries: AccountingEntry[];
+  stockInRecords: StockInRecord[];
+  approvals: StockApprovalRequest[];
+  notifications: AppNotification[];
+}
+
+export function parseStoreBackupJson(rawText: string): ParsedStoreJsonBackup {
+  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("ไฟล์ JSON ไม่ถูกต้อง");
+  }
+  const storeObj =
+    parsed.store && typeof parsed.store === "object"
+      ? (parsed.store as Record<string, unknown>)
+      : parsed;
+
+  const products = Array.isArray(parsed.products)
+    ? (parsed.products as ProductItem[])
+    : [];
+  const orders = Array.isArray(parsed.orders) ? (parsed.orders as Order[]) : [];
+  const customers = Array.isArray(parsed.customers)
+    ? (parsed.customers as Customer[])
+    : [];
+  const accountingEntries = Array.isArray(parsed.accounting)
+    ? (parsed.accounting as AccountingEntry[])
+    : Array.isArray(parsed.accountingEntries)
+      ? (parsed.accountingEntries as AccountingEntry[])
+      : [];
+  const stockInRecords = Array.isArray(parsed.stockInRecords)
+    ? (parsed.stockInRecords as StockInRecord[])
+    : [];
+  const approvals = Array.isArray(parsed.approvals)
+    ? (parsed.approvals as StockApprovalRequest[])
+    : [];
+  const notifications = Array.isArray(parsed.notifications)
+    ? (parsed.notifications as AppNotification[])
+    : [];
+  const categories = Array.isArray(storeObj.categories)
+    ? storeObj.categories.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+    : [];
+
+  if (
+    products.length === 0 &&
+    orders.length === 0 &&
+    customers.length === 0 &&
+    stockInRecords.length === 0
+  ) {
+    throw new Error("ไม่พบข้อมูลสินค้า ออเดอร์ หรือลูกค้าในไฟล์สำรองนี้");
+  }
+
+  return {
+    ownerName:
+      typeof storeObj.ownerName === "string" && storeObj.ownerName.trim()
+        ? storeObj.ownerName.trim()
+        : undefined,
+    promptPayId:
+      typeof storeObj.promptPayId === "string"
+        ? storeObj.promptPayId.trim()
+        : undefined,
+    promptPayName:
+      typeof storeObj.promptPayName === "string"
+        ? storeObj.promptPayName.trim()
+        : undefined,
+    categories,
+    products,
+    orders,
+    customers,
+    accountingEntries,
+    stockInRecords,
+    approvals,
+    notifications,
+  };
+}
+

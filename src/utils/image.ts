@@ -1,37 +1,44 @@
-const TARGET_MAX_DIMENSION = 1600;
-const TARGET_JPEG_QUALITY = 0.85;
-const MIN_JPEG_QUALITY = 0.65;
-const TARGET_UPLOAD_MAX_BYTES = 500 * 1024; // ~350-500 KB ultra-crisp 1600px JPEG for ImgBB
-const TARGET_UPLOAD_MAX_CHARS = 700_000;
+const TARGET_MAX_DIMENSION = 800;
+const TARGET_JPEG_QUALITY = 0.75;
+const MIN_JPEG_QUALITY = 0.55;
+const TARGET_UPLOAD_MAX_BYTES = 260 * 1024;
+const TARGET_UPLOAD_MAX_CHARS = 380_000;
 
 const THUMB_FRAGMENT_PREFIX = "#thumb=";
 
 /**
  * Reads client-side ImgBB API key from Vite environment (`VITE_IMGBB_API_KEY`).
- * Allows direct browser-to-ImgBB uploads on static deployments (e.g. Vercel)
- * without needing any backend proxy or paid API.
+ * Allows direct browser-to-ImgBB uploads without needing any backend proxy.
  */
-export function getClientImgbbApiKey(): string {
+function getClientImgbbApiKey(): string {
   try {
     const env = import.meta.env as Record<string, string | undefined>;
-    const key = (env.VITE_IMGBB_API_KEY || "").trim();
-    return key;
+    return (env.VITE_IMGBB_API_KEY || "").trim();
   } catch {
     return "";
   }
 }
 
-export function hasClientImgbbApiKey(): boolean {
-  return getClientImgbbApiKey().length > 0;
+/**
+ * Strictly validates image URLs before saving to Firestore.
+ * Blocks Base64 `data:image/` payloads so Firestore documents stay small and fast.
+ */
+export function sanitizeFirestoreImageUrl(url: unknown): string | undefined {
+  if (typeof url !== "string") return undefined;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 4000) return undefined;
+  if (trimmed.startsWith("data:")) return undefined;
+  if (trimmed.startsWith("https://") || trimmed.startsWith("/api/photos/")) {
+    return trimmed;
+  }
+  return undefined;
 }
 
 /**
- * Encodes both full high-res ImgBB URL (1600px) and fast medium/thumb URL
+ * Encodes both full ImgBB URL (800px JPEG) and fast medium/thumb URL
  * into a single standard HTTPS URL string using a `#thumb=` fragment.
- * Keeps existing Firebase schema & firestore.rules 100% intact while
- * letting grids load lightweight thumbnails and lightboxes load full 1600px images.
  */
-export function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
+function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
   const cleanFull = fullUrl.trim().split("#")[0] || "";
   if (!cleanFull) return "";
   const cleanThumb = thumbUrl ? thumbUrl.trim().split("#")[0] : "";
@@ -47,7 +54,6 @@ export function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
 
 /**
  * Extracts the fast lightweight thumbnail/medium URL for product grids & tables.
- * Falls back transparently to the plain URL for older images without `#thumb=`.
  */
 export function getThumbnailImageUrl(rawUrl?: string): string {
   if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -68,7 +74,7 @@ export function getThumbnailImageUrl(rawUrl?: string): string {
 }
 
 /**
- * Extracts the ultra-crisp 1600px full-resolution URL for zoomable lightbox viewing.
+ * Extracts the full-resolution URL for zoomable lightbox viewing.
  */
 export function getFullResImageUrl(rawUrl?: string): string {
   if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -140,12 +146,12 @@ function renderSourceAtDimension(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
-    // Two-step progressive downscaling for large camera photos (>1.9x target)
-    // keeps fine textures & edges razor sharp while staying safe on iOS RAM.
+    // Two-step downscaling for large camera photos (>1.9x target) keeps edges crisp
+    // while avoiding large iOS WebKit backing-store memory spikes.
     const maxSrc = Math.max(srcWidth, srcHeight);
     const maxDst = Math.max(width, height);
     if (maxSrc > maxDst * 1.9) {
-      const midScale = Math.min(1.5, 2200 / Math.max(1, maxDst));
+      const midScale = Math.min(1.5, 1400 / Math.max(1, maxDst));
       const midW = Math.min(
         srcWidth,
         Math.max(width + 1, Math.round(width * midScale))
@@ -175,13 +181,12 @@ function renderSourceAtDimension(
     let quality = initialQuality;
     let output = canvas.toDataURL("image/jpeg", quality);
 
-    // Fine 0.04 quality stepping keeps compressed JPEG crisp within budget
     while (
       quality > minQuality &&
       ((maxBytes !== undefined && estimateBase64Bytes(output) > maxBytes) ||
         (maxChars !== undefined && output.length > maxChars))
     ) {
-      quality = Math.max(minQuality, Number((quality - 0.04).toFixed(2)));
+      quality = Math.max(minQuality, Number((quality - 0.05).toFixed(2)));
       output = canvas.toDataURL("image/jpeg", quality);
     }
 
@@ -189,95 +194,76 @@ function renderSourceAtDimension(
   } catch {
     return null;
   } finally {
-    // Immediately free iOS Safari canvas backing memory to prevent WebKit tab crashes
     if (stepCanvas) releaseCanvasMemory(stepCanvas);
     releaseCanvasMemory(canvas);
   }
 }
 
-function encodeImageSourceToJpegDataUrl(
-  source: CanvasImageSource,
-  srcWidth: number,
-  srcHeight: number,
-  maxDimension: number,
-  initialQuality: number,
-  maxBytes?: number,
-  maxChars?: number
-): string | null {
-  const isStrictFallback = maxChars !== undefined && maxChars <= 160_000;
-  const minQuality = isStrictFallback ? 0.52 : MIN_JPEG_QUALITY;
-
-  let currentMaxDim = maxDimension;
-  let output = renderSourceAtDimension(
-    source,
-    srcWidth,
-    srcHeight,
-    currentMaxDim,
-    initialQuality,
-    minQuality,
-    maxBytes,
-    maxChars
-  );
-
-  if (!output) return null;
-
-  // CRITICAL: If a strict Firestore char limit is requested and JPEG output
-  // is STILL larger than `maxChars` after lowering quality, progressively
-  // shrink dimensions so the saved image is 100% guaranteed to fit Firestore
-  // and NEVER gets silently dropped on save.
-  let attempts = 0;
-  while (
-    maxChars !== undefined &&
-    output.length > maxChars &&
-    currentMaxDim > 200 &&
-    attempts < 6
+async function isHeicOrHeifBlob(file: Blob): Promise<boolean> {
+  const mime = (file.type || "").toLowerCase();
+  if (
+    mime === "image/heic" ||
+    mime === "image/heif" ||
+    mime === "image/heic-sequence" ||
+    mime === "image/heif-sequence"
   ) {
-    attempts += 1;
-    currentMaxDim = Math.max(200, Math.round(currentMaxDim * 0.78));
-    const retryMinQuality = attempts >= 4 ? 0.36 : 0.45;
-    const resized = renderSourceAtDimension(
-      source,
-      srcWidth,
-      srcHeight,
-      currentMaxDim,
-      Math.min(initialQuality, 0.72),
-      retryMinQuality,
-      maxBytes,
-      maxChars
-    );
-    if (!resized) break;
-    output = resized;
+    return true;
   }
-
-  return output;
-}
-
-function readDataUrlFallback(file: File, maxChars: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      if (!result || result.length > maxChars) {
-        reject(new Error("ไฟล์รูปภาพมีขนาดใหญ่เกินไป กรุณาเลือกรูปที่เล็กลง"));
-        return;
+  const fileName = "name" in file && typeof file.name === "string"
+    ? file.name.toLowerCase()
+    : "";
+  if (fileName.endsWith(".heic") || fileName.endsWith(".heif")) {
+    return true;
+  }
+  // Inspect ISO BMFF header (`ftypheic`, `ftypheix`, `ftypmif1`, etc.) when iOS omits MIME type
+  try {
+    const headerBuf = await file.slice(0, 16).arrayBuffer();
+    const bytes = new Uint8Array(headerBuf);
+    if (bytes.length >= 12) {
+      const boxType = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+      if (
+        boxType === "ftyp" &&
+        (brand.startsWith("hei") ||
+          brand.startsWith("hev") ||
+          brand === "mif1" ||
+          brand === "msf1")
+      ) {
+        return true;
       }
-      resolve(result);
-    };
-    reader.readAsDataURL(file);
-  });
+    }
+  } catch {
+    // Ignore header inspection errors
+  }
+  return false;
 }
 
-async function decodeAndCompressFile(
-  file: File,
+async function convertHeicToJpegBlob(file: Blob): Promise<Blob | null> {
+  try {
+    const mod = await import("heic2any");
+    const heic2any = mod.default;
+    const converted = await heic2any({
+      blob: file,
+      toType: "image/jpeg",
+      quality: TARGET_JPEG_QUALITY,
+    });
+    const resultBlob = Array.isArray(converted) ? converted[0] : converted;
+    return resultBlob instanceof Blob ? resultBlob : null;
+  } catch {
+    return null;
+  }
+}
+
+async function decodeAndCompressBlob(
+  blob: Blob,
   maxDimension: number,
   initialQuality: number,
   maxBytes?: number,
   maxChars?: number
 ): Promise<string | null> {
-  // Prefer ObjectURL + ImageElement + HTML5 Canvas so aspect ratio & max 1600px are preserved without upscaling
+  // Prefer ObjectURL + ImageElement + HTML5 Canvas (auto-applies EXIF orientation on modern iOS Safari)
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-    const objectUrl = URL.createObjectURL(file);
+    const objectUrl = URL.createObjectURL(blob);
     try {
       const decoded = await new Promise<string | null>((resolve) => {
         const img = new Image();
@@ -291,15 +277,16 @@ async function decodeAndCompressFile(
           img.src = "";
           resolve(val);
         };
-        const timeoutId = window.setTimeout(() => finish(null), 15000);
+        const timeoutId = window.setTimeout(() => finish(null), 15_000);
         img.onerror = () => finish(null);
         img.onload = () => {
-          const encoded = encodeImageSourceToJpegDataUrl(
+          const encoded = renderSourceAtDimension(
             img,
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
             maxDimension,
             initialQuality,
+            MIN_JPEG_QUALITY,
             maxBytes,
             maxChars
           );
@@ -313,17 +300,18 @@ async function decodeAndCompressFile(
     }
   }
 
-  // Fallback to createImageBitmap if ObjectURL decode fails
+  // Fallback to createImageBitmap
   if (typeof createImageBitmap === "function") {
     let bitmap: ImageBitmap | null = null;
     try {
-      bitmap = await createImageBitmap(file);
-      return encodeImageSourceToJpegDataUrl(
+      bitmap = await createImageBitmap(blob);
+      return renderSourceAtDimension(
         bitmap,
         bitmap.width,
         bitmap.height,
         maxDimension,
         initialQuality,
+        MIN_JPEG_QUALITY,
         maxBytes,
         maxChars
       );
@@ -341,57 +329,48 @@ async function decodeAndCompressFile(
   return null;
 }
 
-export async function readImageAsDataUrl(
+/**
+ * Converts iPhone HEIC/HEIF or any image file to an optimized JPEG data URL
+ * (max width/height 800px, quality 75%) ready for ImgBB upload.
+ */
+async function prepareJpegForUpload(
   file: File,
-  maxDimension = TARGET_MAX_DIMENSION,
-  maxChars = TARGET_UPLOAD_MAX_CHARS
+  maxDimension = TARGET_MAX_DIMENSION
 ): Promise<string> {
   const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
-  const compressed = await decodeAndCompressFile(
+  const heicDetected = await isHeicOrHeifBlob(file);
+
+  // Try native browser decode first (iOS Safari decodes HEIC directly onto Canvas -> JPEG)
+  const nativeEncoded = await decodeAndCompressBlob(
     file,
     safeMaxDim,
     TARGET_JPEG_QUALITY,
     TARGET_UPLOAD_MAX_BYTES,
-    maxChars
+    TARGET_UPLOAD_MAX_CHARS
   );
-  if (compressed) return compressed;
-  return readDataUrlFallback(file, maxChars);
-}
+  if (nativeEncoded) return nativeEncoded;
 
-function recompressDataUrl(
-  dataUrl: string,
-  maxDimension: number,
-  maxChars: number
-): Promise<string> {
-  if (dataUrl.length <= maxChars) return Promise.resolve(dataUrl);
-  return new Promise((resolve) => {
-    const img = new Image();
-    let settled = false;
-    const finish = (val: string) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      img.onload = null;
-      img.onerror = null;
-      img.src = "";
-      resolve(val);
-    };
-    const timer = window.setTimeout(() => finish(""), 10000);
-    img.onerror = () => finish("");
-    img.onload = () => {
-      const encoded = encodeImageSourceToJpegDataUrl(
-        img,
-        img.naturalWidth || img.width,
-        img.naturalHeight || img.height,
-        maxDimension,
-        0.78,
-        undefined,
-        maxChars
+  // If native decode failed (e.g. HEIC on non-Safari browsers or unsupported HEIF profile),
+  // convert HEIC -> JPEG via lazy-loaded heic2any, then resize to max 800px at 75% quality.
+  if (heicDetected || !file.type || file.type.startsWith("image/")) {
+    const convertedJpegBlob = await convertHeicToJpegBlob(file);
+    if (convertedJpegBlob) {
+      const reEncoded = await decodeAndCompressBlob(
+        convertedJpegBlob,
+        safeMaxDim,
+        TARGET_JPEG_QUALITY,
+        TARGET_UPLOAD_MAX_BYTES,
+        TARGET_UPLOAD_MAX_CHARS
       );
-      finish(encoded || "");
-    };
-    img.src = dataUrl;
-  });
+      if (reEncoded) return reEncoded;
+    }
+  }
+
+  throw new Error(
+    heicDetected
+      ? "ไม่สามารถแปลงไฟล์รูปภาพ HEIC จาก iPhone ได้ กรุณาลองเลือกรูปใหม่อีกครั้ง"
+      : "ไม่สามารถอ่านหรือย่อขนาดไฟล์รูปภาพได้ กรุณาเลือกไฟล์รูปภาพที่รองรับ (JPG, PNG, HEIC, WebP)"
+  );
 }
 
 function dataUrlToBlob(dataUrl: string): Blob | null {
@@ -414,7 +393,7 @@ export interface PhotoUploadResult {
   fullUrl?: string;
   thumbUrl?: string;
   uploadedOnline: boolean;
-  storage: "imgbb_cdn" | "server_storage" | "local_fallback";
+  storage: "imgbb_cdn" | "server_storage";
   missingApiKey?: boolean;
   warningMessage?: string;
 }
@@ -442,7 +421,7 @@ async function isServerImgbbRelayReady(): Promise<boolean> {
       return cachedExternalCdnReady;
     }
   } catch {
-    // Offline or static hosting (e.g. Vercel without Express backend)
+    // Offline or static hosting
   }
   cachedExternalCdnReady = false;
   cachedStatusCheckedAt = Date.now();
@@ -523,30 +502,19 @@ export async function uploadPhoto(
   }
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
-  const defaultChars = folder === "colors" ? 70000 : 140000;
-  // Strictly stay below Firestore per-field security rules (150,000 main / 85,000 color)
-  const maxFallbackChars = Math.min(
-    options?.maxFallbackChars ?? defaultChars,
-    folder === "colors" ? 75000 : 142000
-  );
 
-  // 1. Resize client-side via HTML5 Canvas to max 1600px (keeping aspect ratio)
-  // and JPEG 0.85 (~350-500KB) BEFORE uploading to ImgBB
+  // 1. Always convert HEIC/HEIF -> JPEG and resize client-side to max 800px at 75% quality
+  // BEFORE uploading to ImgBB so uploads on iPhone/iPad are fast and reliable.
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
   );
-
-  const compressedDataUrl = await readImageAsDataUrl(
-    file,
-    maxDimension,
-    TARGET_UPLOAD_MAX_CHARS
-  );
+  const compressedDataUrl = await prepareJpegForUpload(file, maxDimension);
 
   let imgbbConfigured = false;
   let imgbbUploadFailed = false;
 
-  // 2. Direct client-side ImgBB upload using VITE_IMGBB_API_KEY (works on Vercel static & everywhere)
+  // 2. Direct client-side ImgBB upload using VITE_IMGBB_API_KEY
   const clientApiKey = getClientImgbbApiKey();
   if (clientApiKey) {
     imgbbConfigured = true;
@@ -567,7 +535,7 @@ export async function uploadPhoto(
     imgbbUploadFailed = true;
   }
 
-  // 3. Server-side ImgBB relay using IMGBB_API_KEY (when running with built-in Express server)
+  // 3. Server-side ImgBB relay using IMGBB_API_KEY
   const useServerRelay = await isServerImgbbRelayReady();
   if (useServerRelay) {
     imgbbConfigured = true;
@@ -615,9 +583,8 @@ export async function uploadPhoto(
         };
         if (
           data.ok &&
-          data.storage === "imgbb_cdn" &&
           typeof data.url === "string" &&
-          data.url.startsWith("https://")
+          (data.url.startsWith("https://") || data.url.startsWith("/api/photos/"))
         ) {
           const fullUrl = data.url;
           const thumbUrl =
@@ -630,7 +597,7 @@ export async function uploadPhoto(
             fullUrl,
             thumbUrl,
             uploadedOnline: true,
-            storage: "imgbb_cdn",
+            storage: data.storage === "imgbb_cdn" ? "imgbb_cdn" : "server_storage",
           };
         }
       }
@@ -642,31 +609,15 @@ export async function uploadPhoto(
     }
   }
 
-  // 4. Guaranteed-fit compact JPEG fallback so photos NEVER silently vanish on Firestore save,
-  // while clearly notifying the user if VITE_IMGBB_API_KEY / IMGBB_API_KEY is missing.
-  const compactFallback = await recompressDataUrl(
-    compressedDataUrl,
-    Math.min(maxDimension, folder === "colors" ? 600 : 840),
-    maxFallbackChars
-  );
-  if (!compactFallback || compactFallback.length > maxFallbackChars) {
-    throw new Error("ไม่สามารถย่อขนาดรูปภาพให้พอดีกับฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง");
+  // Never store large Base64 images directly in Firestore.
+  if (!imgbbConfigured) {
+    throw new Error(
+      "ยังไม่ได้ตั้งค่า ImgBB API Key (VITE_IMGBB_API_KEY หรือ IMGBB_API_KEY) — ระบบงดเก็บรูป Base64 ลงฐานข้อมูลเพื่อความเร็ว กรุณาตั้งค่า ImgBB ก่อนอัปโหลดรูป"
+    );
   }
-
-  const missingApiKey = !imgbbConfigured;
-  const warningMessage = missingApiKey
-    ? "ไม่พบค่า VITE_IMGBB_API_KEY / IMGBB_API_KEY — ระบบย่อรูปและบันทึกเข้าฐานข้อมูลให้แล้ว แนะนำตั้งค่า VITE_IMGBB_API_KEY ใน Environment Variables เพื่ออัปโหลดรูปคมชัด 1600px ขึ้น ImgBB ถาวร"
-    : imgbbUploadFailed
-      ? "เชื่อมต่อ ImgBB ไม่สำเร็จชั่วคราว — ระบบย่อรูปและบันทึกเข้าฐานข้อมูลให้แทนเรียบร้อยแล้ว"
-      : undefined;
-
-  return {
-    url: compactFallback,
-    fullUrl: compactFallback,
-    thumbUrl: compactFallback,
-    uploadedOnline: true,
-    storage: "local_fallback",
-    missingApiKey,
-    warningMessage,
-  };
+  throw new Error(
+    imgbbUploadFailed
+      ? "อัปโหลดรูปขึ้น ImgBB ไม่สำเร็จชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"
+      : "ไม่สามารถอัปโหลดรูปภาพได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง"
+  );
 }

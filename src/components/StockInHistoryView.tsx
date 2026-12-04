@@ -1055,7 +1055,66 @@ export const StockInHistoryView = memo(function StockInHistoryView({
 
                 {/* Itemized Product List */}
                 {!isCollapsed && (
-                  <div className="overflow-x-auto">
+                  <>
+                  <div className="md:hidden divide-y divide-outline-variant/25">
+                    {rec.items.map((item, idx) => {
+                      const lineCost =
+                        item.unitCostThb !== undefined
+                          ? item.unitCostThb * item.quantity
+                          : undefined;
+                      return (
+                        <div
+                          key={`${rec.id}-m-item-${idx}`}
+                          className="p-3 flex flex-col gap-1.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[13px] font-semibold text-on-surface leading-snug break-words">
+                                {renderHighlighted(item.name, searchQuery)}
+                              </p>
+                              <p className="text-[11px] font-mono text-primary font-semibold mt-0.5">
+                                {renderHighlighted(item.sku, searchQuery)} ·{" "}
+                                <span className="font-sans font-normal text-on-surface-variant">
+                                  {renderHighlighted(item.category, searchQuery)}
+                                </span>
+                              </p>
+                            </div>
+                            <span className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-md bg-primary-fixed/60 text-on-primary-fixed text-[12px] font-bold tabular-nums">
+                              +{item.quantity.toLocaleString()} ชิ้น
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] pt-0.5">
+                            {item.colorName ? (
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/35 font-medium text-on-surface">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                                  style={{
+                                    backgroundColor: item.colorHex || "#94A3B8",
+                                  }}
+                                />
+                                <span>{renderHighlighted(item.colorName, searchQuery)}</span>
+                              </span>
+                            ) : (
+                              <span className="text-on-surface-variant">ไม่ระบุสี</span>
+                            )}
+                            <div className="flex items-center gap-2.5 tabular-nums">
+                              {item.sellPriceThb > 0 && (
+                                <span className="font-semibold text-on-surface">
+                                  ขาย ฿{item.sellPriceThb.toLocaleString()}
+                                </span>
+                              )}
+                              {isOwner && lineCost !== undefined && (
+                                <span className="font-semibold text-secondary">
+                                  ทุนรวม ฿{lineCost.toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-surface-container-low/35 border-b border-outline-variant/25 text-[11px] font-semibold text-on-surface-variant">
@@ -1157,6 +1216,7 @@ export const StockInHistoryView = memo(function StockInHistoryView({
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </article>
             );
@@ -1194,7 +1254,88 @@ export const StockInHistoryView = memo(function StockInHistoryView({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="md:hidden divide-y divide-outline-variant/25">
+            {pagedFlatItemRows.map(({ rowKey, record, item }) => {
+              const lineCost =
+                item.unitCostThb !== undefined
+                  ? item.unitCostThb * item.quantity
+                  : undefined;
+              return (
+                <div key={`m-${rowKey}`} className="p-3.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md bg-primary-fixed/65 text-on-primary-fixed font-bold text-[11.5px] tabular-nums">
+                        {renderHighlighted(record.billNumber, searchQuery)}
+                      </span>
+                      <span className="text-[11.5px] text-on-surface-variant tabular-nums">
+                        {renderHighlighted(formatThaiDate(record.date), searchQuery)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {record.receiptImageUrl && (
+                        <button
+                          type="button"
+                          title="ดูรูปบิลรับเข้า"
+                          onClick={() =>
+                            setPreviewReceipt({
+                              url: record.receiptImageUrl!,
+                              billNumber: record.billNumber,
+                              date: record.date,
+                            })
+                          }
+                          className="w-8 h-8 rounded-lg bg-surface-container text-primary flex items-center justify-center cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">
+                            image
+                          </span>
+                        </button>
+                      )}
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-primary-fixed/55 text-on-primary-fixed text-[12px] font-bold tabular-nums">
+                        +{item.quantity.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-semibold text-on-surface leading-snug break-words">
+                      {renderHighlighted(item.name, searchQuery)}
+                    </p>
+                    <p className="text-[11px] font-mono text-primary font-semibold mt-0.5">
+                      {renderHighlighted(item.sku, searchQuery)} ·{" "}
+                      <span className="font-sans font-normal text-on-surface-variant">
+                        {renderHighlighted(item.category, searchQuery)}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                    {item.colorName ? (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/35 font-medium text-on-surface">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                          style={{ backgroundColor: item.colorHex || "#94A3B8" }}
+                        />
+                        <span>{renderHighlighted(item.colorName, searchQuery)}</span>
+                      </span>
+                    ) : (
+                      <span className="text-on-surface-variant">-</span>
+                    )}
+                    <div className="flex items-center gap-2.5 tabular-nums">
+                      {item.sellPriceThb > 0 && (
+                        <span className="font-semibold text-on-surface">
+                          ขาย ฿{item.sellPriceThb.toLocaleString()}
+                        </span>
+                      )}
+                      {isOwner && lineCost !== undefined && (
+                        <span className="font-semibold text-secondary">
+                          ทุน ฿{lineCost.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-surface-container-low/40 border-b border-outline-variant/30 text-[11px] font-semibold text-on-surface-variant">

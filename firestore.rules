@@ -97,7 +97,7 @@ service cloud.firestore {
         isOptionalString(data, 'lineOaTargetId', 64) &&
         (!('lineOaNotifyEnabled' in data) || data.lineOaNotifyEnabled is bool) &&
         data.roleMode is string && data.roleMode in ['owner', 'staff'] &&
-        data.categories is list && data.categories.size() <= 40 &&
+        data.categories is list && data.categories.size() <= 100 &&
         (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 80)) &&
         data.exchangeRate is number && data.exchangeRate >= 0 && data.exchangeRate <= 1000 &&
         data.freightCost is number && data.freightCost >= 0 && data.freightCost <= 1000000 &&
@@ -230,9 +230,9 @@ service cloud.firestore {
         isOptionalString(data, 'promptPayId', 20) &&
         isOptionalString(data, 'promptPayName', 80) &&
         isOptionalString(data, 'shopWelcomeNote', 240) &&
-        data.categories is list && data.categories.size() <= 40 &&
+        data.categories is list && data.categories.size() <= 100 &&
         (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 80)) &&
-        data.products is list && data.products.size() <= 120 &&
+        data.products is list && data.products.size() <= 2000 &&
         (data.products.size() == 0 || data.products[0] is map) &&
         data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
         data.createdAt is timestamp &&
@@ -443,6 +443,62 @@ service cloud.firestore {
         data.roleMode is string && data.roleMode in ['owner', 'staff'] &&
         data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 64 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.lastActiveAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'workStartTime', 'graceMinutes', 'baseLateRateThb',
+          'escalationMode', 'staffProfiles', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'workStartTime', 'graceMinutes', 'baseLateRateThb',
+          'escalationMode', 'staffProfiles', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
+        data.workStartTime is string && data.workStartTime.size() == 5 && data.workStartTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$') &&
+        data.graceMinutes is number && data.graceMinutes >= 0 && data.graceMinutes <= 120 &&
+        data.baseLateRateThb is number && data.baseLateRateThb >= 0 && data.baseLateRateThb <= 1000 &&
+        data.escalationMode is string && data.escalationMode in ['double', 'linear'] &&
+        data.staffProfiles is list && data.staffProfiles.size() <= 50 &&
+        (data.staffProfiles.size() == 0 || data.staffProfiles[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'staffId', 'staffName', 'date', 'monthKey',
+          'checkInMillis', 'checkInAtLabel', 'photoUrl', 'workStartTime',
+          'firstWorkMonth', 'monthNumber', 'lateMinutes', 'ratePerMinuteThb',
+          'deductionThb', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'staffId', 'staffName', 'date', 'monthKey',
+          'checkInMillis', 'checkInAtLabel', 'checkOutMillis', 'checkOutAtLabel',
+          'durationMinutes', 'photoUrl', 'workStartTime', 'firstWorkMonth',
+          'monthNumber', 'lateMinutes', 'ratePerMinuteThb', 'deductionThb',
+          'note', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
+        data.staffId is string && isValidId(data.staffId) &&
+        data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+        data.checkInMillis is number && data.checkInMillis >= 0 && data.checkInMillis <= 9999999999999 &&
+        data.checkInAtLabel is string && data.checkInAtLabel.size() >= 1 && data.checkInAtLabel.size() <= 60 &&
+        isOptionalNumber(data, 'checkOutMillis', 0, 9999999999999) &&
+        isOptionalString(data, 'checkOutAtLabel', 60) &&
+        isOptionalNumber(data, 'durationMinutes', 0, 100000) &&
+        data.photoUrl is string && data.photoUrl.size() <= 4000 &&
+        data.workStartTime is string && data.workStartTime.size() >= 1 && data.workStartTime.size() <= 10 &&
+        data.firstWorkMonth is string && data.firstWorkMonth.size() <= 10 &&
+        data.monthNumber is number && data.monthNumber >= 1 && data.monthNumber <= 600 &&
+        data.lateMinutes is number && data.lateMinutes >= 0 && data.lateMinutes <= 1440 &&
+        data.ratePerMinuteThb is number && data.ratePerMinuteThb >= 0 && data.ratePerMinuteThb <= 10000 &&
+        data.deductionThb is number && data.deductionThb >= 0 && data.deductionThb <= 10000000 &&
+        isOptionalString(data, 'note', 300) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -857,6 +913,76 @@ service cloud.firestore {
           );
         allow delete: if isSignedIn() &&
           isValidId(userId) && isValidId(deviceId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+      }
+
+      // --- Staff Work Check-In Policy Metadata ---
+      match /attendanceMeta/{metaId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) && isValidId(metaId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) && isValidId(metaId) &&
+          request.auth.uid == userId &&
+          isValidAttendanceConfig(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(userId);
+        allow update: if isSignedIn() &&
+          isValidId(userId) && isValidId(metaId) &&
+          isValidAttendanceConfig(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == userId &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'workStartTime', 'graceMinutes', 'baseLateRateThb',
+                'escalationMode', 'staffProfiles', 'updatedAt'
+              ]) &&
+              workspaceExists(userId)
+            )
+          );
+        allow delete: if false;
+      }
+
+      // --- Staff Photo Check-In Attendance Records ---
+      match /attendanceRecords/{recordId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
+          request.auth.uid == userId &&
+          isValidAttendanceRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(userId);
+        allow update: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
+          isValidAttendanceRecord(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().staffId == existing().staffId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == userId &&
+              // Action: Record check-out once per attendance log (terminal-locked once checked out)
+              !('checkOutMillis' in existing()) &&
+              ('checkOutMillis' in incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'checkOutMillis', 'checkOutAtLabel', 'durationMinutes', 'updatedAt'
+              ]) &&
+              workspaceExists(userId)
+            )
+          );
+        allow delete: if isSignedIn() &&
+          isValidId(userId) && isValidId(recordId) &&
           (request.auth.uid == userId || isAdmin()) &&
           workspaceExists(userId);
       }

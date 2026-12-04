@@ -1,0 +1,973 @@
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { RoleMode, StockApprovalRequest } from "../types";
+
+interface SettingsViewProps {
+  role: RoleMode;
+  ownerName: string;
+  onUpdateOwnerName: (name: string) => void;
+  ownerPin: string;
+  onChangeOwnerPin: (newPin: string) => void;
+  promptPayId: string;
+  promptPayName: string;
+  onUpdatePromptPayConfig: (promptPayId: string, promptPayName: string) => void;
+  shopEnabled: boolean;
+  onToggleShopEnabled: (enabled: boolean) => void;
+  onOpenShareShopLink: () => void;
+  onSyncCustomerShopLink: () => Promise<void>;
+  isSyncingCustomerShopLink: boolean;
+  soundEnabled: boolean;
+  remindReadyToShip: boolean;
+  onToggleSound: () => void;
+  onToggleRemindReadyToShip: () => void;
+  onTestSound: () => void;
+  approvalRequests: StockApprovalRequest[];
+  onApproveStockRequest: (reqId: string, approved: boolean) => void;
+  onDeleteApprovalRequest: (reqId: string) => void;
+  onClearAllApprovals: () => void;
+  cloudStatus: "connected" | "connecting" | "local";
+  cloudUserEmail?: string | null;
+  cloudUserName?: string | null;
+  lastSyncedLabel: string;
+  isSyncingCloudAll: boolean;
+  onRefreshCloudData: () => void;
+  onSyncAllToCloud: () => void;
+  onClearCache: () => Promise<void>;
+  onChangeLoginPassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<void>;
+  onDisconnectCloud: () => void;
+  onSwitchToStaff: () => void;
+  onOpenOwnerLogin: () => void;
+  backupCounts: {
+    products: number;
+    orders: number;
+    customers: number;
+    stockInRecords: number;
+  };
+  lastJsonBackupLabel?: string | null;
+  onExportStoreBackupJson: () => void;
+  onImportStoreBackupJson: (file: File) => Promise<void>;
+  legacyBackupInfo?: {
+    productsCount: number;
+    imagesCount: number;
+    costsCount: number;
+    ordersCount: number;
+  } | null;
+  onRestoreLegacyDeviceCache?: () => Promise<void>;
+  isStandalone: boolean;
+  onInstallApp: () => void;
+  onNotify: (msg: string, icon?: string) => void;
+}
+
+export function SettingsView({
+  role,
+  ownerName,
+  onUpdateOwnerName,
+  ownerPin,
+  onChangeOwnerPin,
+  promptPayId,
+  promptPayName,
+  onUpdatePromptPayConfig,
+  shopEnabled,
+  onToggleShopEnabled,
+  onOpenShareShopLink,
+  onSyncCustomerShopLink,
+  isSyncingCustomerShopLink,
+  soundEnabled,
+  remindReadyToShip,
+  onToggleSound,
+  onToggleRemindReadyToShip,
+  onTestSound,
+  approvalRequests,
+  onApproveStockRequest,
+  onDeleteApprovalRequest,
+  onClearAllApprovals,
+  cloudStatus,
+  cloudUserEmail,
+  cloudUserName,
+  lastSyncedLabel,
+  isSyncingCloudAll,
+  onRefreshCloudData,
+  onSyncAllToCloud,
+  onClearCache,
+  onChangeLoginPassword,
+  onDisconnectCloud,
+  onSwitchToStaff,
+  onOpenOwnerLogin,
+  backupCounts,
+  lastJsonBackupLabel,
+  onExportStoreBackupJson,
+  onImportStoreBackupJson,
+  legacyBackupInfo,
+  onRestoreLegacyDeviceCache,
+  isStandalone,
+  onInstallApp,
+  onNotify,
+}: SettingsViewProps) {
+  const isOwner = role === "owner";
+
+  // Store name & PromptPay form state
+  const [storeNameInput, setStoreNameInput] = useState(ownerName);
+  const [ppIdInput, setPpIdInput] = useState(promptPayId);
+  const [ppNameInput, setPpNameInput] = useState(promptPayName);
+
+  // PIN change form
+  const [showPinForm, setShowPinForm] = useState(false);
+  const [currentPin, setCurrentPin] = useState("");
+  const [nextPin, setNextPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+  const [pinError, setPinError] = useState("");
+
+  // Password change form
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [nextPwd, setNextPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [pwdError, setPwdError] = useState("");
+  const [isChangingPwd, setIsChangingPwd] = useState(false);
+
+  // Action busy states
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [isImportingJson, setIsImportingJson] = useState(false);
+  const [isRestoringLegacy, setIsRestoringLegacy] = useState(false);
+  const jsonFileInputRef = useRef<HTMLInputElement>(null);
+
+  const pendingApprovals = approvalRequests.filter((r) => r.status === "pending");
+
+  useEffect(() => {
+    setStoreNameInput(ownerName);
+  }, [ownerName]);
+
+  useEffect(() => {
+    setPpIdInput(promptPayId);
+    setPpNameInput(promptPayName);
+  }, [promptPayId, promptPayName]);
+
+  const handleSaveStoreProfile = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanStore = storeNameInput.trim().slice(0, 80);
+    if (!cleanStore) {
+      onNotify("กรุณาระบุชื่อร้านค้าหรือชื่อเจ้าของร้าน", "error");
+      return;
+    }
+    if (cleanStore !== ownerName) {
+      onUpdateOwnerName(cleanStore);
+    }
+    const cleanPpId = ppIdInput.replace(/[^\d-]/g, "").slice(0, 20);
+    const cleanPpName = ppNameInput.trim().slice(0, 80);
+    if (cleanPpId !== promptPayId || cleanPpName !== promptPayName) {
+      onUpdatePromptPayConfig(cleanPpId, cleanPpName);
+    } else if (cleanStore === ownerName) {
+      onNotify("ข้อมูลร้านค้าเป็นปัจจุบันแล้ว", "check_circle");
+    }
+  };
+
+  const handleSubmitPinChange = (e: FormEvent) => {
+    e.preventDefault();
+    setPinError("");
+    if (currentPin !== ownerPin) {
+      setPinError("รหัส PIN เดิมไม่ถูกต้อง");
+      return;
+    }
+    if (!/^\d{4}$/.test(nextPin)) {
+      setPinError("รหัส PIN ใหม่ต้องเป็นตัวเลข 4 หลัก");
+      return;
+    }
+    if (nextPin !== confirmPin) {
+      setPinError("ยืนยันรหัส PIN ใหม่ไม่ตรงกัน");
+      return;
+    }
+    onChangeOwnerPin(nextPin);
+    setCurrentPin("");
+    setNextPin("");
+    setConfirmPin("");
+    setShowPinForm(false);
+  };
+
+  const handleSubmitPasswordChange = async (e: FormEvent) => {
+    e.preventDefault();
+    setPwdError("");
+    if (!currentPwd || currentPwd.length < 6) {
+      setPwdError("กรุณากรอกรหัสผ่านเดิมให้ถูกต้อง");
+      return;
+    }
+    if (nextPwd.length < 6) {
+      setPwdError("รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร");
+      return;
+    }
+    if (nextPwd !== confirmPwd) {
+      setPwdError("ยืนยันรหัสผ่านใหม่ไม่ตรงกัน");
+      return;
+    }
+    setIsChangingPwd(true);
+    try {
+      await onChangeLoginPassword(currentPwd, nextPwd);
+      setCurrentPwd("");
+      setNextPwd("");
+      setConfirmPwd("");
+      setShowPasswordForm(false);
+    } catch (err) {
+      setPwdError(
+        err instanceof Error && err.message
+          ? err.message
+          : "ไม่สามารถเปลี่ยนรหัสผ่านได้ กรุณาลองใหม่"
+      );
+    } finally {
+      setIsChangingPwd(false);
+    }
+  };
+
+  const handleJsonImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setIsImportingJson(true);
+    try {
+      await onImportStoreBackupJson(file);
+    } finally {
+      setIsImportingJson(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col w-full gap-4 pb-6 max-w-3xl mx-auto">
+      {/* Page Header */}
+      <section className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-[20px] sm:text-[22px] font-bold text-on-surface tracking-tight flex items-center gap-2">
+            <span className="material-symbols-outlined text-primary text-[24px]">
+              settings
+            </span>
+            <span>ตั้งค่าร้านค้าและระบบ</span>
+          </h1>
+          <p className="text-[12.5px] text-on-surface-variant mt-0.5">
+            จัดการข้อมูลร้าน พร้อมเพย์ ลิงก์ลูกค้า การแจ้งเตือน ความปลอดภัย และแคชแอป
+          </p>
+        </div>
+        <span
+          className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-bold ${
+            cloudStatus === "connected"
+              ? "bg-secondary-container text-on-secondary-container"
+              : "bg-surface-container text-on-surface-variant"
+          }`}
+        >
+          <span className="material-symbols-outlined text-[15px]">
+            {cloudStatus === "connected" ? "cloud_done" : "cloud_off"}
+          </span>
+          <span>{cloudStatus === "connected" ? "ซิงค์คลาวด์แล้ว" : "โหมดออฟไลน์"}</span>
+        </span>
+      </section>
+
+      {/* Pending Stock Adjustment Approvals (shown when there are requests) */}
+      {approvalRequests.length > 0 && (
+        <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[18px]">
+                  fact_check
+                </span>
+              </span>
+              <div>
+                <h2 className="text-[15px] font-bold text-on-surface">
+                  คำขออนุมัติปรับสต็อกจากพนักงาน ({pendingApprovals.length} รอตรวจ)
+                </h2>
+                <p className="text-[11.5px] text-on-surface-variant">
+                  {isOwner
+                    ? "กดอนุมัติหรือปฏิเสธคำขอปรับยอดสต็อกได้ที่นี่"
+                    : "สลับเป็นโหมดเจ้าของร้านด้านบนเพื่ออนุมัติคำขอ"}
+                </p>
+              </div>
+            </div>
+            {isOwner && approvalRequests.length > 1 && (
+              <button
+                type="button"
+                onClick={onClearAllApprovals}
+                className="h-9 px-3 rounded-lg bg-surface-container text-[12px] font-semibold text-on-surface-variant hover:text-error cursor-pointer shrink-0"
+              >
+                ล้างทั้งหมด
+              </button>
+            )}
+          </div>
+
+          <div className="divide-y divide-outline-variant/30">
+            {approvalRequests.slice(0, 20).map((req) => (
+              <div
+                key={req.id}
+                className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold text-on-surface truncate">
+                    {req.productName}{" "}
+                    <span className="text-[11px] font-mono text-primary">
+                      ({req.sku})
+                    </span>
+                  </p>
+                  <p className="text-[12px] text-on-surface-variant">
+                    ปรับยอด {req.currentStock} →{" "}
+                    <strong className="text-on-surface">{req.requestedStock}</strong>{" "}
+                    ชิ้น · {req.reason}
+                  </p>
+                  <p className="text-[11px] text-on-surface-variant/80">
+                    โดย {req.requestedBy} · {req.createdAt}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {req.status === "pending" && isOwner ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onApproveStockRequest(req.id, true)}
+                        className="h-9 px-3 rounded-lg bg-secondary text-on-secondary text-[12px] font-bold cursor-pointer"
+                      >
+                        อนุมัติ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApproveStockRequest(req.id, false)}
+                        className="h-9 px-3 rounded-lg bg-error-container text-error text-[12px] font-bold cursor-pointer"
+                      >
+                        ปฏิเสธ
+                      </button>
+                    </>
+                  ) : (
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                        req.status === "approved"
+                          ? "bg-secondary-container text-on-secondary-container"
+                          : req.status === "rejected"
+                            ? "bg-error-container text-error"
+                            : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {req.status === "approved"
+                        ? "อนุมัติแล้ว"
+                        : req.status === "rejected"
+                          ? "ปฏิเสธแล้ว"
+                          : "รอเจ้าของร้าน"}
+                    </span>
+                  )}
+                  {isOwner && (
+                    <button
+                      type="button"
+                      aria-label="ลบรายการคำขอ"
+                      onClick={() => onDeleteApprovalRequest(req.id)}
+                      className="w-9 h-9 rounded-lg bg-surface-container-low hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">
+                        delete
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 1. Store Profile & PromptPay */}
+      <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex items-center gap-2">
+          <span className="w-8 h-8 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[18px]">storefront</span>
+          </span>
+          <div>
+            <h2 className="text-[15px] font-bold text-on-surface">
+              ข้อมูลร้านค้า & บัญชีพร้อมเพย์
+            </h2>
+            <p className="text-[11.5px] text-on-surface-variant">
+              ใช้แสดงบนหน้าร้านลูกค้า ลิงก์ติดตามออเดอร์ และคิวอาร์โค้ดรับเงิน
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveStoreProfile} className="space-y-3">
+          <div>
+            <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+              ชื่อร้านค้า / ชื่อเจ้าของร้าน
+            </label>
+            <input
+              type="text"
+              value={storeNameInput}
+              onChange={(e) => setStoreNameInput(e.target.value)}
+              disabled={!isOwner}
+              placeholder="เช่น DénewStock หรือ ร้านจง"
+              className="w-full h-11 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[14px] text-on-surface focus:outline-none focus:border-primary disabled:opacity-60"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                เบอร์โทร / เลขพร้อมเพย์รับเงิน
+              </label>
+              <input
+                type="tel"
+                inputMode="numeric"
+                value={ppIdInput}
+                onChange={(e) => setPpIdInput(e.target.value)}
+                disabled={!isOwner}
+                placeholder="เช่น 0812345678"
+                className="w-full h-11 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[14px] text-on-surface focus:outline-none focus:border-primary disabled:opacity-60 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                ชื่อบัญชีพร้อมเพย์
+              </label>
+              <input
+                type="text"
+                value={ppNameInput}
+                onChange={(e) => setPpNameInput(e.target.value)}
+                disabled={!isOwner}
+                placeholder="ชื่อ-นามสกุล หรือชื่อร้าน"
+                className="w-full h-11 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[14px] text-on-surface focus:outline-none focus:border-primary disabled:opacity-60"
+              />
+            </div>
+          </div>
+
+          {isOwner ? (
+            <button
+              type="submit"
+              className="w-full sm:w-auto h-11 px-5 rounded-xl bg-primary text-on-primary font-bold text-[13.5px] flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
+            >
+              <span className="material-symbols-outlined text-[18px]">save</span>
+              <span>บันทึกข้อมูลร้านค้า</span>
+            </button>
+          ) : (
+            <p className="text-[12px] text-on-surface-variant">
+              โหมดพนักงานดูข้อมูลได้อย่างเดียว หากต้องการแก้ไขกรุณาปลดล็อกโหมดเจ้าของร้านด้านล่าง
+            </p>
+          )}
+        </form>
+      </section>
+
+      {/* 2. Customer Shop Ordering Link */}
+      <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-tertiary-container text-tertiary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]">
+                shopping_bag
+              </span>
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-bold text-on-surface">
+                ลิงก์สั่งซื้อสำหรับลูกค้า
+              </h2>
+              <p className="text-[11.5px] text-on-surface-variant">
+                เชื่อมต่อสต็อกสินค้า {backupCounts.products.toLocaleString()} รายการ ไปยังหน้าร้านออนไลน์
+              </p>
+            </div>
+          </div>
+          {isOwner && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shopEnabled}
+              onClick={() => onToggleShopEnabled(!shopEnabled)}
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 cursor-pointer ${
+                shopEnabled ? "bg-secondary" : "bg-outline-variant"
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                  shopEnabled ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenShareShopLink}
+            className="h-11 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface font-semibold text-[13px] flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px] text-primary">
+              share
+            </span>
+            <span>แชร์ / คัดลอกลิงก์ร้านค้า</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isSyncingCustomerShopLink}
+            onClick={() => void onSyncCustomerShopLink()}
+            className="h-11 px-4 rounded-xl bg-tertiary-container hover:bg-tertiary hover:text-on-tertiary text-on-tertiary-container font-bold text-[13px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
+          >
+            <span
+              className={`material-symbols-outlined text-[18px] ${
+                isSyncingCustomerShopLink ? "animate-spin" : ""
+              }`}
+            >
+              {isSyncingCustomerShopLink ? "progress_activity" : "sync"}
+            </span>
+            <span>
+              {isSyncingCustomerShopLink
+                ? "กำลังเชื่อมข้อมูล..."
+                : "เชื่อมข้อมูลไปลิงก์ส่งลูกค้า"}
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {/* 3. Sound & Push Notifications */}
+      <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+        <div className="flex items-center gap-2">
+          <span className="w-8 h-8 rounded-xl bg-secondary-container text-secondary flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[18px]">
+              notifications_active
+            </span>
+          </span>
+          <div>
+            <h2 className="text-[15px] font-bold text-on-surface">
+              เสียงเตือน & การแจ้งเตือน
+            </h2>
+            <p className="text-[11.5px] text-on-surface-variant">
+              ตั้งค่าเสียงแจ้งเตือนออเดอร์ใหม่และการแจ้งเตือนสต็อกใกล้หมด
+            </p>
+          </div>
+        </div>
+
+        <div className="divide-y divide-outline-variant/30">
+          <div className="py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold text-on-surface">
+                เสียงแจ้งเตือนในแอป
+              </p>
+              <p className="text-[11.5px] text-on-surface-variant">
+                ส่งเสียงเตือนเมื่อมีออเดอร์ใหม่หรือคำขอปรับสต็อก
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onTestSound}
+                className="h-9 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface cursor-pointer"
+              >
+                ทดสอบ
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundEnabled}
+                onClick={onToggleSound}
+                className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer ${
+                  soundEnabled ? "bg-secondary" : "bg-outline-variant"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                    soundEnabled ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold text-on-surface">
+                เสียงเตือนออเดอร์รอจัดส่ง
+              </p>
+              <p className="text-[11.5px] text-on-surface-variant">
+                แจ้งเตือนเมื่อมีออเดอร์แพ็คเสร็จและพร้อมจัดส่ง
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={remindReadyToShip}
+              onClick={onToggleRemindReadyToShip}
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 cursor-pointer ${
+                remindReadyToShip ? "bg-secondary" : "bg-outline-variant"
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                  remindReadyToShip ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Security & Role */}
+      <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="w-8 h-8 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]">shield</span>
+            </span>
+            <div>
+              <h2 className="text-[15px] font-bold text-on-surface">
+                ความปลอดภัย & สิทธิ์การใช้งาน
+              </h2>
+              <p className="text-[11.5px] text-on-surface-variant">
+                โหมดปัจจุบัน:{" "}
+                <strong className="text-on-surface">
+                  {isOwner ? "เจ้าของร้าน" : "พนักงานหน้าร้าน"}
+                </strong>
+              </p>
+            </div>
+          </div>
+
+          {isOwner ? (
+            <button
+              type="button"
+              onClick={onSwitchToStaff}
+              className="h-10 px-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <span className="material-symbols-outlined text-[17px]">badge</span>
+              <span>สลับเป็นพนักงาน</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenOwnerLogin}
+              className="h-10 px-3.5 rounded-xl bg-primary text-on-primary text-[12.5px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <span className="material-symbols-outlined text-[17px]">lock_open</span>
+              <span>เข้าโหมดเจ้าของ</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowPinForm((v) => !v);
+                setShowPasswordForm(false);
+                setPinError("");
+              }}
+              className="h-11 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface font-semibold text-[13px] flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[18px] text-primary">
+                pin
+              </span>
+              <span>เปลี่ยนรหัส PIN เจ้าของร้าน (4 หลัก)</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowPasswordForm((v) => !v);
+              setShowPinForm(false);
+              setPwdError("");
+            }}
+            className="h-11 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface font-semibold text-[13px] flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px] text-primary">
+              key
+            </span>
+            <span>เปลี่ยนรหัสผ่านเข้าสู่ระบบ</span>
+          </button>
+        </div>
+
+        {showPinForm && isOwner && (
+          <form
+            onSubmit={handleSubmitPinChange}
+            className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/50 space-y-2.5"
+          >
+            <p className="text-[13px] font-bold text-on-surface">
+              ตั้งรหัส PIN เจ้าของร้านใหม่
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={currentPin}
+                onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))}
+                placeholder="PIN เดิม 4 หลัก"
+                className="h-11 px-3 rounded-xl bg-surface border border-outline-variant/60 text-[14px]"
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={nextPin}
+                onChange={(e) => setNextPin(e.target.value.replace(/\D/g, ""))}
+                placeholder="PIN ใหม่ 4 หลัก"
+                className="h-11 px-3 rounded-xl bg-surface border border-outline-variant/60 text-[14px]"
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ""))}
+                placeholder="ยืนยัน PIN ใหม่"
+                className="h-11 px-3 rounded-xl bg-surface border border-outline-variant/60 text-[14px]"
+              />
+            </div>
+            {pinError && <p className="text-[12px] text-error font-medium">{pinError}</p>}
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="h-10 px-4 rounded-xl bg-primary text-on-primary font-bold text-[13px] cursor-pointer"
+              >
+                บันทึกรหัส PIN
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPinForm(false)}
+                className="h-10 px-4 rounded-xl bg-surface-container text-on-surface text-[13px] font-semibold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </form>
+        )}
+
+        {showPasswordForm && (
+          <form
+            onSubmit={handleSubmitPasswordChange}
+            className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/50 space-y-2.5"
+          >
+            <p className="text-[13px] font-bold text-on-surface">
+              เปลี่ยนรหัสผ่านบัญชี ({cloudUserEmail || "บัญชีร้าน"})
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="password"
+                value={currentPwd}
+                onChange={(e) => setCurrentPwd(e.target.value)}
+                placeholder="รหัสผ่านเดิม"
+                className="h-11 px-3 rounded-xl bg-surface border border-outline-variant/60 text-[14px]"
+              />
+              <input
+                type="password"
+                value={nextPwd}
+                onChange={(e) => setNextPwd(e.target.value)}
+                placeholder="รหัสผ่านใหม่ (6+ ตัว)"
+                className="h-11 px-3 rounded-xl bg-surface border border-outline-variant/60 text-[14px]"
+              />
+              <input
+                type="password"
+                value={confirmPwd}
+                onChange={(e) => setConfirmPwd(e.target.value)}
+                placeholder="ยืนยันรหัสผ่านใหม่"
+                className="h-11 px-3 rounded-xl bg-surface border border-outline-variant/60 text-[14px]"
+              />
+            </div>
+            {pwdError && <p className="text-[12px] text-error font-medium">{pwdError}</p>}
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={isChangingPwd}
+                className="h-10 px-4 rounded-xl bg-primary text-on-primary font-bold text-[13px] cursor-pointer disabled:opacity-60"
+              >
+                {isChangingPwd ? "กำลังบันทึก..." : "บันทึกรหัสผ่านใหม่"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPasswordForm(false)}
+                className="h-10 px-4 rounded-xl bg-surface-container text-on-surface text-[13px] font-semibold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      {/* 5. Cloud Sync, Backup, Cache & Account */}
+      <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <span className="w-8 h-8 rounded-xl bg-surface-container text-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]">storage</span>
+            </span>
+            <div>
+              <h2 className="text-[15px] font-bold text-on-surface">
+                ข้อมูลคลาวด์ สำรองข้อมูล & เคลียร์แคช
+              </h2>
+              <p className="text-[11.5px] text-on-surface-variant">
+                บัญชี: {cloudUserName || cloudUserEmail || "-"} · อัปเดตล่าสุด {lastSyncedLabel}
+              </p>
+            </div>
+          </div>
+          {lastJsonBackupLabel && (
+            <span className="text-[11px] text-on-surface-variant">
+              สำรองล่าสุด: {lastJsonBackupLabel}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30">
+            <p className="text-[11px] text-on-surface-variant">สินค้า</p>
+            <p className="text-[16px] font-bold text-on-surface tabular-nums">
+              {backupCounts.products.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30">
+            <p className="text-[11px] text-on-surface-variant">ออเดอร์</p>
+            <p className="text-[16px] font-bold text-on-surface tabular-nums">
+              {backupCounts.orders.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30">
+            <p className="text-[11px] text-on-surface-variant">ลูกค้า</p>
+            <p className="text-[16px] font-bold text-on-surface tabular-nums">
+              {backupCounts.customers.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30">
+            <p className="text-[11px] text-on-surface-variant">บิลรับเข้า</p>
+            <p className="text-[16px] font-bold text-on-surface tabular-nums">
+              {backupCounts.stockInRecords.toLocaleString()}
+            </p>
+          </div>
+        </div>
+
+        <input
+          ref={jsonFileInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={handleJsonImportChange}
+        />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={onRefreshCloudData}
+            className="h-11 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface font-semibold text-[13px] flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px] text-secondary">
+              cloud_download
+            </span>
+            <span>ดึงข้อมูลล่าสุดจากคลาวด์</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isSyncingCloudAll}
+            onClick={onSyncAllToCloud}
+            className="h-11 px-4 rounded-xl bg-primary-fixed/70 hover:bg-primary-fixed text-on-primary-fixed font-bold text-[13px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          >
+            <span
+              className={`material-symbols-outlined text-[18px] ${
+                isSyncingCloudAll ? "animate-spin" : ""
+              }`}
+            >
+              {isSyncingCloudAll ? "progress_activity" : "cloud_upload"}
+            </span>
+            <span>
+              {isSyncingCloudAll ? "กำลังซิงค์..." : "ซิงค์ข้อมูลทั้งหมดขึ้นคลาวด์"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportStoreBackupJson}
+            className="h-11 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface font-semibold text-[13px] flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px] text-primary">
+              download
+            </span>
+            <span>สำรองข้อมูลเป็นไฟล์ JSON</span>
+          </button>
+
+          {isOwner && (
+            <button
+              type="button"
+              disabled={isImportingJson}
+              onClick={() => jsonFileInputRef.current?.click()}
+              className="h-11 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface font-semibold text-[13px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <span className="material-symbols-outlined text-[18px] text-tertiary">
+                upload_file
+              </span>
+              <span>
+                {isImportingJson ? "กำลังนำเข้า..." : "นำเข้าข้อมูลจากไฟล์ JSON"}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={isClearingCache}
+            onClick={async () => {
+              setIsClearingCache(true);
+              try {
+                await onClearCache();
+              } finally {
+                setIsClearingCache(false);
+              }
+            }}
+            className="h-11 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300/80 text-amber-900 font-bold text-[13px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          >
+            <span
+              className={`material-symbols-outlined text-[18px] ${
+                isClearingCache ? "animate-spin" : ""
+              }`}
+            >
+              {isClearingCache ? "progress_activity" : "cleaning_services"}
+            </span>
+            <span>{isClearingCache ? "กำลังเคลียร์แคช..." : "เคลียร์แคชแอป"}</span>
+          </button>
+
+          {isOwner && legacyBackupInfo && onRestoreLegacyDeviceCache && (
+            <button
+              type="button"
+              disabled={isRestoringLegacy}
+              onClick={async () => {
+                setIsRestoringLegacy(true);
+                try {
+                  await onRestoreLegacyDeviceCache();
+                } finally {
+                  setIsRestoringLegacy(false);
+                }
+              }}
+              className="h-11 px-4 rounded-xl bg-tertiary-container text-on-tertiary-container font-bold text-[13px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 sm:col-span-2"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                restore
+              </span>
+              <span>
+                {isRestoringLegacy
+                  ? "กำลังกู้คืนข้อมูลเก่า..."
+                  : `กู้คืนข้อมูลเดิมจากเครื่องนี้ (${legacyBackupInfo.productsCount.toLocaleString()} รายการ)`}
+              </span>
+            </button>
+          )}
+
+          {!isStandalone && (
+            <button
+              type="button"
+              onClick={onInstallApp}
+              className="h-11 px-4 rounded-xl bg-secondary-container hover:bg-secondary hover:text-on-secondary text-on-secondary-container font-bold text-[13px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                install_mobile
+              </span>
+              <span>ติดตั้งแอปลงหน้าจอโฮม</span>
+            </button>
+          )}
+        </div>
+
+        <div className="pt-2 border-t border-outline-variant/40">
+          <button
+            type="button"
+            onClick={onDisconnectCloud}
+            className="w-full h-11 px-4 rounded-xl bg-error-container/60 hover:bg-error hover:text-on-error text-error font-bold text-[13.5px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <span className="material-symbols-outlined text-[18px]">logout</span>
+            <span>ออกจากระบบ</span>
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}

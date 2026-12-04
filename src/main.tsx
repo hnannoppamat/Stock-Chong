@@ -1,8 +1,84 @@
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
-import App from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
+import { LanguageProvider, STORE_BRAND_NAME } from "./utils/i18n.tsx";
+import { getTrackTokenFromLocation } from "./utils/orderShare";
+import { getShopTokenFromLocation } from "./utils/shopOrderLink";
 import "./index.css";
+
+const LazyApp = lazy(() => import("./App.tsx"));
+const LazyPublicShopOrderView = lazy(() =>
+  import("./components/PublicShopOrderView.tsx").then((m) => ({
+    default: m.PublicShopOrderView,
+  }))
+);
+const LazyPublicOrderStatusView = lazy(() =>
+  import("./components/PublicOrderStatusView.tsx").then((m) => ({
+    default: m.PublicOrderStatusView,
+  }))
+);
+
+function BootFallback({
+  label = `กำลังโหลด ${STORE_BRAND_NAME}...`,
+}: {
+  label?: string;
+}) {
+  return (
+    <div className="min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center gap-3 px-4 pt-safe pb-safe">
+      <img
+        src="/icon.svg"
+        alt={STORE_BRAND_NAME}
+        decoding="async"
+        className="w-14 h-14 rounded-2xl shadow-sm border border-outline-variant/40"
+      />
+      <div className="flex items-center gap-2 text-[13.5px] font-semibold text-on-surface-variant">
+        <span className="w-4 h-4 rounded-full border-2 border-primary/30 border-t-primary animate-spin" />
+        <span>{label}</span>
+      </div>
+    </div>
+  );
+}
+
+function RootRouter() {
+  const [publicTrackToken, setPublicTrackToken] = useState<string | null>(() =>
+    getTrackTokenFromLocation()
+  );
+  const [publicShopToken, setPublicShopToken] = useState<string | null>(() =>
+    getShopTokenFromLocation()
+  );
+
+  useEffect(() => {
+    const syncPublicRoutes = () => {
+      setPublicTrackToken(getTrackTokenFromLocation());
+      setPublicShopToken(getShopTokenFromLocation());
+    };
+    window.addEventListener("popstate", syncPublicRoutes);
+    return () => window.removeEventListener("popstate", syncPublicRoutes);
+  }, []);
+
+  if (publicShopToken) {
+    return (
+      <Suspense fallback={<BootFallback label="กำลังเปิดหน้าร้านค้า..." />}>
+        <LazyPublicShopOrderView shopToken={publicShopToken} />
+      </Suspense>
+    );
+  }
+
+  if (publicTrackToken) {
+    return (
+      <Suspense fallback={<BootFallback label="กำลังโหลดสถานะออเดอร์..." />}>
+        <LazyPublicOrderStatusView shareToken={publicTrackToken} />
+      </Suspense>
+    );
+  }
+
+  return (
+    <Suspense fallback={<BootFallback />}>
+      <LazyApp />
+    </Suspense>
+  );
+}
 
 if (typeof window !== "undefined") {
   const PRELOAD_RELOAD_KEY = "denewstock_preload_reloaded";
@@ -106,6 +182,8 @@ if (typeof window !== "undefined") {
 
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
-    <App />
+    <LanguageProvider>
+      <RootRouter />
+    </LanguageProvider>
   </ErrorBoundary>
 );

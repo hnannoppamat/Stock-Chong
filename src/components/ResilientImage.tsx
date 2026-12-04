@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { getFullResImageUrl, getThumbnailImageUrl } from "../utils/image";
 
 interface ResilientImageProps {
@@ -12,8 +12,8 @@ interface ResilientImageProps {
   eager?: boolean;
   /**
    * "thumb" (default): uses ImgBB's lightweight medium/thumb URL for fast low-RAM grids & tables,
-   * automatically falling back to the full 1600px URL if needed.
-   * "full": loads the ultra-crisp 1600px full-resolution URL directly.
+   * automatically falling back to the full URL if needed.
+   * "full": loads the full-resolution URL directly.
    */
   variant?: "thumb" | "full";
   onUnavailable?: (unavailable: boolean) => void;
@@ -57,10 +57,43 @@ export const ResilientImage = memo(function ResilientImage({
 
   const candidateKey = candidates.join("|");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [shouldLoad, setShouldLoad] = useState(
+    () => eager || typeof IntersectionObserver === "undefined"
+  );
+  const placeholderRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setActiveIndex(0);
   }, [candidateKey]);
+
+  useEffect(() => {
+    if (eager) {
+      setShouldLoad(true);
+      return;
+    }
+    if (shouldLoad) return;
+    const node = placeholderRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setShouldLoad(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoad(true);
+          observer.disconnect();
+        }
+      },
+      {
+        rootMargin: "220px 0px",
+        threshold: 0.01,
+      }
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [eager, shouldLoad, candidateKey]);
 
   const activeSrc = candidates[activeIndex] || "";
   const isUnavailable = !activeSrc;
@@ -85,6 +118,17 @@ export const ResilientImage = memo(function ResilientImage({
           </span>
         )}
       </div>
+    );
+  }
+
+  if (!shouldLoad) {
+    return (
+      <div
+        ref={placeholderRef}
+        className={`${className} bg-surface-container animate-pulse`}
+        role="img"
+        aria-label={alt}
+      />
     );
   }
 

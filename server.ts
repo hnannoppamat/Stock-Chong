@@ -1713,7 +1713,7 @@ async function startServer() {
     const body = req.body as Record<string, unknown>;
     const rawProducts = Array.isArray(body.products) ? body.products : [];
     const safeProducts: StoredPublicShopProduct[] = rawProducts
-      .slice(0, 120)
+      .slice(0, 2000)
       .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
       .map((p) => {
         const clean: StoredPublicShopProduct = {
@@ -1787,7 +1787,7 @@ async function startServer() {
         ? body.categories
             .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
             .map((c) => c.trim().slice(0, 80))
-            .slice(0, 40)
+            .slice(0, 100)
         : [],
       products: safeProducts,
       updatedAtLabel:

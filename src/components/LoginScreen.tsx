@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { FIREBASE_AUTH_PROVIDERS_URL } from "../firebase";
+import { STORE_BRAND_NAME } from "../utils/i18n";
 
 interface LoginScreenProps {
   isSigningIn: boolean;
@@ -78,16 +79,21 @@ export function LoginScreen({
         <div className="flex flex-col items-center gap-2.5">
           <img
             src="/icon.svg"
-            alt="DénewStock"
+            alt={STORE_BRAND_NAME}
             loading="lazy"
             decoding="async"
             className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"
           />
           <div>
-            <h1 className="text-[21px] font-bold text-primary tracking-tight">
-              DénewStock
+            <h1 className="flex flex-col items-center leading-tight tracking-tight">
+              <span className="text-[22px] font-extrabold text-primary">
+                ร้านจง
+              </span>
+              <span className="text-[15px] font-bold text-on-surface mt-0.5">
+                Dénew Bag Store
+              </span>
             </h1>
-            <p className="text-[12.5px] text-on-surface-variant mt-0.5 leading-relaxed">
+            <p className="text-[12.5px] text-on-surface-variant mt-1.5 leading-relaxed">
               เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน (Username &amp; Password) เดียวกันทุกเครื่อง เพื่อดูและซิงก์ข้อมูลร้านชุดเดียวกันแบบเรียลไทม์
             </p>
           </div>

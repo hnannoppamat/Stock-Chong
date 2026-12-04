@@ -5,7 +5,9 @@ export type TabId =
   | "accounting"
   | "orders"
   | "customers"
-  | "owner-auth";
+  | "attendance"
+  | "owner-auth"
+  | "settings";
 
 export type RoleMode = "owner" | "staff";
 
@@ -96,6 +98,9 @@ export interface ProductItem {
   freightPerUnitThb?: number;
   sellPriceThb: number;
   imageUrl?: string;
+  thumbUrl?: string;
+  mediumUrl?: string;
+  image?: string;
   colors?: ProductColorVariant[];
   addedBy?: string;
   updatedAt: string;
@@ -146,6 +151,8 @@ export interface PublicOrderShareItem {
   quantity: number;
   unitPriceThb: number;
   picked: boolean;
+  pickedQuantity?: number;
+  outOfStock?: boolean;
   imageUrl?: string;
   colorName?: string;
   colorHex?: string;
@@ -186,6 +193,9 @@ export interface PublicShopProduct {
   stock: number;
   sellPriceThb: number;
   imageUrl?: string;
+  thumbUrl?: string;
+  mediumUrl?: string;
+  image?: string;
   colors?: PublicShopColorOption[];
 }
 
@@ -340,3 +350,42 @@ export interface LiveStoreSnapshot {
   stockInRecords?: StockInRecord[];
   recentEvents?: LiveActivityEvent[];
 }
+
+export type AttendanceEscalationMode = "double" | "linear";
+
+export interface AttendanceStaffProfile {
+  id: string;
+  name: string;
+  firstWorkMonth: string; // YYYY-MM
+  active: boolean;
+}
+
+export interface AttendanceConfig {
+  workStartTime: string; // HH:mm e.g. "09:00"
+  graceMinutes: number; // 0 = 09:01 counts as 1 min late
+  baseLateRateThb: number; // default 1 THB/min in Month 1
+  escalationMode: AttendanceEscalationMode; // "double" (1->2->4->8) or "linear" (1->2->3->4)
+  staffProfiles: AttendanceStaffProfile[];
+}
+
+export interface AttendanceRecord {
+  id: string;
+  staffId: string;
+  staffName: string;
+  date: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  checkInMillis: number;
+  checkInAtLabel: string;
+  checkOutMillis?: number;
+  checkOutAtLabel?: string;
+  durationMinutes?: number;
+  photoUrl: string;
+  workStartTime: string; // HH:mm snapshot
+  firstWorkMonth: string; // YYYY-MM snapshot
+  monthNumber: number; // 1 = first month of work, 2 = second month, ...
+  lateMinutes: number;
+  ratePerMinuteThb: number;
+  deductionThb: number;
+  note?: string;
+}
+

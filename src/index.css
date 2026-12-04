@@ -122,13 +122,13 @@
 }
 
 .main-mobile-spacing {
-  padding-top: calc(4.25rem + env(safe-area-inset-top, 0px));
+  padding-top: 1rem;
   padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
 }
 
 @media (min-width: 768px) {
   .main-mobile-spacing {
-    padding-top: 5rem;
+    padding-top: 1.25rem;
     padding-bottom: 2.5rem;
   }
 }
@@ -193,6 +193,7 @@
   }
 
   header.fixed,
+  header.sticky,
   nav.fixed {
     background-color: #ffffff !important;
     -webkit-transform: translate3d(0, 0, 0);
@@ -209,9 +210,17 @@
 [role="dialog"] [class*="overflow-y-auto"],
 [role="dialog"][class*="overflow-y-auto"],
 .fixed [class*="overflow-y-auto"],
-.fixed[class*="overflow-y-auto"] {
+.fixed[class*="overflow-y-auto"],
+.overflow-x-auto {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
+}
+
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select {
+    min-height: 40px;
+  }
 }
 
 body.modal-scroll-locked {

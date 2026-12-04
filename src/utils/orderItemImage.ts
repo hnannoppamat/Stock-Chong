@@ -130,22 +130,71 @@ function buildOrderedImageCandidates(rawCandidates: (string | undefined)[]): Res
   };
 }
 
+type ProductImageLike = {
+  imageUrl?: string;
+  thumbUrl?: string;
+  mediumUrl?: string;
+  image?: string;
+  colors?: Array<{
+    name?: string;
+    hex?: string;
+    imageUrl?: string;
+    thumbUrl?: string;
+    mediumUrl?: string;
+    image?: string;
+  }>;
+};
+
 /**
- * Resolves the primary display image for a product in Inventory,
- * shared with Orders so both views stay 100% in sync.
+ * Resolves the primary display image (and fallback chain) for a product in Inventory,
+ * reading from all available image fields (`thumbUrl`, `mediumUrl`, `imageUrl`, `image`)
+ * plus color variants so thumbnails always appear on mobile and desktop.
  */
 export function resolveProductDisplayImage(
-  product: Pick<ProductItem, "imageUrl" | "colors">
+  product: ProductImageLike
 ): ResolvedOrderItemImage {
-  const colorImages = (product.colors ?? []).map((c) => c.imageUrl);
-  return buildOrderedImageCandidates([product.imageUrl, ...colorImages]);
+  const colorImages = (product.colors ?? []).flatMap((c) => [
+    c.thumbUrl,
+    c.mediumUrl,
+    c.imageUrl,
+    c.image,
+  ]);
+  return buildOrderedImageCandidates([
+    product.thumbUrl,
+    product.mediumUrl,
+    product.imageUrl,
+    product.image,
+    ...colorImages,
+  ]);
+}
+
+/**
+ * Resolves the highest-resolution image URL for full-screen lightbox viewing,
+ * preferring full `imageUrl` / `image` over smaller `mediumUrl` / `thumbUrl`.
+ */
+export function resolveProductHighResImage(
+  product: ProductImageLike
+): string | undefined {
+  const ordered = buildOrderedImageCandidates([
+    product.imageUrl,
+    product.image,
+    product.mediumUrl,
+    product.thumbUrl,
+    ...(product.colors ?? []).flatMap((c) => [
+      c.imageUrl,
+      c.image,
+      c.mediumUrl,
+      c.thumbUrl,
+    ]),
+  ]);
+  return ordered.src;
 }
 
 /**
  * Resolves the display image (and fallback chain) for an order item,
  * linked directly to Inventory as the single source of truth:
  * 1) Live matching color variant photo in Inventory
- * 2) Live main product photo in Inventory
+ * 2) Live main product photo in Inventory (`thumbUrl`, `mediumUrl`, `imageUrl`, `image`)
  * 3) Other live color photos in Inventory
  * 4) Stored snapshot `item.imageUrl` (fallback if product was deleted)
  */
@@ -174,15 +223,19 @@ export function resolveOrderItemImage(
 
   return buildOrderedImageCandidates([
     matchedColorVariant?.imageUrl,
+    matchedProduct?.thumbUrl,
+    matchedProduct?.mediumUrl,
     matchedProduct?.imageUrl,
+    matchedProduct?.image,
     ...otherColorImages,
     item.imageUrl,
   ]);
 }
 
 /**
- * Returns a copy of the order with each item's `imageUrl` populated from the
- * live inventory catalog whenever the item didn't store one.
+ * Returns a copy of the order with each item linked to live Inventory data
+ * (productId, SKU, name, and display imageUrl) so Inventory, Orders, and
+ * Customer Share Links always stay synchronized.
  */
 export function enrichOrderWithProductImages(
   order: Order,
@@ -191,11 +244,26 @@ export function enrichOrderWithProductImages(
   if (!products || products.length === 0) return order;
   let changed = false;
   const nextItems = order.items.map((item) => {
+    const matched = findMatchingProductForOrderItem(item, products);
     const resolved = resolveOrderItemImage(item, products);
     const nextUrl = resolved.src;
-    if (nextUrl && nextUrl !== item.imageUrl) {
+    const nextProductId = matched?.id || item.productId;
+    const nextSku = matched?.sku?.trim() || item.sku;
+    const nextName = matched?.name?.trim() || item.name;
+    if (
+      (nextUrl && nextUrl !== item.imageUrl) ||
+      nextProductId !== item.productId ||
+      nextSku !== item.sku ||
+      nextName !== item.name
+    ) {
       changed = true;
-      return { ...item, imageUrl: nextUrl };
+      return {
+        ...item,
+        productId: nextProductId,
+        sku: nextSku,
+        name: nextName,
+        ...(nextUrl ? { imageUrl: nextUrl } : {}),
+      };
     }
     return item;
   });

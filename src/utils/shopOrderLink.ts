@@ -1,7 +1,5 @@
 import {
   IncomingShopOrder,
-  LineOaStatusInfo,
-  Order,
   ProductItem,
   PublicShopCatalog,
   PublicShopColorOption,
@@ -87,12 +85,8 @@ function formatNowLabel(): string {
 function keepCompactPublicImage(url: unknown): string | undefined {
   if (!isSafePublicImageUrl(url)) return undefined;
   const trimmed = url.trim();
-  // Keep hosted URLs and compact inline thumbnails only so Firestore doc stays well under 1MB
   if (trimmed.startsWith("https://") || trimmed.startsWith("/api/photos/")) {
     return trimmed.slice(0, 2000);
-  }
-  if (trimmed.startsWith("data:image/") && trimmed.length <= 14_000) {
-    return trimmed;
   }
   return undefined;
 }
@@ -109,25 +103,21 @@ export function buildPublicShopPayload(params: {
   products: ProductItem[];
 }): PublicShopCatalog {
   const safeCategories = Array.from(
-    new Set(
-      params.categories
+    new Set([
+      ...params.categories
         .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
-        .map((c) => c.trim().slice(0, 80))
-    )
-  ).slice(0, 40);
+        .map((c) => c.trim().slice(0, 80)),
+      ...params.products
+        .map((p) => (typeof p.category === "string" ? p.category.trim().slice(0, 80) : ""))
+        .filter((c) => c.length > 0),
+    ])
+  ).slice(0, 100);
 
-  let inlineImageBudget = 320_000;
   const safeProducts: PublicShopProduct[] = params.products
-    .slice(0, 120)
+    .slice(0, 2000)
     .map((p) => {
-      let imageUrl = keepCompactPublicImage(p.imageUrl);
-      if (imageUrl && imageUrl.startsWith("data:image/")) {
-        if (inlineImageBudget - imageUrl.length >= 0) {
-          inlineImageBudget -= imageUrl.length;
-        } else {
-          imageUrl = undefined;
-        }
-      }
+      const rawImg = p.thumbUrl || p.mediumUrl || p.imageUrl || p.image;
+      const imageUrl = keepCompactPublicImage(rawImg);
 
       const safeColors: PublicShopColorOption[] | undefined = Array.isArray(
         p.colors
@@ -136,14 +126,7 @@ export function buildPublicShopPayload(params: {
             .slice(0, 20)
             .filter((c) => c && typeof c.name === "string" && c.name.trim())
             .map((c) => {
-              let colorImg = keepCompactPublicImage(c.imageUrl);
-              if (colorImg && colorImg.startsWith("data:image/")) {
-                if (inlineImageBudget - colorImg.length >= 0) {
-                  inlineImageBudget -= colorImg.length;
-                } else {
-                  colorImg = undefined;
-                }
-              }
+              const colorImg = keepCompactPublicImage(c.imageUrl);
               const clean: PublicShopColorOption = {
                 name: c.name.trim().slice(0, 40),
                 hex:
@@ -180,7 +163,8 @@ export function buildPublicShopPayload(params: {
     shopToken: params.shopToken,
     ownerUid: params.ownerUid,
     storeName:
-      (params.storeName || "DénewStock").trim().slice(0, 80) || "DénewStock",
+      (params.storeName || "ร้านจง Dénew Bag Store").trim().slice(0, 80) ||
+      "ร้านจง Dénew Bag Store",
     enabled: Boolean(params.enabled),
     categories: safeCategories,
     products: safeProducts,
@@ -364,118 +348,5 @@ export async function markServerShopOrderImported(
     );
   } catch {
     // non-fatal
-  }
-}
-
-export async function fetchLineOaStatus(
-  idToken?: string | null
-): Promise<LineOaStatusInfo | null> {
-  if (!idToken) return null;
-  try {
-    const res = await fetch("/api/line-oa/status", {
-      cache: "no-store",
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { ok?: boolean } & LineOaStatusInfo;
-    if (!data.ok) return null;
-    return {
-      tokenConfigured: Boolean(data.tokenConfigured),
-      secretConfigured: Boolean(data.secretConfigured),
-      envTargetId: typeof data.envTargetId === "string" ? data.envTargetId : "",
-      webhookUrl: typeof data.webhookUrl === "string" ? data.webhookUrl : "",
-      recentDestinations: Array.isArray(data.recentDestinations)
-        ? data.recentDestinations
-        : [],
-    };
-  } catch {
-    return null;
-  }
-}
-
-export async function sendLineOaTestMessage(
-  targetId: string,
-  storeName: string,
-  idToken?: string | null
-): Promise<{ ok: boolean; message: string }> {
-  if (!idToken) {
-    return { ok: false, message: "กรุณาเข้าสู่ระบบร้านค้าก่อนทดสอบส่งแจ้งเตือน" };
-  }
-  try {
-    const res = await fetch("/api/line-oa/test", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${idToken}`,
-        "X-Requested-With": "DenewStock",
-      },
-      body: JSON.stringify({
-        targetId: targetId.trim(),
-        storeName: storeName.trim() || "DénewStock",
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
-    return {
-      ok: Boolean(res.ok && data.ok),
-      message:
-        data.message ||
-        data.error ||
-        (res.ok ? "ส่งข้อความทดสอบไปยัง LINE OA แล้ว" : "ส่งข้อความทดสอบไม่สำเร็จ"),
-    };
-  } catch {
-    return { ok: false, message: "เชื่อมต่อเซิร์ฟเวอร์แจ้งเตือน LINE OA ไม่สำเร็จ" };
-  }
-}
-
-export async function notifyLineOaNewOrder(params: {
-  order: Order;
-  storeName: string;
-  targetId?: string;
-  sourceLabel?: string;
-  customerPhone?: string;
-  shippingAddress?: string;
-  note?: string;
-  idToken?: string | null;
-}): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
-  if (!params.idToken) return { ok: false, skipped: true };
-  try {
-    const res = await fetch("/api/line-oa/notify-order", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${params.idToken}`,
-        "X-Requested-With": "DenewStock",
-      },
-      body: JSON.stringify({
-        targetId: params.targetId?.trim() || "",
-        storeName: params.storeName.trim() || "DénewStock",
-        sourceLabel: params.sourceLabel || "สร้างออเดอร์ในร้าน",
-        orderId: params.order.id,
-        shareToken: params.order.shareToken || "",
-        customerName: params.order.customerName,
-        customerPhone: params.customerPhone || "",
-        shippingOption: params.order.shippingOption || (params.order.orderType === "walk_in" ? "store_pickup" : "carrier"),
-        shippingAddress: params.shippingAddress || "",
-        note: params.note || params.order.deliveryNote || "",
-        totalThb: params.order.totalThb,
-        items: params.order.items.map((item) => ({
-          name: item.name,
-          sku: item.sku,
-          colorName: item.colorName,
-          quantity: item.quantity,
-          unitPriceThb: item.unitPriceThb,
-        })),
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; skipped?: boolean; error?: string };
-    return {
-      ok: Boolean(res.ok && data.ok),
-      skipped: data.skipped,
-      error: data.error,
-    };
-  } catch {
-    return { ok: false };
   }
 }

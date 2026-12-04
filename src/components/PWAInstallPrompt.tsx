@@ -19,7 +19,7 @@ export function PWAInstallGuideModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="วิธีติดตั้งแอพ DénewStock ลงหน้าจอมือถือ"
+      aria-label="วิธีติดตั้งแอพ ร้านจง Dénew Bag Store ลงหน้าจอมือถือ"
       onClick={onClose}
       className="fixed inset-0 z-[70] bg-inverse-surface/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
@@ -31,7 +31,7 @@ export function PWAInstallGuideModal({
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/icon.svg"
-              alt="ไอคอน DénewStock"
+              alt="ไอคอน ร้านจง Dénew Bag Store"
               loading="lazy"
               decoding="async"
               className="w-11 h-11 rounded-xl shadow-sm border border-outline-variant/40 shrink-0"
@@ -99,7 +99,7 @@ export function PWAInstallGuideModal({
                     <strong className="font-semibold text-primary">
                       เพิ่ม (Add)
                     </strong>{" "}
-                    มุมขวาบน เพื่อสร้างไอคอน DénewStock บนหน้าจอหลัก
+                    มุมขวาบน เพื่อสร้างไอคอน ร้านจง Dénew Bag Store บนหน้าจอหลัก
                   </span>
                 </li>
               </ol>
@@ -196,14 +196,14 @@ export function PWAInstallBanner({
       <div className="flex items-center gap-3">
         <img
           src="/icon.svg"
-          alt="DénewStock"
+          alt="ร้านจง Dénew Bag Store"
           loading="lazy"
           decoding="async"
           className="w-10 h-10 rounded-xl shadow-xs border border-outline-variant/40 shrink-0"
         />
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-bold text-on-surface leading-tight truncate">
-            ติดตั้ง DénewStock เป็นแอพมือถือ
+            ติดตั้ง ร้านจง Dénew Bag Store เป็นแอพมือถือ
           </p>
           <p className="text-[11px] text-on-surface-variant leading-snug mt-0.5 truncate">
             เปิดเต็มจอลื่นกว่าเดิม เข้าหน้าร้านไวในแตะเดียว
