@@ -4602,6 +4602,9 @@ function DenewStockApp() {
           onUpdateProductDetails={handleUpdateProductDetails}
           onRequestStockChange={handleRequestStockChange}
           onDeleteProduct={handleDeleteProduct}
+          onMoveProductCategory={(productId, targetCategory) =>
+            handleMoveProductsCategory([productId], targetCategory)
+          }
           onSwitchToOwnerAuth={() => {
             if (role === "staff") {
               setShowOwnerPinModal(true);

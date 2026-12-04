@@ -13,7 +13,6 @@ import {
   resolveProductDisplayImage,
   resolveProductHighResImage,
 } from "../utils/orderItemImage";
-import { useIosScrollLock } from "../utils/iosScrollLock";
 import { ImageLightboxModal, LightboxImageItem } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
@@ -153,16 +152,12 @@ export const InventoryView = memo(function InventoryView({
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [renameCategoryDraft, setRenameCategoryDraft] = useState("");
 
-  // Single-product & bulk category move states
-  const [movingProduct, setMovingProduct] = useState<ProductItem | null>(null);
-  const [singleMoveNewCat, setSingleMoveNewCat] = useState("");
+  // Bulk category move states
   const [moveMode, setMoveMode] = useState(false);
   const [selectedMoveIds, setSelectedMoveIds] = useState<string[]>([]);
   const [bulkTargetCategory, setBulkTargetCategory] = useState<string>("");
   const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[] | null>(null);
-
-  useIosScrollLock(Boolean(movingProduct));
 
   const openProductLightbox = (product: ProductItem) => {
     const items: LightboxImageItem[] = [];
@@ -551,15 +546,6 @@ export const InventoryView = memo(function InventoryView({
     setSelectedMoveIds([]);
     setBulkNewCategoryName("");
     setMoveMode(false);
-  };
-
-  const handleSingleMoveTo = (targetCat: string) => {
-    if (!movingProduct) return;
-    const clean = targetCat.trim();
-    if (!clean) return;
-    onMoveProductsCategory([movingProduct.id], clean);
-    setMovingProduct(null);
-    setSingleMoveNewCat("");
   };
 
   return (
@@ -1706,21 +1692,9 @@ export const InventoryView = memo(function InventoryView({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 mt-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            if (moveMode) return;
-                            e.stopPropagation();
-                            setMovingProduct(product);
-                            setSingleMoveNewCat("");
-                          }}
-                          className="inline-flex items-center gap-1 max-w-[160px] px-1.5 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40 text-[10.5px] font-medium text-on-surface-variant cursor-pointer"
-                        >
+                        <span className="inline-flex items-center max-w-[160px] px-1.5 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40 text-[10.5px] font-medium text-on-surface-variant">
                           <span className="truncate">{product.category}</span>
-                          <span className="material-symbols-outlined text-[12px] text-primary shrink-0">
-                            drive_file_move
-                          </span>
-                        </button>
+                        </span>
                         {role === "owner" && (
                           <span className="text-[10.5px] text-on-surface-variant tabular-nums">
                             ทุน ฿{product.landedCostThb.toFixed(0)}
@@ -1892,32 +1866,12 @@ export const InventoryView = memo(function InventoryView({
                           </div>
                         </div>
                       </td>
-                      <td
-                        className="py-2.5 px-3 text-[12px] text-on-surface-variant whitespace-nowrap"
-                        onClick={(e) => {
-                          if (!moveMode) e.stopPropagation();
-                        }}
-                      >
-                        <button
-                          type="button"
-                          title={`ย้ายหมวดหมู่ของ ${product.name}`}
-                          onClick={() => {
-                            if (moveMode) {
-                              toggleSelectMoveId(product.id);
-                            } else {
-                              setMovingProduct(product);
-                              setSingleMoveNewCat("");
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-container-low hover:bg-primary-fixed/55 border border-outline-variant/40 text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
-                        >
-                          <span className="truncate max-w-[130px]">
+                      <td className="py-2.5 px-3 text-[12px] text-on-surface-variant whitespace-nowrap">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/40 text-on-surface-variant">
+                          <span className="truncate max-w-[140px]">
                             {product.category}
                           </span>
-                          <span className="material-symbols-outlined text-[14px] text-primary shrink-0">
-                            drive_file_move
-                          </span>
-                        </button>
+                        </span>
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                         <span
@@ -2175,26 +2129,6 @@ export const InventoryView = memo(function InventoryView({
                         </span>
                       </p>
                     )}
-                    {!moveMode && (
-                      <button
-                        type="button"
-                        title={`ย้ายหมวดหมู่ของ ${product.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMovingProduct(product);
-                          setSingleMoveNewCat("");
-                        }}
-                        className="mt-1 inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-surface-container-low hover:bg-primary-fixed/55 border border-outline-variant/40 text-[10px] font-medium text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[12px] text-primary shrink-0">
-                          drive_file_move
-                        </span>
-                        <span className="truncate">{product.category}</span>
-                        <span className="text-primary font-semibold shrink-0">
-                          · ย้ายหมวด
-                        </span>
-                      </button>
-                    )}
                   </div>
 
                   {/* Compact Color Swatches */}
@@ -2326,132 +2260,7 @@ export const InventoryView = memo(function InventoryView({
           />
         </div>
       )}
-      {/* Single-Product Quick Move Category Modal */}
-      {movingProduct && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-          onClick={() => {
-            setMovingProduct(null);
-            setSingleMoveNewCat("");
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-surface-container-lowest border border-outline-variant/60 rounded-2xl shadow-md overflow-hidden flex flex-col"
-          >
-            <div className="px-4 py-3 border-b border-surface-container flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-8 h-8 rounded-lg bg-primary-fixed text-primary flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[18px]">
-                    drive_file_move
-                  </span>
-                </span>
-                <div className="min-w-0">
-                  <h3 className="text-[14px] font-bold text-on-surface truncate">
-                    ย้ายหมวดหมู่สินค้า
-                  </h3>
-                  <p className="text-[11px] text-on-surface-variant truncate">
-                    {movingProduct.name} ({movingProduct.sku})
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="ปิดหน้าต่างย้ายหมวดหมู่"
-                title="ปิดหน้าต่าง"
-                onClick={() => {
-                  setMovingProduct(null);
-                  setSingleMoveNewCat("");
-                }}
-                className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
-              >
-                <span className="material-symbols-outlined text-[18px]">
-                  close
-                </span>
-                <span>ปิด</span>
-              </button>
-            </div>
-
-            <div className="p-4 flex flex-col gap-3 max-h-[70vh] overflow-y-auto">
-              <p className="text-[11.5px] text-on-surface-variant">
-                หมวดหมู่ปัจจุบัน:{" "}
-                <strong className="text-on-surface">
-                  {movingProduct.category}
-                </strong>
-              </p>
-
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[11px] font-semibold text-on-surface-variant">
-                  เลือกหมวดหมู่ปลายทาง:
-                </span>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {allCategories.map((cat) => {
-                    const isCurrent = movingProduct.category.trim() === cat;
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => handleSingleMoveTo(cat)}
-                        className={`w-full px-3 py-2 rounded-xl border text-left text-[12.5px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                          isCurrent
-                            ? "bg-primary-fixed/65 border-primary/50 text-on-primary-fixed font-bold"
-                            : "bg-surface-container-low/75 border-outline-variant/40 text-on-surface hover:bg-primary-fixed/30 hover:border-primary/40 font-medium"
-                        }`}
-                      >
-                        <span className="truncate">{cat}</span>
-                        {isCurrent ? (
-                          <span className="inline-flex items-center gap-0.5 text-[11px] text-primary shrink-0">
-                            <span className="material-symbols-outlined text-[15px]">
-                              check_circle
-                            </span>
-                            <span>หมวดปัจจุบัน</span>
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-primary font-semibold shrink-0">
-                            ย้ายมาหมวดนี้
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!singleMoveNewCat.trim()) return;
-                  handleSingleMoveTo(singleMoveNewCat);
-                }}
-                className="pt-2.5 border-t border-surface-container flex flex-col gap-1.5"
-              >
-                <span className="text-[11px] font-semibold text-on-surface-variant">
-                  หรือสร้างหมวดหมู่ใหม่แล้วย้ายทันที:
-                </span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={singleMoveNewCat}
-                    onChange={(e) => setSingleMoveNewCat(e.target.value)}
-                    placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
-                    className="flex-1 h-9 px-3 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!singleMoveNewCat.trim()}
-                    className="h-9 px-3 rounded-lg bg-primary text-on-primary text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
-                  >
-                    สร้างและย้าย
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Full-Screen 1600px Pinch-to-Zoom Product Lightbox */}
+      {/* Full-Screen Pinch-to-Zoom Product Lightbox */}
       {lightboxItems && lightboxItems.length > 0 && (
         <ImageLightboxModal
           images={lightboxItems}

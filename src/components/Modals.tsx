@@ -1016,6 +1016,7 @@ interface EditProductModalProps {
     requestedColors?: StockApprovalColorChange[]
   ) => StockApprovalRequest;
   onSwitchToOwnerAuth: () => void;
+  onMoveProductCategory?: (productId: string, targetCategory: string) => void;
 }
 
 interface EditableColorRow extends ProductColorVariant {
@@ -1034,6 +1035,7 @@ export function EditProductModal({
   onUpdateProductDetails,
   onRequestStockChange,
   onSwitchToOwnerAuth,
+  onMoveProductCategory,
 }: EditProductModalProps) {
   const editCameraInputRef = useRef<HTMLInputElement>(null);
   const editGalleryInputRef = useRef<HTMLInputElement>(null);
@@ -1045,6 +1047,8 @@ export function EditProductModal({
   const [category, setCategory] = useState(
     product.category || categories[0] || ""
   );
+  const [showMoveCategoryBox, setShowMoveCategoryBox] = useState(false);
+  const [newMoveCategoryName, setNewMoveCategoryName] = useState("");
   const [sellPrice, setSellPrice] = useState(String(product.sellPriceThb));
   const [lowThreshold, setLowThreshold] = useState(
     String(product.lowThreshold)
@@ -1570,9 +1574,21 @@ export function EditProductModal({
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
-                  หมวดหมู่กระเป๋า
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[12px] font-medium text-on-surface-variant">
+                    หมวดหมู่กระเป๋า
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowMoveCategoryBox((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary-fixed/65 hover:bg-primary-fixed text-primary text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[13px]">
+                      drive_file_move
+                    </span>
+                    <span>{showMoveCategoryBox ? "ปิดย้ายหมวด" : "ย้ายหมวด"}</span>
+                  </button>
+                </div>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
@@ -1586,6 +1602,72 @@ export function EditProductModal({
                 </select>
               </div>
             </div>
+
+            {showMoveCategoryBox && (
+              <div className="rounded-xl bg-surface-container-lowest border border-primary/35 p-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[15px] text-primary">
+                      drive_file_move
+                    </span>
+                    <span>ย้ายหมวดหมู่สินค้านี้</span>
+                  </span>
+                  <span className="text-[11px] text-on-surface-variant truncate max-w-[160px]">
+                    ปัจจุบัน: {category || product.category}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {categoryOptions.map((cat) => {
+                    const isCurrent = (category || product.category).trim() === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setCategory(cat);
+                          if (onMoveProductCategory && cat !== product.category) {
+                            onMoveProductCategory(product.id, cat);
+                          }
+                          setShowMoveCategoryBox(false);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                          isCurrent
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-low border-outline-variant/45 text-on-surface hover:bg-primary-fixed/40 hover:border-primary/40"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 pt-1 border-t border-surface-container">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={newMoveCategoryName}
+                    onChange={(e) => setNewMoveCategoryName(e.target.value)}
+                    placeholder="หรือพิมพ์ชื่อหมวดหมู่ใหม่..."
+                    className="flex-1 h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newMoveCategoryName.trim()}
+                    onClick={() => {
+                      const clean = newMoveCategoryName.trim().slice(0, 80);
+                      if (!clean) return;
+                      setCategory(clean);
+                      onMoveProductCategory?.(product.id, clean);
+                      setNewMoveCategoryName("");
+                      setShowMoveCategoryBox(false);
+                    }}
+                    className="h-9 px-3 rounded-lg bg-primary text-on-primary text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                  >
+                    สร้างและย้าย
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div
               className={`grid gap-2.5 ${

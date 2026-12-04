@@ -2,7 +2,6 @@ const TARGET_MAX_DIMENSION = 900;
 const TARGET_JPEG_QUALITY = 0.8;
 const MIN_JPEG_QUALITY = 0.6;
 const TARGET_UPLOAD_MAX_BYTES = 165 * 1024;
-const TARGET_UPLOAD_MAX_CHARS = 230_000;
 
 const THUMB_FRAGMENT_PREFIX = "#thumb=";
 
@@ -112,22 +111,43 @@ function computeResizedDimensions(
   return { width, height };
 }
 
-function estimateBase64Bytes(dataUrl: string): number {
-  const commaIdx = dataUrl.indexOf(",");
-  if (commaIdx < 0) return dataUrl.length;
-  return Math.ceil(((dataUrl.length - commaIdx - 1) * 3) / 4);
+function canvasToJpegBlob(
+  canvas: HTMLCanvasElement,
+  quality: number
+): Promise<Blob | null> {
+  if (typeof canvas.toBlob === "function") {
+    return new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  try {
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    const parts = dataUrl.split(",");
+    if (parts.length !== 2) return Promise.resolve(null);
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return Promise.resolve(new Blob([bytes], { type: "image/jpeg" }));
+  } catch {
+    return Promise.resolve(null);
+  }
 }
 
-function renderSourceAtDimension(
+async function renderSourceAtDimension(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   targetMaxDim: number,
   initialQuality: number,
   minQuality: number,
-  maxBytes?: number,
-  maxChars?: number
-): string | null {
+  maxBytes?: number
+): Promise<Blob | null> {
   const { width, height } = computeResizedDimensions(
     srcWidth,
     srcHeight,
@@ -146,12 +166,12 @@ function renderSourceAtDimension(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
-    // Two-step downscaling for large camera photos (>1.9x target) keeps edges crisp
-    // while avoiding large iOS WebKit backing-store memory spikes.
+    // Two-step downscaling for large camera photos (>2.2x target) keeps edges crisp
+    // while keeping iOS WebKit backing-store memory low.
     const maxSrc = Math.max(srcWidth, srcHeight);
     const maxDst = Math.max(width, height);
-    if (maxSrc > maxDst * 1.9) {
-      const midScale = Math.min(1.5, 1400 / Math.max(1, maxDst));
+    if (maxSrc > maxDst * 2.2) {
+      const midScale = Math.min(1.5, 1350 / Math.max(1, maxDst));
       const midW = Math.min(
         srcWidth,
         Math.max(width + 1, Math.round(width * midScale))
@@ -178,19 +198,24 @@ function renderSourceAtDimension(
       ctx.drawImage(source, 0, 0, width, height);
     }
 
+    // Async binary JPEG encoding off-main-thread (faster than synchronous toDataURL)
     let quality = initialQuality;
-    let output = canvas.toDataURL("image/jpeg", quality);
+    let blob = await canvasToJpegBlob(canvas, quality);
+    if (!blob) return null;
 
-    while (
-      quality > minQuality &&
-      ((maxBytes !== undefined && estimateBase64Bytes(output) > maxBytes) ||
-        (maxChars !== undefined && output.length > maxChars))
-    ) {
-      quality = Math.max(minQuality, Number((quality - 0.05).toFixed(2)));
-      output = canvas.toDataURL("image/jpeg", quality);
+    // At most 2 quick quality steps if an unusually busy photo exceeds target byte budget
+    if (maxBytes !== undefined && blob.size > maxBytes && quality > minQuality) {
+      quality = Math.max(minQuality, Number((quality - 0.1).toFixed(2)));
+      const smaller = await canvasToJpegBlob(canvas, quality);
+      if (smaller) blob = smaller;
+    }
+    if (maxBytes !== undefined && blob.size > maxBytes && quality > minQuality) {
+      quality = minQuality;
+      const smallest = await canvasToJpegBlob(canvas, quality);
+      if (smallest) blob = smallest;
     }
 
-    return output;
+    return blob;
   } catch {
     return null;
   } finally {
@@ -258,17 +283,16 @@ async function decodeAndCompressBlob(
   blob: Blob,
   maxDimension: number,
   initialQuality: number,
-  maxBytes?: number,
-  maxChars?: number
-): Promise<string | null> {
+  maxBytes?: number
+): Promise<Blob | null> {
   // Prefer ObjectURL + ImageElement + HTML5 Canvas (auto-applies EXIF orientation on modern iOS Safari)
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
     const objectUrl = URL.createObjectURL(blob);
     try {
-      const decoded = await new Promise<string | null>((resolve) => {
+      const decoded = await new Promise<Blob | null>((resolve) => {
         const img = new Image();
         let settled = false;
-        const finish = (val: string | null) => {
+        const finish = (val: Blob | null) => {
           if (settled) return;
           settled = true;
           window.clearTimeout(timeoutId);
@@ -280,17 +304,15 @@ async function decodeAndCompressBlob(
         const timeoutId = window.setTimeout(() => finish(null), 15_000);
         img.onerror = () => finish(null);
         img.onload = () => {
-          const encoded = renderSourceAtDimension(
+          void renderSourceAtDimension(
             img,
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
             maxDimension,
             initialQuality,
             MIN_JPEG_QUALITY,
-            maxBytes,
-            maxChars
-          );
-          finish(encoded);
+            maxBytes
+          ).then(finish, () => finish(null));
         };
         img.src = objectUrl;
       });
@@ -305,15 +327,14 @@ async function decodeAndCompressBlob(
     let bitmap: ImageBitmap | null = null;
     try {
       bitmap = await createImageBitmap(blob);
-      return renderSourceAtDimension(
+      return await renderSourceAtDimension(
         bitmap,
         bitmap.width,
         bitmap.height,
         maxDimension,
         initialQuality,
         MIN_JPEG_QUALITY,
-        maxBytes,
-        maxChars
+        maxBytes
       );
     } catch {
       return null;
@@ -330,14 +351,14 @@ async function decodeAndCompressBlob(
 }
 
 /**
- * Converts iPhone HEIC/HEIF or any image file to an optimized JPEG data URL
+ * Converts iPhone HEIC/HEIF or any image file to an optimized binary JPEG Blob
  * (max width/height 900px preserving aspect ratio, quality 80%) ready for ImgBB upload.
  */
 async function prepareJpegForUpload(
   file: File,
   maxDimension = TARGET_MAX_DIMENSION,
   quality = TARGET_JPEG_QUALITY
-): Promise<string> {
+): Promise<Blob> {
   const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
   const safeQuality = Math.min(0.92, Math.max(MIN_JPEG_QUALITY, quality));
   const heicDetected = await isHeicOrHeifBlob(file);
@@ -347,8 +368,7 @@ async function prepareJpegForUpload(
     file,
     safeMaxDim,
     safeQuality,
-    TARGET_UPLOAD_MAX_BYTES,
-    TARGET_UPLOAD_MAX_CHARS
+    TARGET_UPLOAD_MAX_BYTES
   );
   if (nativeEncoded) return nativeEncoded;
 
@@ -361,8 +381,7 @@ async function prepareJpegForUpload(
         convertedJpegBlob,
         safeMaxDim,
         safeQuality,
-        TARGET_UPLOAD_MAX_BYTES,
-        TARGET_UPLOAD_MAX_CHARS
+        TARGET_UPLOAD_MAX_BYTES
       );
       if (reEncoded) return reEncoded;
     }
@@ -375,21 +394,6 @@ async function prepareJpegForUpload(
   );
 }
 
-function dataUrlToBlob(dataUrl: string): Blob | null {
-  const parts = dataUrl.split(",");
-  if (parts.length !== 2) return null;
-  try {
-    const binary = atob(parts[1]);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return new Blob([bytes], { type: "image/jpeg" });
-  } catch {
-    return null;
-  }
-}
-
 export interface PhotoUploadResult {
   url: string;
   fullUrl?: string;
@@ -400,45 +404,12 @@ export interface PhotoUploadResult {
   warningMessage?: string;
 }
 
-let cachedExternalCdnReady: boolean | null = null;
-let cachedStatusCheckedAt = 0;
-
-async function isServerImgbbRelayReady(): Promise<boolean> {
-  if (cachedExternalCdnReady === true) return true;
-  if (
-    cachedExternalCdnReady === false &&
-    Date.now() - cachedStatusCheckedAt < 30_000
-  ) {
-    return false;
-  }
-  try {
-    const res = await fetch("/api/photos/status", {
-      method: "GET",
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { provider?: string };
-      cachedExternalCdnReady = data.provider === "imgbb_cdn";
-      cachedStatusCheckedAt = Date.now();
-      return cachedExternalCdnReady;
-    }
-  } catch {
-    // Offline or static hosting
-  }
-  cachedExternalCdnReady = false;
-  cachedStatusCheckedAt = Date.now();
-  return false;
-}
-
 async function uploadDirectlyToImgbb(
-  compressedDataUrl: string,
+  compressedBlob: Blob,
   folder: string,
   apiKey: string
 ): Promise<{ fullUrl: string; thumbUrl: string } | null> {
-  const base64Body = compressedDataUrl.includes(",")
-    ? compressedDataUrl.split(",")[1] || ""
-    : compressedDataUrl;
-  if (!base64Body) return null;
+  if (!compressedBlob || compressedBlob.size === 0) return null;
 
   const controller =
     typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -448,12 +419,14 @@ async function uploadDirectlyToImgbb(
     } catch {
       // ignore
     }
-  }, 18_000);
+  }, 15_000);
 
   try {
+    const filename = `${folder}-${Date.now()}.jpg`;
     const formData = new FormData();
-    formData.append("image", base64Body);
-    formData.append("name", `${folder}-${Date.now()}`);
+    // Send binary Blob directly (33% smaller than Base64 text over mobile upload!)
+    formData.append("image", compressedBlob, filename);
+    formData.append("name", filename);
 
     const response = await fetch(
       `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
@@ -506,24 +479,24 @@ export async function uploadPhoto(
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
 
-  // 1. Always convert HEIC/HEIF -> JPEG and resize client-side to max 900px at 80% quality
+  // 1. Always convert HEIC/HEIF -> binary JPEG Blob and resize client-side to max 900px at 80% quality
   // BEFORE uploading to ImgBB (~100-150 KB) so uploads on mobile & iPhone/iPad stay fast and crisp.
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
   );
   const quality = options?.quality ?? TARGET_JPEG_QUALITY;
-  const compressedDataUrl = await prepareJpegForUpload(file, maxDimension, quality);
+  const compressedBlob = await prepareJpegForUpload(file, maxDimension, quality);
 
   let imgbbConfigured = false;
   let imgbbUploadFailed = false;
 
-  // 2. Direct client-side ImgBB upload using VITE_IMGBB_API_KEY
+  // 2. Direct client-side ImgBB upload using VITE_IMGBB_API_KEY (single hop, binary FormData)
   const clientApiKey = getClientImgbbApiKey();
   if (clientApiKey) {
     imgbbConfigured = true;
     const directResult = await uploadDirectlyToImgbb(
-      compressedDataUrl,
+      compressedBlob,
       folder,
       clientApiKey
     );
@@ -539,89 +512,69 @@ export async function uploadPhoto(
     imgbbUploadFailed = true;
   }
 
-  // 3. Server-side ImgBB relay using IMGBB_API_KEY
-  const useServerRelay = await isServerImgbbRelayReady();
-  if (useServerRelay) {
-    imgbbConfigured = true;
-    const controller =
-      typeof AbortController !== "undefined" ? new AbortController() : null;
-    const uploadTimeout = window.setTimeout(() => {
-      try {
-        controller?.abort();
-      } catch {
-        // ignore
-      }
-    }, 18_000);
-
+  // 3. Server-side ImgBB relay via /api/upload-photo (direct binary POST without extra /status round-trip)
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const uploadTimeout = window.setTimeout(() => {
     try {
-      const blob = dataUrlToBlob(compressedDataUrl);
-      let response: Response;
-
-      if (blob) {
-        const formData = new FormData();
-        formData.append("photo", blob, `upload-${Date.now()}.jpg`);
-        formData.append("folder", folder);
-        response = await fetch("/api/upload-photo", {
-          method: "POST",
-          body: formData,
-          signal: controller?.signal,
-        });
-      } else {
-        response = await fetch("/api/upload-photo", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            dataUrl: compressedDataUrl,
-            folder,
-          }),
-          signal: controller?.signal,
-        });
-      }
-
-      if (response.ok) {
-        const data = (await response.json()) as {
-          ok?: boolean;
-          url?: string;
-          thumbUrl?: string;
-          storage?: "imgbb_cdn" | "server_storage";
-        };
-        if (
-          data.ok &&
-          typeof data.url === "string" &&
-          (data.url.startsWith("https://") || data.url.startsWith("/api/photos/"))
-        ) {
-          const fullUrl = data.url;
-          const thumbUrl =
-            typeof data.thumbUrl === "string" &&
-            data.thumbUrl.startsWith("https://")
-              ? data.thumbUrl
-              : fullUrl;
-          return {
-            url: encodeDualImageUrl(fullUrl, thumbUrl),
-            fullUrl,
-            thumbUrl,
-            uploadedOnline: true,
-            storage: data.storage === "imgbb_cdn" ? "imgbb_cdn" : "server_storage",
-          };
-        }
-      }
-      imgbbUploadFailed = true;
+      controller?.abort();
     } catch {
-      imgbbUploadFailed = true;
-    } finally {
-      window.clearTimeout(uploadTimeout);
+      // ignore
     }
+  }, 16_000);
+
+  try {
+    const formData = new FormData();
+    formData.append("photo", compressedBlob, `upload-${Date.now()}.jpg`);
+    formData.append("folder", folder);
+
+    const response = await fetch("/api/upload-photo", {
+      method: "POST",
+      body: formData,
+      signal: controller?.signal,
+    });
+
+    if (response.ok) {
+      const data = (await response.json()) as {
+        ok?: boolean;
+        url?: string;
+        thumbUrl?: string;
+        storage?: "imgbb_cdn" | "server_storage";
+      };
+      if (
+        data.ok &&
+        typeof data.url === "string" &&
+        (data.url.startsWith("https://") || data.url.startsWith("/api/photos/"))
+      ) {
+        const fullUrl = data.url;
+        const thumbUrl =
+          typeof data.thumbUrl === "string" &&
+          data.thumbUrl.startsWith("https://")
+            ? data.thumbUrl
+            : fullUrl;
+        return {
+          url: encodeDualImageUrl(fullUrl, thumbUrl),
+          fullUrl,
+          thumbUrl,
+          uploadedOnline: true,
+          storage: data.storage === "imgbb_cdn" ? "imgbb_cdn" : "server_storage",
+        };
+      }
+    }
+    imgbbUploadFailed = true;
+  } catch {
+    imgbbUploadFailed = true;
+  } finally {
+    window.clearTimeout(uploadTimeout);
   }
 
   // Never store large Base64 images directly in Firestore.
-  if (!imgbbConfigured) {
+  if (!imgbbConfigured && !imgbbUploadFailed) {
     throw new Error(
       "ยังไม่ได้ตั้งค่า ImgBB API Key (VITE_IMGBB_API_KEY หรือ IMGBB_API_KEY) — ระบบงดเก็บรูป Base64 ลงฐานข้อมูลเพื่อความเร็ว กรุณาตั้งค่า ImgBB ก่อนอัปโหลดรูป"
     );
   }
   throw new Error(
-    imgbbUploadFailed
-      ? "อัปโหลดรูปขึ้น ImgBB ไม่สำเร็จชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"
-      : "ไม่สามารถอัปโหลดรูปภาพได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง"
+    "อัปโหลดรูปขึ้น ImgBB ไม่สำเร็จชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"
   );
 }

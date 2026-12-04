@@ -335,21 +335,22 @@ async function startServer() {
 
   async function tryUploadToImgbb(
     buf: Buffer,
-    name: string
+    name: string,
+    mimeType = "image/jpeg"
   ): Promise<{ url: string; thumbUrl: string } | null> {
     const apiKey = process.env.IMGBB_API_KEY?.trim();
     if (!apiKey) return null;
     try {
-      const form = new URLSearchParams();
-      form.set("image", buf.toString("base64"));
-      form.set("name", name);
+      const form = new FormData();
+      const blob = new Blob([new Uint8Array(buf)], { type: mimeType });
+      form.append("image", blob, `${name}.jpg`);
+      form.append("name", name);
       const res = await fetch(
         `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: form.toString(),
-          signal: AbortSignal.timeout(12000),
+          body: form,
+          signal: AbortSignal.timeout(15000),
         }
       );
       if (!res.ok) return null;
@@ -452,7 +453,7 @@ async function startServer() {
       const filename = `${id}.${detected.ext}`;
 
       // Try optional permanent CDN first if IMGBB_API_KEY is configured
-      const cdnResult = await tryUploadToImgbb(rawBuffer, id);
+      const cdnResult = await tryUploadToImgbb(rawBuffer, id, detected.mimeType);
       if (cdnResult) {
         res.status(201).json({
           ok: true,
