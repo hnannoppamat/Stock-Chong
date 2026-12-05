@@ -43,6 +43,17 @@ function inferPxFromTailwindToken(
   return fallback;
 }
 
+function appendRetryBust(url: string, retryRound: number): string {
+  if (retryRound <= 0 || !url) return url;
+  if (!url.startsWith("https://") && !url.startsWith("/api/photos/")) {
+    return url;
+  }
+  const [base, hash] = url.split("#");
+  const sep = base.includes("?") ? "&" : "?";
+  const next = `${base}${sep}imgretry=${retryRound}`;
+  return hash ? `${next}#${hash}` : next;
+}
+
 export const ResilientImage = memo(function ResilientImage({
   src,
   fallbackSrc,
@@ -89,46 +100,47 @@ export const ResilientImage = memo(function ResilientImage({
 
   const candidateKey = candidates.join("|");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [shouldLoad, setShouldLoad] = useState(
-    () => eager || typeof IntersectionObserver === "undefined"
-  );
-  const placeholderRef = useRef<HTMLDivElement | null>(null);
+  const [retryRound, setRetryRound] = useState(0);
+  const retryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setActiveIndex(0);
+    setRetryRound(0);
   }, [candidateKey]);
 
   useEffect(() => {
-    if (eager) {
-      setShouldLoad(true);
-      return;
-    }
-    if (shouldLoad) return;
-    const node = placeholderRef.current;
-    if (!node || typeof IntersectionObserver === "undefined") {
-      setShouldLoad(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setShouldLoad(true);
-          observer.disconnect();
-        }
-      },
-      {
-        rootMargin: "180px 0px",
-        threshold: 0.01,
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
       }
-    );
+    };
+  }, []);
 
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [eager, shouldLoad, candidateKey]);
-
-  const activeSrc = candidates[activeIndex] || "";
+  const rawActiveSrc = candidates[activeIndex] || "";
+  const activeSrc = rawActiveSrc ? appendRetryBust(rawActiveSrc, retryRound) : "";
   const isUnavailable = !activeSrc;
+
+  // Auto-recover failed images on iPad/iPhone Safari when returning from another app or reconnecting
+  useEffect(() => {
+    if (!isUnavailable || candidates.length === 0) return;
+
+    const triggerRecover = () => {
+      if (document.visibilityState === "hidden") return;
+      setRetryRound((prev) => prev + 1);
+      setActiveIndex(0);
+    };
+
+    window.addEventListener("online", triggerRecover);
+    document.addEventListener("visibilitychange", triggerRecover);
+    return () => {
+      window.removeEventListener("online", triggerRecover);
+      document.removeEventListener("visibilitychange", triggerRecover);
+    };
+  }, [isUnavailable, candidates.length]);
 
   useEffect(() => {
     onUnavailable?.(isUnavailable);
@@ -153,17 +165,6 @@ export const ResilientImage = memo(function ResilientImage({
     );
   }
 
-  if (!shouldLoad) {
-    return (
-      <div
-        ref={placeholderRef}
-        className={`${className} bg-surface-container`}
-        role="img"
-        aria-label={alt}
-      />
-    );
-  }
-
   return (
     <img
       src={activeSrc}
@@ -172,10 +173,25 @@ export const ResilientImage = memo(function ResilientImage({
       height={resolvedHeight}
       loading={eager ? "eager" : "lazy"}
       decoding="async"
-      fetchPriority={eager ? "high" : "low"}
       referrerPolicy="no-referrer"
       onError={() => {
-        setActiveIndex((prev) => prev + 1);
+        if (activeIndex + 1 < candidates.length) {
+          setActiveIndex((prev) => prev + 1);
+          return;
+        }
+        // Retry once after a short delay with cache-buster to bypass iPad Safari stale HTTP/2 error cache
+        if (retryRound === 0 && candidates.length > 0) {
+          if (retryTimerRef.current !== null) {
+            window.clearTimeout(retryTimerRef.current);
+          }
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            setRetryRound(1);
+            setActiveIndex(0);
+          }, 800);
+          return;
+        }
+        setActiveIndex(candidates.length);
       }}
       className={className}
     />
