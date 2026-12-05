@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   AccountingEntry,
+  AccountingPaymentMethod,
   RoleMode,
   StockInRecord,
   StockInRecordItem,
@@ -18,12 +19,31 @@ import { ResilientImage } from "./ResilientImage";
 
 const HISTORY_PER_PAGE = 20;
 
+const PAYMENT_METHODS: AccountingPaymentMethod[] = [
+  "เงินสด",
+  "โอนธนาคาร",
+  "พร้อมเพย์",
+  "บัตรเครดิต",
+  "แพลตฟอร์ม (Shopee/TikTok)",
+];
+
 interface StockInHistoryViewProps {
   role: RoleMode;
   records: StockInRecord[];
   accountingEntries: AccountingEntry[];
   onBackToInventory: () => void;
   onOpenStockIn: (mode?: "single" | "quick_paste") => void;
+  onUpdateRecord?: (
+    recordId: string,
+    patch: {
+      date: string;
+      billNumber: string;
+      paymentMethod: AccountingPaymentMethod;
+      recordedBy: string;
+      totalCostThb?: number;
+      receiptImageUrl?: string;
+    }
+  ) => void;
   onDeleteRecord: (recordId: string) => void;
   onNotify?: (msg: string, icon?: string) => void;
 }
@@ -153,6 +173,7 @@ export const StockInHistoryView = memo(function StockInHistoryView({
   accountingEntries,
   onBackToInventory,
   onOpenStockIn,
+  onUpdateRecord,
   onDeleteRecord,
   onNotify,
 }: StockInHistoryViewProps) {
@@ -174,13 +195,51 @@ export const StockInHistoryView = memo(function StockInHistoryView({
     () => new Set()
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingRecord, setEditingRecord] = useState<StockInRecord | null>(null);
+  const [editDate, setEditDate] = useState("");
+  const [editBillNumber, setEditBillNumber] = useState("");
+  const [editPaymentMethod, setEditPaymentMethod] =
+    useState<AccountingPaymentMethod>("โอนธนาคาร");
+  const [editRecordedBy, setEditRecordedBy] = useState("");
+  const [editTotalCost, setEditTotalCost] = useState("");
+  const [editReceiptImageUrl, setEditReceiptImageUrl] = useState("");
   const [previewReceipt, setPreviewReceipt] = useState<{
     url: string;
     billNumber: string;
     date: string;
   } | null>(null);
 
-  useIosScrollLock(Boolean(previewReceipt));
+  useIosScrollLock(Boolean(previewReceipt) || Boolean(editingRecord));
+
+  const openEditRecord = (rec: StockInRecord) => {
+    setEditingRecord(rec);
+    setEditDate(rec.date);
+    setEditBillNumber(rec.billNumber);
+    setEditPaymentMethod(rec.paymentMethod);
+    setEditRecordedBy(rec.recordedBy);
+    setEditTotalCost(
+      typeof rec.totalCostThb === "number" ? String(rec.totalCostThb) : ""
+    );
+    setEditReceiptImageUrl(rec.receiptImageUrl || "");
+  };
+
+  const handleSaveEditRecord = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRecord || !onUpdateRecord) return;
+    const parsedCost =
+      editTotalCost.trim() === ""
+        ? undefined
+        : Math.max(0, parseFloat(editTotalCost) || 0);
+    onUpdateRecord(editingRecord.id, {
+      date: editDate || editingRecord.date,
+      billNumber: editBillNumber.trim() || editingRecord.billNumber,
+      paymentMethod: editPaymentMethod,
+      recordedBy: editRecordedBy.trim() || editingRecord.recordedBy,
+      totalCostThb: parsedCost,
+      receiptImageUrl: editReceiptImageUrl,
+    });
+    setEditingRecord(null);
+  };
 
   // Merge primary stockInRecords with any historical "ค่าสินค้าเข้าสต็อก" accounting entries (Owner-only)
   const combinedRecords = useMemo<DisplayStockInRecord[]>(() => {
@@ -644,7 +703,7 @@ export const StockInHistoryView = memo(function StockInHistoryView({
         <div className="flex flex-col md:flex-row gap-2.5">
           {/* Search Input */}
           <div className="relative flex-1 min-w-0">
-            <span className="material-symbols-outlined text-[19px] text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+            <span className="material-symbols-outlined text-[20px] text-primary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
               search
             </span>
             <input
@@ -652,14 +711,14 @@ export const StockInHistoryView = memo(function StockInHistoryView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="ค้นหาเลขที่บิล, รหัสสินค้า (SKU), ชื่อสินค้า, สี, หรือหมวดหมู่..."
-              className="w-full h-10 pl-9 pr-9 rounded-xl bg-surface-container-low border border-outline-variant/40 text-[13px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+              className="w-full h-11 pl-10 pr-9 rounded-xl bg-white border-2 border-primary/55 hover:border-primary/80 text-[14px] font-medium text-on-surface placeholder:text-on-surface-variant/85 shadow-[0_2px_10px_rgba(201,77,127,0.12)] focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/15 transition-all"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="ล้างคำค้นหา"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full hover:bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">
                   close
@@ -1040,17 +1099,32 @@ export const StockInHistoryView = memo(function StockInHistoryView({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          aria-label="ลบประวัติบิลนี้"
-                          title="ลบประวัติบิลนี้ (ไม่กระทบสต็อกปัจจุบัน)"
-                          onClick={() => setConfirmDeleteId(rec.id)}
-                          className="h-9 w-9 rounded-xl bg-surface-container-lowest border border-outline-variant/45 text-on-surface-variant hover:text-error hover:border-error/40 hover:bg-error-container/35 flex items-center justify-center cursor-pointer transition-colors"
-                        >
-                          <span className="material-symbols-outlined text-[17px]">
-                            delete
-                          </span>
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {onUpdateRecord && (
+                            <button
+                              type="button"
+                              aria-label="แก้ไขประวัติบิลนี้"
+                              title="แก้ไขข้อมูลบิลรับเข้านี้"
+                              onClick={() => openEditRecord(rec)}
+                              className="h-9 w-9 rounded-xl bg-primary-fixed/60 border border-primary/25 text-primary hover:bg-primary hover:text-on-primary flex items-center justify-center cursor-pointer transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">
+                                edit
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="ลบประวัติบิลนี้"
+                            title="ลบประวัติบิลนี้ (ไม่กระทบสต็อกปัจจุบัน)"
+                            onClick={() => setConfirmDeleteId(rec.id)}
+                            className="h-9 w-9 rounded-xl bg-surface-container-lowest border border-outline-variant/45 text-on-surface-variant hover:text-error hover:border-error/40 hover:bg-error-container/35 flex items-center justify-center cursor-pointer transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[17px]">
+                              delete
+                            </span>
+                          </button>
+                        </div>
                       )
                     )}
                   </div>
@@ -1524,6 +1598,152 @@ export const StockInHistoryView = memo(function StockInHistoryView({
                 className="max-h-[68vh] w-auto rounded-xl object-contain shadow-sm"
               />
             </div>
+          </div>
+        </div>
+      )}
+      {/* Owner Edit Stock-In Record Modal */}
+      {editingRecord && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setEditingRecord(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md overflow-hidden border border-outline-variant/50"
+          >
+            <div className="px-5 pt-4 pb-3 border-b border-outline-variant/35 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-bold text-on-surface truncate">
+                  แก้ไขบิลรับเข้า: {editingRecord.billNumber}
+                </h3>
+                <p className="text-[11.5px] text-on-surface-variant">
+                  โหมดเจ้าของร้าน · แก้ไขข้อมูลเอกสารรับเข้า
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRecord(null)}
+                className="h-9 px-2.5 rounded-xl bg-surface-container text-on-surface-variant text-[12px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+                <span>ปิด</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveEditRecord}
+              className="p-5 pb-safe-4 flex flex-col gap-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    เลขที่บิล / เอกสาร *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={64}
+                    value={editBillNumber}
+                    onChange={(e) => setEditBillNumber(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    วันที่รับเข้า *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ช่องทางชำระเงิน
+                  </label>
+                  <select
+                    value={editPaymentMethod}
+                    onChange={(e) =>
+                      setEditPaymentMethod(
+                        e.target.value as AccountingPaymentMethod
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  >
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ผู้บันทึก
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={editRecordedBy}
+                    onChange={(e) => setEditRecordedBy(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                  ยอดต้นทุนรวมทั้งบิล (฿)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={editTotalCost}
+                  onChange={(e) => setEditTotalCost(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              {editReceiptImageUrl && (
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40">
+                  <span className="text-[12px] text-on-surface-variant">
+                    มีรูปบิลแนบอยู่
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditReceiptImageUrl("")}
+                    className="h-8 px-2.5 rounded-lg bg-error-container/60 text-error text-[11.5px] font-semibold cursor-pointer"
+                  >
+                    ลบรูปบิลนี้
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-surface-container">
+                <button
+                  type="button"
+                  onClick={() => setEditingRecord(null)}
+                  className="h-10 px-4 rounded-xl bg-surface-container text-on-surface-variant text-[13px] font-semibold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="h-10 px-5 rounded-xl bg-primary text-on-primary text-[13px] font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">save</span>
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -219,7 +219,7 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
           <button
             type="button"
             disabled={isUploadingPhoto}
@@ -227,7 +227,7 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
               setExpandedForm(true);
               setIsCameraOpen(true);
             }}
-            className="h-10 px-3.5 rounded-xl bg-[#0f766e] hover:bg-[#0d625b] text-white text-[12.5px] font-bold flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95 transition-all disabled:opacity-60"
+            className="col-span-2 sm:col-span-1 h-11 sm:h-10 px-3.5 rounded-xl bg-[#0f766e] hover:bg-[#0d625b] text-white text-[13px] sm:text-[12.5px] font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 transition-all disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[18px]">
               {isUploadingPhoto ? "progress_activity" : "photo_camera"}
@@ -244,7 +244,7 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
           <button
             type="button"
             onClick={() => setExpandedForm((prev) => !prev)}
-            className="h-10 px-3 rounded-xl bg-white hover:bg-surface-container-low border border-outline-variant/60 text-on-surface text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+            className="h-10 px-3 rounded-xl bg-white hover:bg-surface-container-low border border-outline-variant/60 text-on-surface text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
             <span className="material-symbols-outlined text-[17px]">
               {expandedForm ? "expand_less" : "edit_note"}
@@ -255,7 +255,7 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
           <button
             type="button"
             onClick={onOpenFullAttendance}
-            className="h-10 px-3 rounded-xl bg-white hover:bg-surface-container-low border border-outline-variant/60 text-[#0f766e] text-[12px] font-bold flex items-center gap-1 cursor-pointer"
+            className="h-10 px-3 rounded-xl bg-white hover:bg-surface-container-low border border-outline-variant/60 text-[#0f766e] text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <span>ประวัติ / ตั้งค่า</span>
             <span className="material-symbols-outlined text-[16px]">

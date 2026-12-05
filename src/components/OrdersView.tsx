@@ -10,12 +10,16 @@ import {
 import {
   CourierName,
   Order,
+  OrderFulfillmentType,
+  OrderItem,
   OrdersTab,
+  OrderStatus,
   ProductItem,
   RoleMode,
   ShippingOption,
 } from "../types";
 import { uploadPhoto } from "../utils/image";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import {
   getOrdersPreviewImages,
   resolveOrderItemImage,
@@ -55,6 +59,7 @@ interface OrdersViewProps {
   onOpenPaymentQr: (order: Order) => void;
   onOpenShareOrder: (order: Order) => void;
   onOpenDeliveryConfirm: (order: Order) => void;
+  onUpdateOrder?: (updatedOrder: Order) => void;
   onDeleteOrder: (orderId: string) => void;
   onAttachItemImage?: (
     orderId: string,
@@ -195,6 +200,7 @@ export const OrdersView = memo(function OrdersView({
   onOpenPaymentQr,
   onOpenShareOrder,
   onOpenDeliveryConfirm,
+  onUpdateOrder,
   onDeleteOrder,
   onAttachItemImage,
 }: OrdersViewProps) {
@@ -225,6 +231,68 @@ export const OrdersView = memo(function OrdersView({
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
     null
   );
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [editCustomerName, setEditCustomerName] = useState("");
+  const [editChannel, setEditChannel] = useState("");
+  const [editOrderType, setEditOrderType] = useState<OrderFulfillmentType>("delivery");
+  const [editStatus, setEditStatus] = useState<OrderStatus>("pending");
+  const [editShippingOption, setEditShippingOption] = useState<ShippingOption>("carrier");
+  const [editCarrierName, setEditCarrierName] = useState("");
+  const [editTrackingCode, setEditTrackingCode] = useState("");
+  const [editDeliveryNote, setEditDeliveryNote] = useState("");
+  const [editItems, setEditItems] = useState<OrderItem[]>([]);
+
+  useIosScrollLock(Boolean(editingOrder));
+
+  const openEditOrder = (order: Order) => {
+    setEditingOrder(order);
+    setEditCustomerName(order.customerName);
+    setEditChannel(order.channel || "");
+    setEditOrderType(order.orderType || "delivery");
+    setEditStatus(order.status);
+    setEditShippingOption(order.shippingOption || "carrier");
+    setEditCarrierName(order.carrierName || order.courier || "");
+    setEditTrackingCode(order.trackingCode || "");
+    setEditDeliveryNote(order.deliveryNote || "");
+    setEditItems(order.items.map((it) => ({ ...it })));
+  };
+
+  const handleSaveEditOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder || !onUpdateOrder) return;
+    const cleanCustomer = editCustomerName.trim();
+    if (!cleanCustomer || editItems.length === 0) return;
+    const sanitizedItems = editItems.map((it) => ({
+      ...it,
+      quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
+      unitPriceThb: Math.max(0, Number(it.unitPriceThb) || 0),
+    }));
+    const nextTotal = sanitizedItems.reduce(
+      (sum, it) => sum + it.quantity * it.unitPriceThb,
+      0
+    );
+    const cleanCarrier = editCarrierName.trim();
+    const matchedCourier = COURIERS.find((c) => c === cleanCarrier);
+    onUpdateOrder({
+      ...editingOrder,
+      customerName: cleanCustomer.slice(0, 120),
+      channel: editChannel.trim() ? editChannel.trim().slice(0, 60) : undefined,
+      orderType: editOrderType,
+      status: editStatus,
+      shippingOption: editShippingOption,
+      carrierName: cleanCarrier ? cleanCarrier.slice(0, 80) : undefined,
+      courier: matchedCourier,
+      trackingCode: editTrackingCode.trim()
+        ? editTrackingCode.trim().slice(0, 64)
+        : undefined,
+      deliveryNote: editDeliveryNote.trim()
+        ? editDeliveryNote.trim().slice(0, 500)
+        : undefined,
+      items: sanitizedItems,
+      totalThb: nextTotal,
+    });
+    setEditingOrder(null);
+  };
   const [shippingOptionByOrder, setShippingOptionByOrder] = useState<
     Record<string, ShippingOption>
   >({});
@@ -575,17 +643,13 @@ export const OrdersView = memo(function OrdersView({
         </div>
       )}
       {/* Top-of-Page Real-Time Customer & Order Search Bar */}
-      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
+      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-2xl p-2 shadow-xs">
         <div
           role="search"
           aria-label="ค้นหาออเดอร์ด้วยชื่อลูกค้า เลขออเดอร์ หรือเลขพัสดุ"
-          className="relative flex items-center w-full bg-surface-container-low/80 border border-outline-variant/55 rounded-xl px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+          className="relative flex items-center w-full bg-white border-2 border-primary/55 hover:border-primary/80 rounded-xl px-3.5 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] transition-all focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
         >
-          <span
-            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
-              hasActiveSearch ? "text-primary" : "text-on-surface-variant"
-            }`}
-          >
+          <span className="material-symbols-outlined text-[20px] mr-2 text-primary shrink-0">
             search
           </span>
           <input
@@ -603,7 +667,7 @@ export const OrdersView = memo(function OrdersView({
               }
             }}
             placeholder="ค้นหาชื่อลูกค้าแบบเรียลไทม์, เลขออเดอร์ หรือเลขพัสดุ..."
-            className="w-full bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13.5px] focus:outline-none"
+            className="w-full min-w-0 bg-transparent text-on-surface placeholder:text-on-surface-variant/85 text-[14px] font-medium focus:outline-none"
           />
           <datalist id="orders-customer-suggestions">
             {uniqueCustomerNames.map((name) => (
@@ -866,7 +930,7 @@ export const OrdersView = memo(function OrdersView({
               role="tab"
               aria-selected={isActive}
               onClick={() => handleSelectStatusCard(tab.id)}
-              className={`py-2.5 px-2 rounded-lg text-[12px] font-medium transition-all flex items-center justify-center gap-1.5 min-h-[44px] cursor-pointer ${
+              className={`py-2 px-1.5 sm:px-2 rounded-lg text-[11.5px] sm:text-[12px] font-medium transition-all flex items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] cursor-pointer ${
                 isActive
                   ? "bg-surface-container-lowest text-primary shadow-sm font-semibold"
                   : "text-on-surface-variant hover:text-on-surface"
@@ -987,10 +1051,10 @@ export const OrdersView = memo(function OrdersView({
                 key={order.id}
                 className="bg-surface-container-lowest rounded-xl p-4 shadow-sm border border-outline-variant/35 flex flex-col gap-3 transition-all"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex flex-col gap-1 min-w-0">
+                <div className="flex items-start justify-between gap-2 flex-wrap sm:flex-nowrap">
+                  <div className="flex flex-col gap-1 min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[16px] font-semibold text-on-surface">
+                      <span className="text-[15.5px] sm:text-[16px] font-semibold text-on-surface">
                         #{renderHighlightedText(order.id, searchQuery)}
                       </span>
                       {hasActiveSearch && (
@@ -1036,7 +1100,7 @@ export const OrdersView = memo(function OrdersView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 text-on-surface-variant">
+                    <div className="flex items-center gap-1.5 text-on-surface-variant flex-wrap">
                       <span className="material-symbols-outlined text-[16px]">
                         person
                       </span>
@@ -1049,48 +1113,63 @@ export const OrdersView = memo(function OrdersView({
                     </div>
                   </div>
 
-                  <div className="flex items-start gap-2 shrink-0">
+                  <div className="flex items-center sm:items-start gap-2 shrink-0 ml-auto">
                     <div className="text-right">
                       <p className="text-[11px] text-on-surface-variant">
                         ยอดรวม
                       </p>
-                      <p className="text-[18px] font-semibold text-primary tabular-nums">
+                      <p className="text-[17px] sm:text-[18px] font-semibold text-primary tabular-nums">
                         ฿{order.totalThb.toLocaleString()}
                       </p>
                     </div>
                     {role === "owner" && (
                       confirmDeleteOrderId === order.id ? (
-                        <div className="flex items-center gap-1 pt-1">
+                        <div className="flex items-center gap-1 pt-0.5">
                           <button
                             type="button"
                             onClick={() => {
                               onDeleteOrder(order.id);
                               setConfirmDeleteOrderId(null);
                             }}
-                            className="h-8 px-2.5 rounded-lg bg-error text-on-error text-[11px] font-semibold cursor-pointer"
+                            className="h-9 sm:h-8 px-2.5 rounded-lg bg-error text-on-error text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                           >
                             ยืนยันลบ
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteOrderId(null)}
-                            className="h-8 px-2 rounded-lg bg-surface-container text-on-surface-variant text-[11px] font-medium cursor-pointer"
+                            className="h-9 sm:h-8 px-2 rounded-lg bg-surface-container text-on-surface-variant text-[11px] font-medium cursor-pointer whitespace-nowrap"
                           >
                             ยกเลิก
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          aria-label={`ลบออเดอร์ ${order.id}`}
-                          title="ลบออเดอร์นี้"
-                          onClick={() => setConfirmDeleteOrderId(order.id)}
-                          className="w-8 h-8 rounded-lg bg-error-container/50 hover:bg-error text-error hover:text-on-error flex items-center justify-center transition-colors cursor-pointer mt-0.5"
-                        >
-                          <span className="material-symbols-outlined text-[17px]">
-                            delete
-                          </span>
-                        </button>
+                        <div className="flex items-center gap-1 mt-0.5">
+                          {onUpdateOrder && (
+                            <button
+                              type="button"
+                              aria-label={`แก้ไขออเดอร์ ${order.id}`}
+                              title="แก้ไขออเดอร์นี้"
+                              onClick={() => openEditOrder(order)}
+                              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-primary-fixed/65 hover:bg-primary text-primary hover:text-on-primary flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[18px] sm:text-[17px]">
+                                edit
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`ลบออเดอร์ ${order.id}`}
+                            title="ลบออเดอร์นี้"
+                            onClick={() => setConfirmDeleteOrderId(order.id)}
+                            className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-error-container/50 hover:bg-error text-error hover:text-on-error flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[18px] sm:text-[17px]">
+                              delete
+                            </span>
+                          </button>
+                        </div>
                       )
                     )}
                   </div>
@@ -2065,7 +2144,272 @@ export const OrdersView = memo(function OrdersView({
         </div>
       )}
 
-      {/* Full-Screen 1600px Pinch-to-Zoom Product Image Lightbox */}
+      {/* Owner Edit Order Modal */}
+      {editingOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-inverse-surface/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setEditingOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[92dvh] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 pt-4 pb-3 border-b border-surface-container flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-[16px] font-bold text-on-surface truncate">
+                  แก้ไขออเดอร์ #{editingOrder.id}
+                </h3>
+                <p className="text-[11.5px] text-on-surface-variant">
+                  โหมดเจ้าของร้าน · แก้ไขรายละเอียดและยอดสินค้า
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingOrder(null)}
+                className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant text-[12px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+                <span>ปิด</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveEditOrder}
+              className="flex-1 overflow-y-auto px-5 py-4 pb-safe-4 flex flex-col gap-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ชื่อลูกค้า *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={editCustomerName}
+                    onChange={(e) => setEditCustomerName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ช่องทางสั่งซื้อ
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={editChannel}
+                    onChange={(e) => setEditChannel(e.target.value)}
+                    placeholder="เช่น หน้าร้าน, LINE, Shopee"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    สถานะออเดอร์
+                  </label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as OrderStatus)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  >
+                    <option value="pending">ออเดอร์ใหม่ (รอดำเนินการ)</option>
+                    <option value="packing">กำลังแพ็ค</option>
+                    <option value="ready_to_ship">พร้อมจัดส่ง</option>
+                    <option value="shipped">จัดส่งแล้ว</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ประเภทออเดอร์
+                  </label>
+                  <select
+                    value={editOrderType}
+                    onChange={(e) =>
+                      setEditOrderType(e.target.value as OrderFulfillmentType)
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  >
+                    <option value="delivery">จัดส่งให้ลูกค้า</option>
+                    <option value="walk_in">หน้าร้าน (Walk-in)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    วิธีจัดส่ง
+                  </label>
+                  <select
+                    value={editShippingOption}
+                    onChange={(e) =>
+                      setEditShippingOption(e.target.value as ShippingOption)
+                    }
+                    className="w-full h-10 px-2.5 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  >
+                    <option value="carrier">ขนส่งเอกชน</option>
+                    <option value="store_delivery">ร้านจัดส่งเอง</option>
+                    <option value="store_pickup">รับหน้าร้าน</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ขนส่ง
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={editCarrierName}
+                    onChange={(e) => setEditCarrierName(e.target.value)}
+                    placeholder="Flash / J&T / Kerry"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    เลขพัสดุ
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    value={editTrackingCode}
+                    onChange={(e) => setEditTrackingCode(e.target.value)}
+                    placeholder="เลข Tracking"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                  หมายเหตุ / ที่อยู่จัดส่ง
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={editDeliveryNote}
+                  onChange={(e) => setEditDeliveryNote(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="rounded-xl bg-surface-container-low/80 border border-outline-variant/40 p-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-bold text-on-surface">
+                    รายการสินค้า ({editItems.length} รายการ)
+                  </span>
+                  <span className="text-[13px] font-bold text-primary tabular-nums">
+                    รวม ฿
+                    {editItems
+                      .reduce(
+                        (sum, it) =>
+                          sum +
+                          Math.max(1, Number(it.quantity) || 1) *
+                            Math.max(0, Number(it.unitPriceThb) || 0),
+                        0
+                      )
+                      .toLocaleString()}
+                  </span>
+                </div>
+                {editItems.map((item, idx) => (
+                  <div
+                    key={`${item.sku}-${item.colorName || ""}-${idx}`}
+                    className="rounded-lg bg-surface-container-lowest border border-outline-variant/35 p-2 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-semibold text-on-surface truncate">
+                        {item.name}
+                        {item.colorName ? ` (สี${item.colorName})` : ""}
+                      </span>
+                      {editItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditItems((prev) =>
+                              prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          aria-label="ลบรายการนี้"
+                          className="w-7 h-7 rounded-lg text-error hover:bg-error-container/50 flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">
+                            delete
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10.5px] text-on-surface-variant mb-0.5">
+                          จำนวน
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10000}
+                          value={item.quantity}
+                          onChange={(e) => {
+                            const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                            setEditItems((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, quantity: val } : row
+                              )
+                            );
+                          }}
+                          className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[13px] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-on-surface-variant mb-0.5">
+                          ราคาต่อชิ้น (฿)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="1"
+                          value={item.unitPriceThb}
+                          onChange={(e) => {
+                            const val = Math.max(0, parseFloat(e.target.value) || 0);
+                            setEditItems((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, unitPriceThb: val } : row
+                              )
+                            );
+                          }}
+                          className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[13px] tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-surface-container">
+                <button
+                  type="button"
+                  onClick={() => setEditingOrder(null)}
+                  className="h-10 px-4 rounded-xl bg-surface-container text-on-surface-variant text-[13px] font-semibold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="h-10 px-5 rounded-xl bg-primary text-on-primary text-[13px] font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">save</span>
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Pinch-to-Zoom Product Image Lightbox */}
       {previewItemImage && (
         <ImageLightboxModal
           images={[

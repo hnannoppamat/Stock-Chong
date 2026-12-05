@@ -3646,8 +3646,8 @@ export function CreateOrderModal({
                 พบ {filteredProducts.length} รายการ
               </span>
             </label>
-            <div className="relative flex items-center bg-surface-container-low rounded-xl border border-outline-variant/40 px-3 h-11 focus-within:border-primary">
-              <span className="material-symbols-outlined text-[19px] text-on-surface-variant mr-2">
+            <div className="relative flex items-center bg-white rounded-xl border-2 border-primary/55 hover:border-primary/80 px-3.5 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15 transition-all">
+              <span className="material-symbols-outlined text-[20px] text-primary mr-2 shrink-0">
                 search
               </span>
               <input
@@ -3655,7 +3655,7 @@ export function CreateOrderModal({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="ค้นหาชื่อสินค้า, SKU, หมวดหมู่ หรือสี..."
-                className="w-full bg-transparent text-[13px] text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none"
+                className="w-full min-w-0 bg-transparent text-[14px] font-medium text-on-surface placeholder:text-on-surface-variant/85 focus:outline-none"
               />
               {searchQuery && (
                 <button

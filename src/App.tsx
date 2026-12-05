@@ -154,9 +154,12 @@ import {
   subscribeOrders,
   subscribeProducts,
   syncFullWorkspaceToCloud,
+  updateAttendanceRecordDoc,
   updateCustomerDoc,
+  updateOrderDetailsDoc,
   updateOrderItemsDoc,
   updateProductDoc,
+  updateStockInRecordDoc,
   updateWorkspaceSettings,
   upsertPublicOrderShareDoc,
   upsertPublicShopDoc,
@@ -164,6 +167,7 @@ import {
 } from "./services/firestoreService";
 import {
   AccountingEntry,
+  AccountingPaymentMethod,
   AppNotification,
   AttendanceConfig,
   AttendanceRecord,
@@ -535,6 +539,13 @@ function DenewStockApp() {
   // Staff mode by default after Username & Password login; Owner mode unlocks via 4-digit PIN
   const [role, setRole] = useState<RoleMode>("staff");
   const [ownerName, setOwnerName] = useState<string>(DEFAULT_OWNER_NAME);
+  const [storeLogoUrl, setStoreLogoUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem("denewstock_store_logo_url_v1") || "";
+    } catch {
+      return "";
+    }
+  });
   const [ownerPin, setOwnerPin] = useState<string>(DEFAULT_OWNER_PIN);
   const [promptPayId, setPromptPayId] = useState<string>("");
   const [promptPayName, setPromptPayName] = useState<string>("");
@@ -767,6 +778,52 @@ function DenewStockApp() {
     showToast(`บันทึกเวลาเลิกงาน ${target.staffName} (${checkOutAtLabel} น.) แล้ว`, "logout");
   };
 
+  const handleUpdateAttendanceRecord = async (
+    recordId: string,
+    patch: {
+      staffName: string;
+      date: string;
+      checkInAtLabel: string;
+      checkOutAtLabel?: string;
+      lateMinutes: number;
+      deductionThb: number;
+      note?: string;
+    }
+  ) => {
+    if (role !== "owner") {
+      showToast("เฉพาะเจ้าของร้านเท่านั้นที่แก้ไขประวัติเช็คอินได้", "lock");
+      return;
+    }
+    const uid = cloudUserRef.current?.uid || "local";
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(patch.date)
+      ? patch.date
+      : getTodayIsoDate();
+    const nextRecords = attendanceRecords.map((r) =>
+      r.id === recordId
+        ? {
+            ...r,
+            staffName: patch.staffName,
+            date: cleanDate,
+            monthKey: cleanDate.slice(0, 7),
+            checkInAtLabel: patch.checkInAtLabel,
+            checkOutAtLabel: patch.checkOutAtLabel,
+            lateMinutes: patch.lateMinutes,
+            deductionThb: patch.deductionThb,
+            note: patch.note,
+          }
+        : r
+    );
+    setAttendanceRecords(nextRecords);
+    persistAttendanceLocal(uid, attendanceConfig, nextRecords);
+    if (cloudUserRef.current?.uid) {
+      void updateAttendanceRecordDoc(cloudUserRef.current.uid, recordId, {
+        ...patch,
+        date: cleanDate,
+      });
+    }
+    showToast("บันทึกการแก้ไขประวัติเช็คอินแล้ว", "save");
+  };
+
   const handleDeleteAttendanceRecord = async (recordId: string) => {
     const uid = cloudUserRef.current?.uid || "local";
     const nextRecords = attendanceRecords.filter((r) => r.id !== recordId);
@@ -974,6 +1031,18 @@ function DenewStockApp() {
   const applyWorkspaceDoc = (ws: WorkspaceDoc | null) => {
     if (!ws) return;
     if (ws.ownerName) setOwnerName(ws.ownerName);
+    const syncedLogo =
+      typeof ws.storeLogoUrl === "string" ? ws.storeLogoUrl.trim() : "";
+    setStoreLogoUrl(syncedLogo);
+    try {
+      if (syncedLogo) {
+        localStorage.setItem("denewstock_store_logo_url_v1", syncedLogo);
+      } else {
+        localStorage.removeItem("denewstock_store_logo_url_v1");
+      }
+    } catch {
+      // ignore storage errors
+    }
     if (ws.ownerPin && /^\d{4}$/.test(ws.ownerPin)) {
       setOwnerPin(ws.ownerPin);
     }
@@ -2351,6 +2420,45 @@ function DenewStockApp() {
       `รับสินค้าเข้าคลัง +${totalAddedUnits.toLocaleString()} ชิ้น (บิล ${finalBillNumber}) บันทึกประวัติเรียบร้อยแล้ว`,
       "move_to_inbox"
     );
+  };
+
+  const handleUpdateStockInRecord = (
+    recordId: string,
+    patch: {
+      date: string;
+      billNumber: string;
+      paymentMethod: AccountingPaymentMethod;
+      recordedBy: string;
+      totalCostThb?: number;
+      receiptImageUrl?: string;
+    }
+  ) => {
+    if (role !== "owner") {
+      showToast("เฉพาะเจ้าของร้านเท่านั้นที่แก้ไขประวัติการรับเข้าได้", "lock");
+      return;
+    }
+    setStockInRecords((prev) =>
+      prev.map((r) =>
+        r.id === recordId
+          ? {
+              ...r,
+              date: patch.date,
+              billNumber: patch.billNumber,
+              paymentMethod: patch.paymentMethod,
+              recordedBy: patch.recordedBy,
+              totalCostThb: patch.totalCostThb,
+              receiptImageUrl: patch.receiptImageUrl || undefined,
+            }
+          : r
+      )
+    );
+    if (cloudUser) {
+      runCloudWrite(
+        updateStockInRecordDoc(cloudUser.uid, recordId, patch),
+        "แก้ไขประวัติการรับเข้าบนคลาวด์ไม่สำเร็จ"
+      );
+    }
+    showToast(`บันทึกการแก้ไขบิล ${patch.billNumber} เรียบร้อยแล้ว`, "save");
   };
 
   const handleDeleteStockInRecord = (recordId: string) => {
@@ -4028,6 +4136,26 @@ function DenewStockApp() {
     showToast(`ลบหมวดหมู่ "${categoryName}" แล้ว`, "delete");
   };
 
+  const handleUpdateOrderOwner = (updatedOrder: Order) => {
+    if (role !== "owner") {
+      showToast("เฉพาะเจ้าของร้านเท่านั้นที่แก้ไขออเดอร์ได้", "lock");
+      return;
+    }
+    setOrders((prev) =>
+      prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+    );
+    if (cloudUser) {
+      runCloudWrite(
+        updateOrderDetailsDoc(cloudUser.uid, updatedOrder),
+        "แก้ไขออเดอร์บนคลาวด์ไม่สำเร็จ"
+      );
+    }
+    if (updatedOrder.shareToken && isValidShareToken(updatedOrder.shareToken)) {
+      void syncPublicOrderShare(updatedOrder, updatedOrder.shareToken);
+    }
+    showToast(`บันทึกการแก้ไขออเดอร์ #${updatedOrder.id} เรียบร้อยแล้ว`, "save");
+  };
+
   const handleDeleteOrder = (orderId: string) => {
     if (role !== "owner") return;
     const targetOrder = orders.find((o) => o.id === orderId);
@@ -4172,6 +4300,7 @@ function DenewStockApp() {
     return (
       <Suspense fallback={<ViewChunkFallback />}>
         <LoginScreen
+          storeLogoUrl={storeLogoUrl}
           isSigningIn={cloudStatus === "connecting"}
           errorMessage={authError}
           providerDisabled={authProviderDisabled}
@@ -4191,6 +4320,7 @@ function DenewStockApp() {
       <Header
         role={role}
         ownerName={ownerName}
+        storeLogoUrl={storeLogoUrl}
         activeTab={activeTab}
         onTabChange={handleTabChange}
         onEnterStaffMode={() =>
@@ -4351,6 +4481,7 @@ function DenewStockApp() {
             accountingEntries={[]}
             onBackToInventory={() => handleTabChange("inventory")}
             onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
+            onUpdateRecord={handleUpdateStockInRecord}
             onDeleteRecord={handleDeleteStockInRecord}
             onNotify={showToast}
           />
@@ -4380,6 +4511,7 @@ function DenewStockApp() {
             onOpenPaymentQr={(order) => setPaymentQrOrder(order)}
             onOpenShareOrder={handleOpenShareOrder}
             onOpenDeliveryConfirm={(order) => setConfirmingDeliveryOrder(order)}
+            onUpdateOrder={handleUpdateOrderOwner}
             onDeleteOrder={handleDeleteOrder}
             onAttachItemImage={handleAttachOrderItemImage}
           />
@@ -4407,6 +4539,7 @@ function DenewStockApp() {
             isLoading={isLoadingAttendance}
             onCheckIn={handleAttendanceCheckIn}
             onCheckOut={handleAttendanceCheckOut}
+            onUpdateRecord={handleUpdateAttendanceRecord}
             onDeleteRecord={handleDeleteAttendanceRecord}
             onUpdateConfig={handleUpdateAttendanceConfig}
             onNotify={showToast}
@@ -4425,6 +4558,34 @@ function DenewStockApp() {
                 );
               }
               showToast(`อัปเดตชื่อร้านค้าเป็น "${newName}" แล้ว`, "badge");
+            }}
+            storeLogoUrl={storeLogoUrl}
+            onUpdateStoreLogo={(nextLogoUrl) => {
+              const cleanLogo = nextLogoUrl.trim();
+              setStoreLogoUrl(cleanLogo);
+              try {
+                if (cleanLogo) {
+                  localStorage.setItem("denewstock_store_logo_url_v1", cleanLogo);
+                } else {
+                  localStorage.removeItem("denewstock_store_logo_url_v1");
+                }
+              } catch {
+                // ignore storage errors
+              }
+              if (cloudUser) {
+                runCloudWrite(
+                  updateWorkspaceSettings(cloudUser.uid, {
+                    storeLogoUrl: cleanLogo,
+                  }),
+                  "บันทึกโลโก้ร้านขึ้นคลาวด์ไม่สำเร็จ กรุณาลองใหม่"
+                );
+              }
+              showToast(
+                cleanLogo
+                  ? "อัปเดตโลโก้ร้านเรียบร้อยแล้ว"
+                  : "รีเซ็ตเป็นโลโก้เริ่มต้นแล้ว",
+                cleanLogo ? "image" : "restart_alt"
+              );
             }}
             ownerPin={ownerPin}
             onChangeOwnerPin={(newPin) => {

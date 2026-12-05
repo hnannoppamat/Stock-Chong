@@ -597,24 +597,26 @@ export const InventoryView = memo(function InventoryView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:flex-wrap">
           {onOpenStockIn && (
             <button
               type="button"
               onClick={() => onOpenStockIn("quick_paste")}
-              className="h-10 px-3.5 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[13px] font-semibold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              className="h-10 px-3 sm:px-3.5 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[12.5px] sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             >
               <span className="material-symbols-outlined text-[18px]">
                 content_paste_go
               </span>
-              <span>วางรายการสินค้าด่วน</span>
+              <span>วางรายการด่วน</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={onOpenAddProduct}
-            className="h-10 px-3.5 rounded-xl bg-[#e3f3ff] border border-[#92c9fa] text-[#1755a3] hover:bg-[#d1ebff] text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            className={`${
+              onOpenStockIn ? "" : "col-span-2 sm:col-span-1"
+            } h-10 px-3 sm:px-3.5 rounded-xl bg-[#e3f3ff] border border-[#92c9fa] text-[#1755a3] hover:bg-[#d1ebff] text-[12.5px] sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap`}
           >
             <span className="material-symbols-outlined text-[18px]">
               add
@@ -622,34 +624,39 @@ export const InventoryView = memo(function InventoryView({
             <span>เพิ่มสินค้าใหม่</span>
           </button>
 
-          {role === "owner" && (
+          <div className="col-span-2 sm:col-span-1 flex items-center gap-2">
+            {role === "owner" && (
+              <button
+                type="button"
+                onClick={handleExportStockReportCsv}
+                className="flex-1 sm:flex-initial h-10 px-3 sm:px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[12.5px] sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[18px] text-secondary">
+                  download
+                </span>
+                <span>รายงานสต็อก (CSV)</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleExportStockReportCsv}
-              className="h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              onClick={handleSyncClick}
+              aria-label="บันทึกข้อมูลทันที"
+              title="บันทึกข้อมูลลงเครื่องทันที"
+              className={`${
+                role === "owner" ? "w-10" : "flex-1 sm:w-10 sm:flex-initial gap-1.5 px-3 sm:px-0"
+              } h-10 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-secondary hover:bg-surface-container-low flex items-center justify-center cursor-pointer shrink-0 text-[12.5px] font-semibold`}
             >
-              <span className="material-symbols-outlined text-[18px] text-secondary">
-                download
+              <span
+                className={`material-symbols-outlined text-[18px] ${
+                  syncing ? "animate-spin" : ""
+                }`}
+              >
+                sync
               </span>
-              <span>ดาวน์โหลดรายงานสต็อก (CSV)</span>
+              {role !== "owner" && <span className="sm:hidden">ซิงก์ข้อมูล</span>}
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleSyncClick}
-            aria-label="บันทึกข้อมูลทันที"
-            title="บันทึกข้อมูลลงเครื่องทันที"
-            className="h-10 w-10 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-secondary hover:bg-surface-container-low flex items-center justify-center cursor-pointer shrink-0"
-          >
-            <span
-              className={`material-symbols-outlined text-[18px] ${
-                syncing ? "animate-spin" : ""
-              }`}
-            >
-              sync
-            </span>
-          </button>
+          </div>
         </div>
       </div>
 
@@ -746,19 +753,15 @@ export const InventoryView = memo(function InventoryView({
       </div>
 
       {/* Sticky Long Search Bar + Icon Quick Filter + Compact Category Dropdown Tab (directly above product results) */}
-      <div className="sticky top-[calc(3.9rem+env(safe-area-inset-top,0px))] md:top-[4.35rem] z-30 flex flex-col gap-2 bg-white border border-outline-variant/50 rounded-xl p-2.5 shadow-xs">
+      <div className="sticky top-[calc(3.68rem+env(safe-area-inset-top,0px))] md:top-[6.8rem] xl:top-[4.25rem] z-30 flex flex-col gap-2 bg-white border border-outline-variant/55 rounded-xl p-2.5 shadow-xs">
         {/* Row 1: Full-Width Long Search Input + Icon-Only Quick Filter Popover */}
         <div className="flex items-center gap-2">
           <div
             role="search"
             aria-label="ค้นหาสินค้าด้วยชื่อหรือรหัส SKU"
-            className="relative flex-1 min-w-0 flex items-center bg-surface-container-low/85 border border-outline-variant/55 rounded-xl px-3 h-10 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+            className="relative flex-1 min-w-0 flex items-center bg-white border-2 border-primary/55 hover:border-primary/80 rounded-xl px-3.5 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] transition-all focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
           >
-            <span
-              className={`material-symbols-outlined text-[19px] mr-2 shrink-0 transition-colors ${
-                searchQuery.trim() ? "text-primary" : "text-on-surface-variant"
-              }`}
-            >
+            <span className="material-symbols-outlined text-[20px] mr-2 shrink-0 text-primary">
               search
             </span>
             <input
@@ -775,7 +778,7 @@ export const InventoryView = memo(function InventoryView({
                 }
               }}
               placeholder="ค้นหาชื่อสินค้า รหัส SKU หมวดหมู่ หรือสี..."
-              className="w-full min-w-0 bg-transparent text-on-surface placeholder:text-on-surface-variant text-[13.5px] focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-on-surface placeholder:text-on-surface-variant/85 text-[14px] font-medium focus:outline-none"
             />
             {searchQuery.trim() ? (
               <div className="flex items-center gap-1.5 shrink-0 ml-2">
@@ -817,7 +820,7 @@ export const InventoryView = memo(function InventoryView({
                 setShowCategoryMenu(false);
                 setShowFilterMenu((prev) => !prev);
               }}
-              className={`relative h-10 w-10 rounded-xl border flex items-center justify-center transition-colors active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${quickFilterIconMeta.buttonClass}`}
+              className={`relative h-11 w-11 rounded-xl border flex items-center justify-center transition-colors active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${quickFilterIconMeta.buttonClass}`}
             >
               <span className="material-symbols-outlined text-[20px]">
                 {quickFilterIconMeta.icon}
@@ -1739,14 +1742,14 @@ export const InventoryView = memo(function InventoryView({
                           <button
                             type="button"
                             onClick={() => onSelectProduct(product)}
-                            className="flex-1 h-8 px-2.5 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/40 text-on-surface text-[11.5px] font-semibold cursor-pointer"
+                            className="flex-1 h-10 sm:h-9 px-2.5 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/40 text-on-surface text-[12px] font-semibold cursor-pointer"
                           >
                             {role === "owner" ? "ปรับสต็อก" : "ขอปรับ"}
                           </button>
                           <button
                             type="button"
                             onClick={() => onQuickCreateOrderForProduct(product)}
-                            className="flex-1 h-8 px-2.5 rounded-lg bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary text-[11.5px] font-semibold cursor-pointer"
+                            className="flex-1 h-10 sm:h-9 px-2.5 rounded-lg bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary text-[12px] font-semibold cursor-pointer"
                           >
                             สั่งซื้อ
                           </button>
@@ -1755,9 +1758,9 @@ export const InventoryView = memo(function InventoryView({
                               type="button"
                               aria-label={`ลบสินค้า ${product.name}`}
                               onClick={() => setConfirmDeleteProductId(product.id)}
-                              className="w-8 h-8 rounded-lg bg-error-container/55 hover:bg-error text-error hover:text-on-error inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                              className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg bg-error-container/55 hover:bg-error text-error hover:text-on-error inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
                             >
-                              <span className="material-symbols-outlined text-[16px]">
+                              <span className="material-symbols-outlined text-[17px]">
                                 delete
                               </span>
                             </button>

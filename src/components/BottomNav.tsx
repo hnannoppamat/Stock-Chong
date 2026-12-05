@@ -81,7 +81,7 @@ export const BottomNav = memo(function BottomNav({
       aria-label="แถบนำทางล่าง"
       className="md:hidden fixed bottom-0 left-0 right-0 z-50 pb-safe bg-white border-t border-outline-variant select-none"
     >
-      <div className="grid grid-cols-6 items-center h-[64px] px-0.5">
+      <div className="grid grid-cols-6 items-center h-[60px] px-0.5">
         {tabs.map((tab) => {
           const isActive =
             activeTab === tab.id ||
@@ -106,14 +106,14 @@ export const BottomNav = memo(function BottomNav({
                 tab.badgeTitle ? `${tab.label} (${tab.badgeTitle})` : tab.label
               }
               title={tab.badgeTitle}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-w-[44px] min-h-[52px] px-0.5 transition-colors active:scale-95 cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-[48px] px-0.5 transition-colors active:scale-95 cursor-pointer ${
                 isActive
                   ? `${activeAccent.text} font-semibold`
                   : "text-on-surface-variant hover:text-on-surface"
               }`}
             >
               <span
-                className={`relative flex items-center justify-center w-10 h-7 rounded-full transition-colors ${
+                className={`relative flex items-center justify-center w-9 h-6 rounded-full transition-colors ${
                   isActive ? activeAccent.pill : "bg-transparent"
                 }`}
               >
@@ -127,7 +127,7 @@ export const BottomNav = memo(function BottomNav({
                 {tab.badge !== undefined && (
                   <span
                     aria-live={tab.id === "orders" ? "polite" : undefined}
-                    className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-error text-on-error ring-2 ring-surface text-[9.5px] font-bold flex items-center justify-center tabular-nums"
+                    className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-error text-on-error ring-2 ring-surface text-[9px] font-bold flex items-center justify-center tabular-nums"
                   >
                     <span className="relative z-10">
                       {tab.badge > 99 ? "99+" : tab.badge}
@@ -135,7 +135,7 @@ export const BottomNav = memo(function BottomNav({
                   </span>
                 )}
               </span>
-              <span className="text-[10px] leading-[13px] tracking-[0.01em] whitespace-nowrap truncate max-w-full">
+              <span className="text-[10px] leading-[13px] tracking-[-0.01em] whitespace-nowrap truncate max-w-full">
                 {tab.label}
               </span>
             </button>

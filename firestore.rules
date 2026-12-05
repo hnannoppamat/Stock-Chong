@@ -81,13 +81,14 @@ service cloud.firestore {
           'autoSave', 'seeded', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'ownerName', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
+          'uid', 'ownerName', 'storeLogoUrl', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
           'shopToken', 'shopEnabled', 'lineOaTargetId', 'lineOaNotifyEnabled',
           'roleMode', 'categories', 'exchangeRate', 'freightCost', 'splitByQty',
           'autoSave', 'seeded', 'staffMembers', 'shiftConfig', 'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == userId && isValidId(data.uid) &&
         data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+        isOptionalString(data, 'storeLogoUrl', 4000) &&
         (!('ownerPin' in data) || (data.ownerPin is string && data.ownerPin.size() == 4 && data.ownerPin.matches('^[0-9]{4}$'))) &&
         isOptionalString(data, 'ownerLineId', 64) &&
         isOptionalString(data, 'promptPayId', 20) &&
@@ -529,7 +530,7 @@ service cloud.firestore {
             request.auth.uid == userId &&
             // Action: Update workspace settings
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerName', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
+              'ownerName', 'storeLogoUrl', 'ownerPin', 'ownerLineId', 'promptPayId', 'promptPayName',
               'shopToken', 'shopEnabled', 'lineOaTargetId', 'lineOaNotifyEnabled',
               'roleMode', 'categories', 'exchangeRate', 'freightCost', 'splitByQty',
               'autoSave', 'seeded', 'staffMembers', 'shiftConfig', 'updatedAt'
@@ -650,6 +651,15 @@ service cloud.firestore {
                   ('shareToken' in incoming()) &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
                     'shareToken', 'updatedAt'
+                  ])
+                ) ||
+                // Action: Store owner edits order details
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'customerId', 'customerName', 'channel', 'orderType', 'status',
+                    'totalThb', 'shippingOption', 'carrierName', 'courier', 'trackingCode',
+                    'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
+                    'deliveryNote', 'deliveryConfirmedAt', 'shareToken', 'items', 'updatedAt'
                   ])
                 )
               ) &&
@@ -828,9 +838,10 @@ service cloud.firestore {
           incoming().updatedAt == request.time && (
             isAdmin() || (
               request.auth.uid == userId &&
-              // Action: Update bill number or attach receipt image
+              // Action: Store owner updates stock-in bill metadata or receipt image
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'billNumber', 'receiptImageUrl', 'updatedAt'
+                'date', 'receivedAtLabel', 'billNumber', 'paymentMethod',
+                'totalCostThb', 'recordedBy', 'receiptImageUrl', 'updatedAt'
               ]) &&
               workspaceExists(userId)
             )
@@ -972,11 +983,11 @@ service cloud.firestore {
           incoming().updatedAt == request.time && (
             isAdmin() || (
               request.auth.uid == userId &&
-              // Action: Record check-out once per attendance log (terminal-locked once checked out)
-              !('checkOutMillis' in existing()) &&
-              ('checkOutMillis' in incoming()) &&
+              // Action: Record check-out or store owner edits attendance record
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'checkOutMillis', 'checkOutAtLabel', 'durationMinutes', 'updatedAt'
+                'staffName', 'date', 'monthKey', 'checkInMillis', 'checkInAtLabel',
+                'checkOutMillis', 'checkOutAtLabel', 'durationMinutes',
+                'lateMinutes', 'ratePerMinuteThb', 'deductionThb', 'note', 'updatedAt'
               ]) &&
               workspaceExists(userId)
             )

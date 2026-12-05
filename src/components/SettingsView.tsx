@@ -1,10 +1,13 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { RoleMode, StockApprovalRequest } from "../types";
+import { getThumbnailImageUrl, uploadPhoto } from "../utils/image";
 
 interface SettingsViewProps {
   role: RoleMode;
   ownerName: string;
   onUpdateOwnerName: (name: string) => void;
+  storeLogoUrl?: string;
+  onUpdateStoreLogo?: (logoUrl: string) => void;
   ownerPin: string;
   onChangeOwnerPin: (newPin: string) => void;
   promptPayId: string;
@@ -64,6 +67,8 @@ export function SettingsView({
   role,
   ownerName,
   onUpdateOwnerName,
+  storeLogoUrl = "",
+  onUpdateStoreLogo,
   ownerPin,
   onChangeOwnerPin,
   promptPayId,
@@ -131,7 +136,9 @@ export function SettingsView({
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [isImportingJson, setIsImportingJson] = useState(false);
   const [isRestoringLegacy, setIsRestoringLegacy] = useState(false);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const jsonFileInputRef = useRef<HTMLInputElement>(null);
+  const logoFileInputRef = useRef<HTMLInputElement>(null);
 
   const pendingApprovals = approvalRequests.filter((r) => r.status === "pending");
 
@@ -160,6 +167,35 @@ export function SettingsView({
       onUpdatePromptPayConfig(cleanPpId, cleanPpName);
     } else if (cleanStore === ownerName) {
       onNotify("ข้อมูลร้านค้าเป็นปัจจุบันแล้ว", "check_circle");
+    }
+  };
+
+  const handleStoreLogoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !isOwner || !onUpdateStoreLogo) return;
+    setIsUploadingLogo(true);
+    try {
+      const uploaded = await uploadPhoto(file, {
+        folder: "general",
+        maxDimension: 512,
+        quality: 0.85,
+      });
+      if (!uploaded.url || uploaded.url.startsWith("data:")) {
+        onNotify(
+          "อัปโหลดรูปโลโก้ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองอีกครั้ง",
+          "error"
+        );
+        return;
+      }
+      onUpdateStoreLogo(uploaded.url);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "อัปโหลดโลโก้ร้านไม่สำเร็จ",
+        "error"
+      );
+    } finally {
+      setIsUploadingLogo(false);
     }
   };
 
@@ -380,6 +416,73 @@ export function SettingsView({
             <p className="text-[11.5px] text-on-surface-variant">
               ใช้แสดงบนหน้าร้านลูกค้า ลิงก์ติดตามออเดอร์ และคิวอาร์โค้ดรับเงิน
             </p>
+          </div>
+        </div>
+
+        {/* Store Logo Preview & Upload */}
+        <div className="p-3 sm:p-3.5 rounded-xl bg-surface-container-low/70 border border-outline-variant/45 flex items-start sm:items-center gap-3">
+          <img
+            src={getThumbnailImageUrl(storeLogoUrl) || "/icon.svg"}
+            alt="โลโก้ร้านค้า"
+            width={56}
+            height={56}
+            decoding="async"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.src.endsWith("/icon.svg")) {
+                target.src = "/icon.svg";
+              }
+            }}
+            className="w-14 h-14 rounded-xl object-cover bg-white border border-outline-variant/60 shadow-2xs shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-bold text-on-surface">
+              โลโก้ร้านค้า
+            </p>
+            <p className="text-[11.5px] text-on-surface-variant leading-snug mt-0.5">
+              แสดงข้างหน้าชื่อร้าน ร้านจง Dénew Bag Store ด้านบนทุกหน้า
+            </p>
+            {isOwner && onUpdateStoreLogo && (
+              <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                <input
+                  ref={logoFileInputRef}
+                  type="file"
+                  accept="image/*,.heic,.heif"
+                  onChange={(e) => void handleStoreLogoFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isUploadingLogo}
+                  onClick={() => logoFileInputRef.current?.click()}
+                  className="h-9 sm:h-8 px-3 rounded-lg bg-primary text-on-primary text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] disabled:opacity-60 transition-transform"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    {isUploadingLogo ? "progress_activity" : "add_photo_alternate"}
+                  </span>
+                  <span>
+                    {isUploadingLogo
+                      ? "กำลังอัปโหลด..."
+                      : storeLogoUrl
+                      ? "เปลี่ยนโลโก้ร้าน"
+                      : "อัปโหลดโลโก้ร้าน"}
+                  </span>
+                </button>
+                {storeLogoUrl && (
+                  <button
+                    type="button"
+                    disabled={isUploadingLogo}
+                    onClick={() => onUpdateStoreLogo("")}
+                    className="h-9 sm:h-8 px-2.5 rounded-lg bg-white border border-outline-variant/70 text-on-surface-variant hover:text-error hover:border-error/40 text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer active:scale-[0.98] disabled:opacity-60 transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      restart_alt
+                    </span>
+                    <span>ใช้โลโก้เริ่มต้น</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

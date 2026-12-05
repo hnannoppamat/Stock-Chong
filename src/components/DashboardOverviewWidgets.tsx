@@ -327,7 +327,7 @@ export function DashboardOverviewWidgets({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
           {ORDER_STATUS_CONFIG.map((cfg) => {
             const bucket = ordersByStatus[cfg.id];
             const isSelected = selectedOrderStatus === cfg.id;
@@ -341,7 +341,7 @@ export function DashboardOverviewWidgets({
                 key={cfg.id}
                 type="button"
                 onClick={() => setSelectedOrderStatus(cfg.id)}
-                className={`group relative overflow-hidden text-left rounded-xl p-4 pt-4.5 border transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between gap-3 focus-visible:outline-2 focus-visible:outline-primary ${
+                className={`group relative overflow-hidden text-left rounded-xl p-3 sm:p-4 pt-3.5 sm:pt-4.5 border transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between gap-2.5 sm:gap-3 focus-visible:outline-2 focus-visible:outline-primary ${
                   isSelected
                     ? `${cfg.cardTintClass} ring-2 ring-primary/40 shadow-md`
                     : `${cfg.cardTintClass} hover:shadow-sm`
@@ -351,28 +351,28 @@ export function DashboardOverviewWidgets({
                   aria-hidden="true"
                   className={`absolute top-0 inset-x-0 h-1 ${cfg.topBarClass}`}
                 />
-                <div className="flex items-start justify-between gap-2 w-full">
+                <div className="flex items-start justify-between gap-1.5 sm:gap-2 w-full">
                   <div className="min-w-0">
-                    <p className="text-[13px] font-semibold text-on-surface truncate">
+                    <p className="text-[12.5px] sm:text-[13px] font-semibold text-on-surface truncate">
                       {cfg.label}
                     </p>
-                    <p className="text-[11px] text-on-surface-variant truncate mt-0.5">
+                    <p className="hidden sm:block text-[11px] text-on-surface-variant truncate mt-0.5">
                       {cfg.description}
                     </p>
                   </div>
                   <div
-                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${cfg.iconBoxClass}`}
+                    className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${cfg.iconBoxClass}`}
                   >
-                    <span className="material-symbols-outlined text-[20px]">
+                    <span className="material-symbols-outlined text-[18px] sm:text-[20px]">
                       {cfg.icon}
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-baseline justify-between gap-2 pt-2 border-t border-black/5">
+                <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2 pt-2 border-t border-black/5">
                   <div className="flex items-baseline gap-1 min-w-0">
                     <span
-                      className={`text-[24px] leading-none font-bold tabular-nums ${cfg.countClass}`}
+                      className={`text-[22px] sm:text-[24px] leading-none font-bold tabular-nums ${cfg.countClass}`}
                     >
                       {bucket.list.length}
                     </span>
@@ -380,15 +380,15 @@ export function DashboardOverviewWidgets({
                       ออเดอร์
                     </span>
                   </div>
-                  <span className="text-[12px] font-semibold text-on-surface tabular-nums truncate">
+                  <span className="text-[11.5px] sm:text-[12px] font-semibold text-on-surface tabular-nums truncate">
                     ฿{bucket.totalThb.toLocaleString()}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-1.5 text-[11px] text-on-surface-variant">
+                  <div className="flex items-center gap-1 min-w-0">
                     {previewImgs.length > 0 && (
-                      <div className="flex items-center -space-x-1.5 shrink-0">
+                      <div className="hidden sm:flex items-center -space-x-1.5 shrink-0">
                         {previewImgs.map((img, i) => (
                           <ResilientImage
                             key={`${cfg.id}-thumb-${i}`}
@@ -405,7 +405,8 @@ export function DashboardOverviewWidgets({
                     </span>
                   </div>
                   <span className={`${cfg.linkClass} font-semibold inline-flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform whitespace-nowrap shrink-0`}>
-                    <span>ดูรายละเอียด</span>
+                    <span className="sm:hidden">ดูเพิ่ม</span>
+                    <span className="hidden sm:inline">ดูรายละเอียด</span>
                     <span className="material-symbols-outlined text-[14px]">
                       chevron_right
                     </span>

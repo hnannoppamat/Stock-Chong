@@ -1119,8 +1119,8 @@ export function PublicShopOrderView({
       <main className="max-w-6xl mx-auto px-4 pt-4 flex flex-col gap-4">
         {/* Search & Stock Filter Bar */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="relative flex-1 flex items-center bg-surface-container-low/80 border border-outline-variant/50 rounded-xl px-3.5 h-11 focus-within:bg-white focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 transition-all">
-            <span className="material-symbols-outlined text-[20px] text-on-surface-variant mr-2">
+          <div className="relative flex-1 flex items-center bg-white border-2 border-primary/55 hover:border-primary/80 rounded-xl px-3.5 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15 transition-all">
+            <span className="material-symbols-outlined text-[20px] text-primary mr-2 shrink-0">
               search
             </span>
             <input
@@ -1131,7 +1131,7 @@ export function PublicShopOrderView({
                 "ค้นหาชื่อสินค้า, รหัส SKU หรือสีที่ต้องการ...",
                 "搜索商品名称、货号 SKU 或颜色..."
               )}
-              className="w-full bg-transparent text-[13.5px] text-on-surface placeholder:text-on-surface-variant focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-[14px] font-medium text-on-surface placeholder:text-on-surface-variant/85 focus:outline-none"
             />
             {searchQuery && (
               <button

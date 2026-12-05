@@ -101,6 +101,7 @@ const ALLOWED_PAYMENT_METHODS: AccountingPaymentMethod[] = [
 export interface WorkspaceDoc {
   uid: string;
   ownerName: string;
+  storeLogoUrl?: string;
   ownerPin?: string;
   ownerLineId?: string;
   promptPayId?: string;
@@ -988,6 +989,7 @@ export async function updateWorkspaceSettings(
   uid: string,
   updates: Partial<{
     ownerName: string;
+    storeLogoUrl: string;
     ownerPin: string;
     promptPayId: string;
     promptPayName: string;
@@ -1007,6 +1009,14 @@ export async function updateWorkspaceSettings(
   const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (updates.ownerName !== undefined) {
     clean.ownerName = clampString(updates.ownerName, LIMITS.OWNER_NAME_MAX, "คุณธนวัฒน์");
+  }
+  if (updates.storeLogoUrl !== undefined) {
+    const safeLogo = sanitizeFirestoreImageUrl(updates.storeLogoUrl);
+    if (safeLogo) {
+      clean.storeLogoUrl = safeLogo;
+    } else if (updates.storeLogoUrl.trim() === "") {
+      clean.storeLogoUrl = deleteField();
+    }
   }
   if (updates.ownerPin !== undefined && /^\d{4}$/.test(updates.ownerPin)) {
     clean.ownerPin = updates.ownerPin;
@@ -1310,6 +1320,66 @@ export async function confirmOrderDeliveryDoc(
   }
 }
 
+export async function updateOrderDetailsDoc(
+  uid: string,
+  order: Order
+) {
+  const id = sanitizeDocId(order.id);
+  const path = `users/${uid}/orders/${id}`;
+  const cleanItems = sanitizeOrderItems(order.items);
+  if (cleanItems.length === 0) return;
+
+  const updatePayload: Record<string, unknown> = {
+    customerName: clampString(order.customerName, LIMITS.CUSTOMER_NAME_MAX, "ลูกค้า"),
+    status: order.status,
+    totalThb: clampNumber(order.totalThb, 0, 10000000),
+    items: cleanItems,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (order.channel && order.channel.trim()) {
+    updatePayload.channel = clampString(order.channel, LIMITS.CHANNEL_MAX);
+  } else {
+    updatePayload.channel = deleteField();
+  }
+  if (order.orderType === "walk_in" || order.orderType === "delivery") {
+    updatePayload.orderType = order.orderType;
+  }
+  if (
+    order.shippingOption === "store_delivery" ||
+    order.shippingOption === "carrier" ||
+    order.shippingOption === "store_pickup"
+  ) {
+    updatePayload.shippingOption = order.shippingOption;
+  }
+  if (order.carrierName && order.carrierName.trim()) {
+    updatePayload.carrierName = clampString(order.carrierName, LIMITS.CARRIER_NAME_MAX);
+  } else {
+    updatePayload.carrierName = deleteField();
+  }
+  if (order.courier && STANDARD_COURIERS.includes(order.courier)) {
+    updatePayload.courier = order.courier;
+  } else if (!order.courier) {
+    updatePayload.courier = deleteField();
+  }
+  if (order.trackingCode && order.trackingCode.trim()) {
+    updatePayload.trackingCode = clampString(order.trackingCode, LIMITS.TRACKING_CODE_MAX);
+  } else {
+    updatePayload.trackingCode = deleteField();
+  }
+  if (order.deliveryNote && order.deliveryNote.trim()) {
+    updatePayload.deliveryNote = order.deliveryNote.trim().slice(0, LIMITS.DELIVERY_NOTE_MAX);
+  } else {
+    updatePayload.deliveryNote = deleteField();
+  }
+
+  try {
+    await updateDoc(doc(db, "users", uid, "orders", id), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteOrderDoc(uid: string, orderId: string) {
   const id = sanitizeDocId(orderId);
   const path = `users/${uid}/orders/${id}`;
@@ -1589,6 +1659,43 @@ export async function createStockInRecordDoc(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateStockInRecordDoc(
+  uid: string,
+  recordId: string,
+  patch: {
+    date: string;
+    billNumber: string;
+    paymentMethod: AccountingPaymentMethod;
+    recordedBy: string;
+    totalCostThb?: number;
+    receiptImageUrl?: string;
+  }
+) {
+  const id = sanitizeDocId(recordId);
+  const path = `users/${uid}/stockInRecords/${id}`;
+  const safeReceipt = sanitizeFirestoreImageUrl(patch.receiptImageUrl);
+  const updatePayload: Record<string, unknown> = {
+    date: normalizeIsoDate(patch.date),
+    billNumber: clampString(patch.billNumber, 64, "BILL"),
+    paymentMethod: patch.paymentMethod,
+    recordedBy: clampString(patch.recordedBy, 80, "เจ้าของร้าน"),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof patch.totalCostThb === "number" && Number.isFinite(patch.totalCostThb)) {
+    updatePayload.totalCostThb = clampNumber(patch.totalCostThb, 0, 100000000);
+  }
+  if (safeReceipt) {
+    updatePayload.receiptImageUrl = safeReceipt;
+  } else if (patch.receiptImageUrl === "") {
+    updatePayload.receiptImageUrl = deleteField();
+  }
+  try {
+    await updateDoc(doc(db, "users", uid, "stockInRecords", id), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2809,6 +2916,48 @@ export async function checkOutAttendanceRecordDoc(
       durationMinutes: Math.round(clampNumber(durationMinutes, 0, 100000)),
       updatedAt: serverTimestamp(),
     });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateAttendanceRecordDoc(
+  uid: string,
+  recordId: string,
+  patch: {
+    staffName: string;
+    date: string;
+    checkInAtLabel: string;
+    checkOutAtLabel?: string;
+    lateMinutes: number;
+    deductionThb: number;
+    note?: string;
+  }
+): Promise<boolean> {
+  const id = sanitizeDocId(recordId);
+  const cleanDate = normalizeIsoDate(patch.date);
+  const updatePayload: Record<string, unknown> = {
+    staffName: clampString(patch.staffName, 80, "พนักงาน"),
+    date: cleanDate,
+    monthKey: cleanDate.slice(0, 7),
+    checkInAtLabel: clampString(patch.checkInAtLabel, 60, "--:--"),
+    lateMinutes: Math.round(clampNumber(patch.lateMinutes, 0, 1440)),
+    deductionThb: clampNumber(patch.deductionThb, 0, 10000000),
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.checkOutAtLabel && patch.checkOutAtLabel.trim()) {
+    updatePayload.checkOutAtLabel = clampString(patch.checkOutAtLabel, 60);
+  } else {
+    updatePayload.checkOutAtLabel = deleteField();
+  }
+  if (patch.note && patch.note.trim()) {
+    updatePayload.note = patch.note.trim().slice(0, 300);
+  } else {
+    updatePayload.note = deleteField();
+  }
+  try {
+    await updateDoc(doc(db, "users", uid, "attendanceRecords", id), updatePayload);
     return true;
   } catch {
     return false;

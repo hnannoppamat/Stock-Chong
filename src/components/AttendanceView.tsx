@@ -18,6 +18,7 @@ import {
   summarizeMonthlyAttendance,
 } from "../utils/attendance";
 import { uploadPhoto } from "../utils/image";
+import { useIosScrollLock } from "../utils/iosScrollLock";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { LiveCameraModal } from "./LiveCameraModal";
 import { ResilientImage } from "./ResilientImage";
@@ -33,6 +34,18 @@ interface AttendanceViewProps {
     note?: string;
   }) => Promise<void>;
   onCheckOut: (recordId: string) => Promise<void>;
+  onUpdateRecord?: (
+    recordId: string,
+    patch: {
+      staffName: string;
+      date: string;
+      checkInAtLabel: string;
+      checkOutAtLabel?: string;
+      lateMinutes: number;
+      deductionThb: number;
+      note?: string;
+    }
+  ) => Promise<void>;
   onDeleteRecord: (recordId: string) => Promise<void>;
   onUpdateConfig: (nextConfig: AttendanceConfig) => Promise<void>;
   onNotify: (msg: string, icon?: string) => void;
@@ -47,6 +60,7 @@ export const AttendanceView = memo(function AttendanceView({
   isLoading = false,
   onCheckIn,
   onCheckOut,
+  onUpdateRecord,
   onDeleteRecord,
   onUpdateConfig,
   onNotify,
@@ -81,6 +95,17 @@ export const AttendanceView = memo(function AttendanceView({
   const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState(false);
   const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
+  const [editStaffName, setEditStaffName] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [editCheckInLabel, setEditCheckInLabel] = useState("");
+  const [editCheckOutLabel, setEditCheckOutLabel] = useState("");
+  const [editLateMinutes, setEditLateMinutes] = useState("0");
+  const [editDeductionThb, setEditDeductionThb] = useState("0");
+  const [editNote, setEditNote] = useState("");
+  const [isSavingEditRecord, setIsSavingEditRecord] = useState(false);
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [editingStaffNameDraft, setEditingStaffNameDraft] = useState("");
   const [lightboxPhoto, setLightboxPhoto] = useState<{
     url: string;
     label: string;
@@ -88,6 +113,40 @@ export const AttendanceView = memo(function AttendanceView({
   } | null>(null);
 
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  useIosScrollLock(Boolean(editingRecord));
+
+  const openEditAttendance = (rec: AttendanceRecord) => {
+    setEditingRecord(rec);
+    setEditStaffName(rec.staffName);
+    setEditDate(rec.date);
+    setEditCheckInLabel(rec.checkInAtLabel);
+    setEditCheckOutLabel(rec.checkOutAtLabel || "");
+    setEditLateMinutes(String(rec.lateMinutes));
+    setEditDeductionThb(String(rec.deductionThb));
+    setEditNote(rec.note || "");
+  };
+
+  const handleSaveEditAttendance = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingRecord || !onUpdateRecord) return;
+    const cleanStaff = editStaffName.trim();
+    if (!cleanStaff) return;
+    setIsSavingEditRecord(true);
+    try {
+      await onUpdateRecord(editingRecord.id, {
+        staffName: cleanStaff.slice(0, 80),
+        date: editDate || editingRecord.date,
+        checkInAtLabel: editCheckInLabel.trim() || editingRecord.checkInAtLabel,
+        checkOutAtLabel: editCheckOutLabel.trim() || undefined,
+        lateMinutes: Math.max(0, Math.round(Number(editLateMinutes) || 0)),
+        deductionThb: Math.max(0, Number(editDeductionThb) || 0),
+        note: editNote.trim() || undefined,
+      });
+      setEditingRecord(null);
+    } finally {
+      setIsSavingEditRecord(false);
+    }
+  };
 
   // Monthly history filter state
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
@@ -293,6 +352,19 @@ export const AttendanceView = memo(function AttendanceView({
     });
   };
 
+  const handleRenameStaffProfile = async (staffId: string, nextName: string) => {
+    const clean = nextName.trim().slice(0, 80);
+    if (!clean) return;
+    await onUpdateConfig({
+      ...config,
+      staffProfiles: config.staffProfiles.map((p) =>
+        p.id === staffId ? { ...p, name: clean } : p
+      ),
+    });
+    setEditingStaffId(null);
+    setEditingStaffNameDraft("");
+  };
+
   const handleRemoveStaffProfile = async (staffId: string) => {
     await onUpdateConfig({
       ...config,
@@ -339,7 +411,7 @@ export const AttendanceView = memo(function AttendanceView({
           <button
             type="button"
             onClick={() => setShowPolicyPanel((prev) => !prev)}
-            className={`h-9 px-3 rounded-xl text-[12px] font-semibold flex items-center gap-1.5 border cursor-pointer transition-colors shrink-0 ${
+            className={`w-full sm:w-auto h-10 sm:h-9 px-3.5 rounded-xl text-[12.5px] sm:text-[12px] font-semibold flex items-center justify-center gap-1.5 border cursor-pointer transition-colors shrink-0 ${
               showPolicyPanel
                 ? "bg-primary text-on-primary border-primary"
                 : "bg-surface-container-lowest text-on-surface border-outline-variant/60 hover:bg-surface-container-low"
@@ -509,9 +581,43 @@ export const AttendanceView = memo(function AttendanceView({
                     key={prof.id}
                     className="flex items-center justify-between gap-2 flex-wrap bg-surface-container-low rounded-xl px-3 py-2 border border-outline-variant/40"
                   >
-                    <span className="text-[13px] font-semibold text-on-surface">
-                      {prof.name}
-                    </span>
+                    {editingStaffId === prof.id ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-[160px]">
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={editingStaffNameDraft}
+                          onChange={(e) => setEditingStaffNameDraft(e.target.value)}
+                          className="flex-1 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-primary text-[12.5px] text-on-surface"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleRenameStaffProfile(
+                              prof.id,
+                              editingStaffNameDraft
+                            )
+                          }
+                          className="h-8 px-2.5 rounded-lg bg-primary text-on-primary text-[11.5px] font-semibold cursor-pointer"
+                        >
+                          บันทึก
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingStaffId(null);
+                            setEditingStaffNameDraft("");
+                          }}
+                          className="h-8 px-2 rounded-lg bg-surface-container text-on-surface-variant text-[11.5px] cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[13px] font-semibold text-on-surface">
+                        {prof.name}
+                      </span>
+                    )}
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] text-on-surface-variant">
                         เริ่มงานเดือน:
@@ -524,6 +630,22 @@ export const AttendanceView = memo(function AttendanceView({
                         }
                         className="h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-[12px] text-on-surface"
                       />
+                      {editingStaffId !== prof.id && (
+                        <button
+                          type="button"
+                          aria-label={`แก้ไขชื่อ ${prof.name}`}
+                          title="แก้ไขชื่อพนักงาน"
+                          onClick={() => {
+                            setEditingStaffId(prof.id);
+                            setEditingStaffNameDraft(prof.name);
+                          }}
+                          className="w-8 h-8 rounded-lg hover:bg-primary-fixed/60 text-on-surface-variant hover:text-primary flex items-center justify-center cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[17px]">
+                            edit
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`ลบรายชื่อ ${prof.name}`}
@@ -1108,16 +1230,30 @@ export const AttendanceView = memo(function AttendanceView({
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(rec.id)}
-                            className="h-7 px-2 rounded-lg text-[11px] font-medium text-on-surface-variant hover:text-error hover:bg-error-container/50 flex items-center gap-1 cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-[14px]">
-                              delete
-                            </span>
-                            <span>ลบ</span>
-                          </button>
+                          <div className="flex items-center gap-1">
+                            {onUpdateRecord && (
+                              <button
+                                type="button"
+                                onClick={() => openEditAttendance(rec)}
+                                className="h-7 px-2 rounded-lg text-[11px] font-medium text-primary hover:bg-primary-fixed/60 flex items-center gap-1 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">
+                                  edit
+                                </span>
+                                <span>แก้ไข</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(rec.id)}
+                              className="h-7 px-2 rounded-lg text-[11px] font-medium text-on-surface-variant hover:text-error hover:bg-error-container/50 flex items-center gap-1 cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                delete
+                              </span>
+                              <span>ลบ</span>
+                            </button>
+                          </div>
                         ))}
                     </div>
                   </div>
@@ -1140,6 +1276,161 @@ export const AttendanceView = memo(function AttendanceView({
           initialIndex={0}
           onClose={() => setLightboxPhoto(null)}
         />
+      )}
+
+      {editingRecord && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setEditingRecord(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md overflow-hidden border border-outline-variant/50"
+          >
+            <div className="px-5 pt-4 pb-3 border-b border-surface-container flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-bold text-on-surface truncate">
+                  แก้ไขประวัติเช็คอิน
+                </h3>
+                <p className="text-[11.5px] text-on-surface-variant">
+                  โหมดเจ้าของร้าน · แก้ไขเวลาเข้า-ออกและยอดหักสาย
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRecord(null)}
+                className="h-9 px-2.5 rounded-xl bg-surface-container text-on-surface-variant text-[12px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+                <span>ปิด</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveEditAttendance(e)}
+              className="p-5 pb-safe-4 flex flex-col gap-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ชื่อพนักงาน *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={editStaffName}
+                    onChange={(e) => setEditStaffName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    วันที่ *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    เวลาเข้างาน
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={20}
+                    value={editCheckInLabel}
+                    onChange={(e) => setEditCheckInLabel(e.target.value)}
+                    placeholder="เช่น 08:15"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    เวลาเลิกงาน
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={editCheckOutLabel}
+                    onChange={(e) => setEditCheckOutLabel(e.target.value)}
+                    placeholder="เว้นว่างหากยังไม่เลิก"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    มาสาย (นาที)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={editLateMinutes}
+                    onChange={(e) => setEditLateMinutes(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                    ยอดหักสาย (฿)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={editDeductionThb}
+                    onChange={(e) => setEditDeductionThb(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-semibold text-on-surface-variant mb-1">
+                  หมายเหตุ
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="บันทึกเพิ่มเติม..."
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-surface-container">
+                <button
+                  type="button"
+                  onClick={() => setEditingRecord(null)}
+                  className="h-10 px-4 rounded-xl bg-surface-container text-on-surface-variant text-[13px] font-semibold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEditRecord}
+                  className="h-10 px-5 rounded-xl bg-primary text-on-primary text-[13px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-[18px]">save</span>
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       <LiveCameraModal

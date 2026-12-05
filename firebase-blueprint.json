@@ -18,6 +18,11 @@
           "maxLength": 80,
           "description": "Display name of the store owner."
         },
+        "storeLogoUrl": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Optional custom store logo image URL shown in the header and login screen."
+        },
         "ownerPin": {
           "type": "string",
           "minLength": 4,

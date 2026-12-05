@@ -98,7 +98,7 @@ export const DashboardView = memo(function DashboardView({
   const isRealtimeActive = cloudStatus === "connected";
 
   return (
-    <div className="flex flex-col w-full gap-4 pb-24">
+    <div className="flex flex-col w-full gap-4 pb-4">
       {/* Work Check-In Banner — single placement pinned at the very top of Dashboard Home */}
       {attendanceConfig &&
         attendanceRecords &&
@@ -144,12 +144,12 @@ export const DashboardView = memo(function DashboardView({
             </div>
           </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
             {onOpenStockIn && (
               <button
                 type="button"
                 onClick={() => onOpenStockIn("single")}
-                className="h-8 px-3 rounded-lg bg-white hover:bg-red-50 border border-red-200 text-[#b91c1c] text-[12px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="h-10 sm:h-8 px-3 rounded-lg bg-white hover:bg-red-50 border border-red-200 text-[#b91c1c] text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <span className="material-symbols-outlined text-[16px]">
                   move_to_inbox
@@ -160,7 +160,9 @@ export const DashboardView = memo(function DashboardView({
             <button
               type="button"
               onClick={() => onNavigateInventory("low")}
-              className="h-8 px-3 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] text-white text-[12px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className={`${
+                onOpenStockIn ? "" : "col-span-2"
+              } h-10 sm:h-8 px-3 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] text-white text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap`}
             >
               <span>ไปคลังสินค้า</span>
               <span className="material-symbols-outlined text-[15px]">
@@ -173,21 +175,21 @@ export const DashboardView = memo(function DashboardView({
 
       {/* Top Dashboard Quick Actions & Real-Time Store Snapshot Bar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-        <div className="lg:col-span-5 flex flex-wrap items-stretch gap-2">
+        <div className="lg:col-span-5 grid grid-cols-2 sm:flex items-stretch gap-2">
           <button
             type="button"
             onClick={onQuickCreateOrder}
-            className="flex-1 min-w-[140px] h-11 px-3.5 rounded-xl bg-primary text-on-primary shadow-sm flex items-center justify-center gap-1.5 font-semibold text-[13.5px] transition-transform active:scale-95 hover:bg-primary-dim cursor-pointer whitespace-nowrap"
+            className="sm:flex-1 h-11 px-3 rounded-xl bg-primary text-on-primary shadow-sm flex items-center justify-center gap-1.5 font-semibold text-[13px] sm:text-[13.5px] transition-transform active:scale-95 hover:bg-primary-dim cursor-pointer whitespace-nowrap"
           >
-            <span className="material-symbols-outlined text-[20px]">
+            <span className="material-symbols-outlined text-[19px] sm:text-[20px]">
               add_shopping_cart
             </span>
-            <span>+ สร้างออเดอร์ใหม่</span>
+            <span>+ สร้างออเดอร์</span>
           </button>
           <button
             type="button"
             onClick={() => onNavigateInventory("all")}
-            className="h-11 px-3.5 rounded-xl bg-tertiary-container border border-tertiary/35 text-on-tertiary-container hover:bg-tertiary-fixed-dim/65 shadow-xs flex items-center justify-center gap-1.5 font-semibold text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-11 px-3 sm:px-3.5 rounded-xl bg-tertiary-container border border-tertiary/35 text-on-tertiary-container hover:bg-tertiary-fixed-dim/65 shadow-xs flex items-center justify-center gap-1.5 font-semibold text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <span className="material-symbols-outlined text-[19px]">
               inventory_2
@@ -196,15 +198,23 @@ export const DashboardView = memo(function DashboardView({
           </button>
         </div>
 
-        <div className="lg:col-span-7 bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-4 min-w-0">
+        <div className="lg:col-span-7 bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-4 min-w-0 flex-1">
             <div className="min-w-0">
               <p className="text-[11px] text-on-surface-variant">
                 สต็อกรวมทั้งร้าน
               </p>
-              <p className="text-[15px] font-bold text-on-surface tabular-nums">
+              <p className="text-[13.5px] sm:text-[15px] font-bold text-on-surface tabular-nums truncate">
                 {totalUnits.toLocaleString()} ชิ้น · {products.length} รายการ ·{" "}
                 {categories.length} หมวด
+              </p>
+              <p className="sm:hidden text-[10.5px] text-on-surface-variant inline-flex items-center gap-1 mt-0.5 tabular-nums">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isRealtimeActive ? "bg-[#16a34a]" : "bg-outline-variant"
+                  }`}
+                />
+                <span className="truncate">อัปเดต {lastSyncedLabel}</span>
               </p>
             </div>
             <div className="h-7 w-px bg-surface-container hidden sm:block" />
@@ -236,7 +246,7 @@ export const DashboardView = memo(function DashboardView({
           <button
             type="button"
             onClick={handleSyncClick}
-            className="shrink-0 h-9 px-3 rounded-lg bg-secondary-container hover:bg-secondary-fixed-dim/75 border border-secondary/30 text-on-secondary-container text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+            className="shrink-0 h-10 sm:h-9 px-3 rounded-lg bg-secondary-container hover:bg-secondary-fixed-dim/75 border border-secondary/30 text-on-secondary-container text-[12px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
           >
             <span
               className={`material-symbols-outlined text-[15px] ${
@@ -245,7 +255,8 @@ export const DashboardView = memo(function DashboardView({
             >
               sync
             </span>
-            <span>ซิงก์สดทันที</span>
+            <span className="sm:hidden">ซิงก์</span>
+            <span className="hidden sm:inline">ซิงก์สดทันที</span>
           </button>
         </div>
       </div>

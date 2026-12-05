@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Customer, Order, OrderStatus, ProductItem, RoleMode } from "../types";
 import { LIMITS } from "../services/firestoreService";
 import { resolveOrderItemImage } from "../utils/orderItemImage";
@@ -271,6 +271,7 @@ export const CustomersView = memo(function CustomersView({
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const customerDetailRef = useRef<HTMLDivElement | null>(null);
 
   const customerStats = useMemo(() => {
     const map = new Map<
@@ -387,17 +388,13 @@ export const CustomersView = memo(function CustomersView({
   return (
     <div className="flex flex-col gap-5">
       {/* Top-of-Page Real-Time Customer Search Bar */}
-      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-xl p-2 shadow-xs">
+      <div className="bg-surface-container-lowest border border-outline-variant/45 rounded-2xl p-2 shadow-xs">
         <div
           role="search"
           aria-label="ค้นหาลูกค้าด้วยชื่อ เบอร์โทร LINE ID อีเมล หรือที่อยู่"
-          className="relative flex items-center bg-surface-container-low/80 rounded-xl border border-outline-variant/55 px-3.5 h-11 transition-all focus-within:bg-surface-container-lowest focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20"
+          className="relative flex items-center bg-white rounded-xl border-2 border-primary/55 hover:border-primary/80 px-3.5 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] transition-all focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
         >
-          <span
-            className={`material-symbols-outlined text-[20px] mr-2 transition-colors ${
-              search.trim() ? "text-primary" : "text-on-surface-variant"
-            }`}
-          >
+          <span className="material-symbols-outlined text-[20px] mr-2 text-primary shrink-0">
             search
           </span>
           <input
@@ -407,7 +404,7 @@ export const CustomersView = memo(function CustomersView({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, LINE ID, อีเมล หรือที่อยู่..."
-            className="w-full bg-transparent text-[13.5px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none"
+            className="w-full min-w-0 bg-transparent text-[14px] font-medium text-on-surface placeholder:text-on-surface-variant/85 focus:outline-none"
           />
           {search.trim() && (
             <div className="flex items-center gap-1.5 shrink-0 ml-2">
@@ -458,32 +455,32 @@ export const CustomersView = memo(function CustomersView({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-3 gap-2.5 md:gap-4">
-        <div className="p-3.5 md:p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/50 shadow-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 md:gap-4">
+        <div className="p-3 sm:p-3.5 md:p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/50 shadow-xs">
           <p className="text-[11px] md:text-[12px] font-medium text-on-surface-variant">
             ลูกค้าทั้งหมด
           </p>
-          <p className="text-[22px] md:text-[26px] font-bold text-primary tabular-nums mt-0.5">
+          <p className="text-[20px] sm:text-[22px] md:text-[26px] font-bold text-primary tabular-nums mt-0.5">
             {customers.length}
             <span className="text-[12px] font-medium text-on-surface-variant ml-1">
               ราย
             </span>
           </p>
         </div>
-        <div className="p-3.5 md:p-4 rounded-2xl bg-secondary-container/60 border border-secondary/35 shadow-xs">
+        <div className="p-3 sm:p-3.5 md:p-4 rounded-2xl bg-secondary-container/60 border border-secondary/35 shadow-xs">
           <p className="text-[11px] md:text-[12px] font-medium text-on-secondary-container">
             มีประวัติสั่งซื้อ
           </p>
-          <p className="text-[22px] md:text-[26px] font-bold text-on-secondary-container tabular-nums mt-0.5">
+          <p className="text-[20px] sm:text-[22px] md:text-[26px] font-bold text-on-secondary-container tabular-nums mt-0.5">
             {activeOrderingCustomersCount}
             <span className="text-[12px] font-medium opacity-80 ml-1">ราย</span>
           </p>
         </div>
-        <div className="p-3.5 md:p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/50 shadow-xs">
-          <p className="text-[11px] md:text-[12px] font-medium text-on-surface-variant">
+        <div className="col-span-2 sm:col-span-1 p-3 sm:p-3.5 md:p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/50 shadow-xs flex sm:block items-center justify-between gap-2">
+          <p className="text-[11.5px] md:text-[12px] font-medium text-on-surface-variant">
             ยอดซื้อสะสมรวม
           </p>
-          <p className="text-[20px] md:text-[26px] font-bold text-on-surface tabular-nums mt-0.5 truncate">
+          <p className="text-[20px] md:text-[26px] font-bold text-on-surface tabular-nums sm:mt-0.5 truncate">
             ฿{totalCustomersRevenue.toLocaleString()}
           </p>
         </div>
@@ -548,8 +545,8 @@ export const CustomersView = memo(function CustomersView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4 items-start">
-          {/* Left Column: Customer List */}
-          <div className="flex flex-col gap-2 max-h-[640px] overflow-y-auto pr-0.5">
+          {/* Left Column: Customer List (avoid nested scroll trap on mobile) */}
+          <div className="flex flex-col gap-2 lg:max-h-[640px] lg:overflow-y-auto lg:pr-0.5">
             {filteredCustomers.length === 0 ? (
               <div className="p-6 rounded-2xl bg-surface-container-lowest border border-outline-variant/50 text-center text-[13px] text-on-surface-variant">
                 ไม่พบลูกค้าที่ตรงกับคำค้นหา "{search}"
@@ -572,6 +569,14 @@ export const CustomersView = memo(function CustomersView({
                     onClick={() => {
                       setSelectedId(customer.id);
                       setConfirmDeleteId(null);
+                      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                        requestAnimationFrame(() => {
+                          customerDetailRef.current?.scrollIntoView({
+                            behavior: "smooth",
+                            block: "start",
+                          });
+                        });
+                      }
                     }}
                     role="button"
                     tabIndex={0}
@@ -630,19 +635,79 @@ export const CustomersView = memo(function CustomersView({
                             ? customer.address
                             : `เพิ่มเมื่อ ${customer.createdAt}`}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onQuickCreateOrderForCustomer(customer);
-                        }}
-                        className="h-7 px-2.5 rounded-lg bg-secondary-container hover:bg-secondary hover:text-on-secondary text-on-secondary-container text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          add_shopping_cart
-                        </span>
-                        <span>สั่งซื้อ</span>
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {role === "owner" && (
+                          confirmDeleteId === customer.id ? (
+                            <div
+                              className="flex items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteCustomer(customer.id);
+                                  setConfirmDeleteId(null);
+                                  if (selectedId === customer.id) setSelectedId(null);
+                                }}
+                                className="h-7 px-2 rounded-lg bg-error text-on-error text-[10.5px] font-semibold cursor-pointer"
+                              >
+                                ยืนยันลบ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="h-7 px-1.5 rounded-lg bg-surface-container text-on-surface-variant text-[10.5px] cursor-pointer"
+                              >
+                                ยกเลิก
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                aria-label={`แก้ไขลูกค้า ${customer.name}`}
+                                title="แก้ไขข้อมูลลูกค้า"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingCustomer(customer);
+                                }}
+                                className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-primary-fixed/60 hover:bg-primary text-primary hover:text-on-primary flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[16px] sm:text-[15px]">
+                                  edit
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`ลบลูกค้า ${customer.name}`}
+                                title="ลบลูกค้านี้"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteId(customer.id);
+                                }}
+                                className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-error-container/50 hover:bg-error text-error hover:text-on-error flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[16px] sm:text-[15px]">
+                                  delete
+                                </span>
+                              </button>
+                            </>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickCreateOrderForCustomer(customer);
+                          }}
+                          className="h-9 sm:h-8 px-3 sm:px-2.5 rounded-lg bg-secondary-container hover:bg-secondary hover:text-on-secondary text-on-secondary-container text-[11.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">
+                            add_shopping_cart
+                          </span>
+                          <span>สั่งซื้อ</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -660,7 +725,7 @@ export const CustomersView = memo(function CustomersView({
 
           {/* Right Column: Selected Customer Profile & Order History */}
           {activeCustomer && (
-            <div className="flex flex-col gap-4">
+            <div ref={customerDetailRef} className="flex flex-col gap-4 scroll-mt-20">
               {/* Profile & Contact Card */}
               <div className="p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/60 shadow-xs flex flex-col gap-4">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3.5 border-b border-surface-container">

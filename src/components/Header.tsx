@@ -6,10 +6,12 @@ import {
   TabId,
 } from "../types";
 import { STORE_BRAND_NAME } from "../utils/i18n";
+import { getThumbnailImageUrl } from "../utils/image";
 
 interface HeaderProps {
   role: RoleMode;
   ownerName?: string;
+  storeLogoUrl?: string;
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
   onEnterStaffMode: () => void;
@@ -46,6 +48,7 @@ interface HeaderProps {
 
 export const Header = memo(function Header({
   role,
+  storeLogoUrl,
   activeTab,
   onTabChange,
   onEnterStaffMode,
@@ -192,20 +195,36 @@ export const Header = memo(function Header({
         className="h-[3px] w-full bg-[linear-gradient(90deg,#ff8fb8_0%,#ffb07c_25%,#ffe37a_50%,#85ccff_75%,#7ce0b5_100%)]"
         aria-hidden="true"
       />
-      <div className="h-14 xl:h-16 max-w-7xl mx-auto px-2.5 sm:px-4 flex items-center justify-between gap-2">
-        {/* Store Brand Name — two lines, always fully visible, never overlapped */}
-        <div className="flex items-center shrink-0">
+      <div className="h-14 xl:h-16 max-w-7xl mx-auto px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2">
+        {/* Store Logo + Brand Name — single line, clean and never overlapping right actions */}
+        <div className="flex items-center min-w-0 flex-1 xl:flex-initial">
           <button
             type="button"
             onClick={() => onTabChange("dashboard")}
-            className="flex flex-col items-start text-left leading-none cursor-pointer active:opacity-80 shrink-0"
+            className="flex items-center gap-1.5 sm:gap-2 text-left leading-none cursor-pointer active:opacity-80 min-w-0 max-w-full"
             aria-label={STORE_BRAND_NAME}
           >
-            <span className="text-[13.5px] sm:text-[15px] font-extrabold text-primary tracking-tight whitespace-nowrap">
-              ร้านจง
-            </span>
-            <span className="text-[10px] sm:text-[11px] font-bold text-on-surface-variant tracking-tight whitespace-nowrap mt-0.5">
-              Dénew Bag Store
+            <img
+              src={getThumbnailImageUrl(storeLogoUrl) || "/icon.svg"}
+              alt={STORE_BRAND_NAME}
+              width={32}
+              height={32}
+              decoding="async"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (!target.src.endsWith("/icon.svg")) {
+                  target.src = "/icon.svg";
+                }
+              }}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover border border-outline-variant/45 bg-white shadow-2xs shrink-0"
+            />
+            <span className="flex items-baseline gap-1 min-w-0 truncate">
+              <span className="text-[12.5px] sm:text-[15px] font-extrabold text-primary tracking-tight whitespace-nowrap shrink-0">
+                ร้านจง
+              </span>
+              <span className="text-[11px] sm:text-[13.5px] font-bold text-on-surface-variant tracking-tight whitespace-nowrap truncate">
+                Dénew Bag Store
+              </span>
             </span>
           </button>
         </div>
@@ -226,14 +245,14 @@ export const Header = memo(function Header({
               onClick={onOpenShareShopLink}
               aria-label="ลิงก์สั่งซื้อลูกค้า"
               title="แชร์ลิงก์ให้ลูกค้าสั่งซื้อสินค้า"
-              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
+              className="relative h-8 w-8 sm:w-auto sm:h-9 sm:px-2.5 rounded-full bg-[#e3f2ff] hover:bg-[#d1eaff] text-[#1755a3] border border-[#9fd0ff] flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
             >
               <span className="material-symbols-outlined text-[16px]">
                 storefront
               </span>
               <span className="hidden sm:inline whitespace-nowrap">ลิงก์ลูกค้า</span>
               <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                className={`absolute -top-0.5 -right-0.5 sm:static w-2 h-2 sm:w-1.5 sm:h-1.5 rounded-full shrink-0 ring-2 ring-white sm:ring-0 ${
                   shopEnabled ? "bg-[#16a34a]" : "bg-outline-variant"
                 }`}
               />
@@ -283,12 +302,13 @@ export const Header = memo(function Header({
               onClick={onEnterStaffMode}
               aria-label="โหมดเจ้าของร้าน — แตะเพื่อสลับเป็นพนักงาน"
               title="โหมดเจ้าของร้าน (แตะเพื่อสลับเป็นโหมดพนักงาน)"
-              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-primary-fixed text-on-primary-fixed hover:bg-primary hover:text-on-primary flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[10.5px] sm:text-[11px] font-bold whitespace-nowrap"
             >
-              <span className="material-symbols-outlined text-[16px]">
+              <span className="material-symbols-outlined text-[15px] sm:text-[16px]">
                 admin_panel_settings
               </span>
-              <span>เจ้าของร้าน</span>
+              <span className="sm:hidden">เจ้าของ</span>
+              <span className="hidden sm:inline">เจ้าของร้าน</span>
             </button>
           ) : (
             <button
@@ -296,9 +316,9 @@ export const Header = memo(function Header({
               onClick={onOpenOwnerLogin}
               aria-label="โหมดพนักงาน — แตะเพื่อเข้าเจ้าของร้าน"
               title="โหมดพนักงาน (แตะเพื่อเข้าโหมดเจ้าของร้าน)"
-              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary hover:text-on-secondary flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[10.5px] sm:text-[11px] font-bold whitespace-nowrap"
             >
-              <span className="material-symbols-outlined text-[16px]">badge</span>
+              <span className="material-symbols-outlined text-[15px] sm:text-[16px]">badge</span>
               <span>พนักงาน</span>
             </button>
           )}
@@ -347,7 +367,7 @@ export const Header = memo(function Header({
                 setOpenNoti(false);
                 setOpenAccount((prev) => !prev);
               }}
-              className="w-9 h-9 rounded-full overflow-hidden border-2 border-primary/40 hover:border-primary flex items-center justify-center bg-primary-fixed text-on-primary-fixed font-bold text-[13px] shrink-0 transition-all active:scale-95 cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden border-2 border-primary/40 hover:border-primary flex items-center justify-center bg-primary-fixed text-on-primary-fixed font-bold text-[12px] sm:text-[13px] shrink-0 transition-all active:scale-95 cursor-pointer"
             >
               <span>
                 {(cloudUserName || cloudUserEmail).charAt(0).toUpperCase()}
@@ -356,7 +376,7 @@ export const Header = memo(function Header({
           )}
 
           {openAccount && cloudUserEmail && (
-            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-full sm:mt-2 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3.5 z-50 space-y-3">
+            <div className="fixed sm:absolute right-3 sm:right-0 top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-full sm:mt-2 w-[calc(100vw-1.5rem)] sm:w-76 max-w-sm max-h-[75dvh] overflow-y-auto bg-surface-container-lowest rounded-2xl sm:rounded-xl shadow-md border border-outline-variant p-3.5 z-50 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-full overflow-hidden border border-outline-variant/60 bg-primary-fixed text-on-primary-fixed font-bold flex items-center justify-center shrink-0">
                   <span>

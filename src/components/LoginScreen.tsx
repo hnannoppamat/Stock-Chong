@@ -1,8 +1,10 @@
 import { FormEvent, useState } from "react";
 import { FIREBASE_AUTH_PROVIDERS_URL } from "../firebase";
 import { STORE_BRAND_NAME } from "../utils/i18n";
+import { getThumbnailImageUrl } from "../utils/image";
 
 interface LoginScreenProps {
+  storeLogoUrl?: string;
   isSigningIn: boolean;
   errorMessage: string | null;
   providerDisabled?: boolean;
@@ -16,6 +18,7 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({
+  storeLogoUrl,
   isSigningIn,
   errorMessage,
   providerDisabled = false,
@@ -78,20 +81,26 @@ export function LoginScreen({
       <div className="w-full max-w-sm bg-white rounded-3xl p-5 sm:p-6 shadow-[0_14px_40px_rgba(15,23,42,0.08)] border border-outline-variant/85 flex flex-col items-center text-center gap-4">
         <div className="flex flex-col items-center gap-2.5">
           <img
-            src="/icon.svg"
+            src={getThumbnailImageUrl(storeLogoUrl) || "/icon.svg"}
             alt={STORE_BRAND_NAME}
             width={64}
             height={64}
             loading="lazy"
             decoding="async"
-            className="w-16 h-16 rounded-2xl shadow-md border border-outline-variant/40"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.src.endsWith("/icon.svg")) {
+                target.src = "/icon.svg";
+              }
+            }}
+            className="w-16 h-16 rounded-2xl object-cover bg-white shadow-md border border-outline-variant/40"
           />
           <div>
-            <h1 className="flex flex-col items-center leading-tight tracking-tight">
-              <span className="text-[22px] font-extrabold text-primary">
+            <h1 className="flex items-baseline justify-center gap-1.5 leading-tight tracking-tight whitespace-nowrap">
+              <span className="text-[20px] sm:text-[22px] font-extrabold text-primary">
                 ร้านจง
               </span>
-              <span className="text-[15px] font-bold text-on-surface mt-0.5">
+              <span className="text-[15px] sm:text-[16px] font-bold text-on-surface">
                 Dénew Bag Store
               </span>
             </h1>
