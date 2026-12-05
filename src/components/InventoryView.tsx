@@ -1,6 +1,7 @@
 import {
   memo,
   ReactNode,
+  useCallback,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -8,7 +9,9 @@ import {
   useState,
 } from "react";
 import { Order, ProductItem, RoleMode } from "../types";
+import { matchesColorSearchQuery } from "../utils/colorTranslation";
 import { exportStockAndSalesReportCsv } from "../utils/csvExport";
+import { compressPhotoToDataUrl, getThumbnailImageUrl } from "../utils/image";
 import {
   resolveProductDisplayImage,
   resolveProductHighResImage,
@@ -158,6 +161,110 @@ export const InventoryView = memo(function InventoryView({
   const [bulkTargetCategory, setBulkTargetCategory] = useState<string>("");
   const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[] | null>(null);
+
+  // Staff visual photo search states (for finding SKU & similar styles from customer LINE photos)
+  const photoSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [photoColorHint, setPhotoColorHint] = useState<string>("");
+  const [photoSearching, setPhotoSearching] = useState<boolean>(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
+  const [photoSummary, setPhotoSummary] = useState<string | null>(null);
+  const [photoDetectedSku, setPhotoDetectedSku] = useState<string | null>(null);
+
+  const runStaffVisualSearch = useCallback(
+    async (imageDataUrl: string, colorHint: string) => {
+      if (products.length === 0) return;
+      setPhotoSearching(true);
+      setPhotoError(null);
+      try {
+        const compactCatalog = products.slice(0, 300).map((p) => {
+          const rawImg = p.thumbUrl || p.mediumUrl || p.imageUrl || p.image || "";
+          return {
+            id: p.id,
+            sku: p.sku,
+            name: p.name,
+            category: p.category,
+            colors: (p.colors || []).map((c) => c.name).slice(0, 12),
+            thumbUrl: rawImg ? getThumbnailImageUrl(rawImg) : "",
+          };
+        });
+        const res = await fetch("/api/public-shop/visual-search", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "DenewStock",
+          },
+          body: JSON.stringify({
+            imageDataUrl,
+            colorHint: colorHint.trim().slice(0, 60),
+            catalog: compactCatalog,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          summaryTh?: string;
+          detectedColorTh?: string;
+          detectedSku?: string;
+          matchedProductIds?: string[];
+        };
+        if (!res.ok || !data.ok) {
+          setPhotoError(
+            data.error || "ไม่สามารถค้นหาจากรูปถ่ายได้ชั่วคราว กรุณาลองใหม่"
+          );
+          setPhotoMatchIds(null);
+          return;
+        }
+        const matchedIds = Array.isArray(data.matchedProductIds)
+          ? data.matchedProductIds.filter((id): id is string => typeof id === "string")
+          : [];
+        setPhotoMatchIds(matchedIds);
+        setPhotoSummary(data.summaryTh || null);
+        setPhotoDetectedSku(
+          data.detectedSku && data.detectedSku.trim()
+            ? data.detectedSku.trim()
+            : null
+        );
+        if (!colorHint.trim() && data.detectedColorTh?.trim()) {
+          setPhotoColorHint(data.detectedColorTh.trim());
+        }
+        setCurrentPage(1);
+      } catch {
+        setPhotoError("เชื่อมต่อระบบค้นหาด้วยรูปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
+      } finally {
+        setPhotoSearching(false);
+      }
+    },
+    [products]
+  );
+
+  const handleStaffPhotoPicked = async (file: File | null | undefined) => {
+    if (!file) return;
+    setPhotoError(null);
+    setPhotoSearching(true);
+    try {
+      const dataUrl = await compressPhotoToDataUrl(file, 640, 0.78);
+      setPhotoPreviewUrl(dataUrl);
+      await runStaffVisualSearch(dataUrl, photoColorHint);
+    } catch {
+      setPhotoSearching(false);
+      setPhotoError("ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองเลือกรูปใหม่");
+    }
+  };
+
+  const clearStaffPhotoSearch = () => {
+    setPhotoPreviewUrl(null);
+    setPhotoMatchIds(null);
+    setPhotoSummary(null);
+    setPhotoDetectedSku(null);
+    setPhotoError(null);
+    setPhotoSearching(false);
+    setPhotoColorHint("");
+    if (photoSearchInputRef.current) {
+      photoSearchInputRef.current.value = "";
+    }
+  };
 
   const openProductLightbox = (product: ProductItem) => {
     const items: LightboxImageItem[] = [];
@@ -363,13 +470,55 @@ export const InventoryView = memo(function InventoryView({
     const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
     const normalizedQuery = normalizeSkuText(trimmed);
 
+    // When staff searches by customer photo, rank closest & similar products across all categories
+    if (photoMatchIds !== null) {
+      const byId = new Map(products.map((p) => [p.id, p]));
+      const ranked: ProductItem[] = [];
+      for (const id of photoMatchIds) {
+        const p = byId.get(id);
+        if (!p) continue;
+        if (
+          selectedCategory !== "ทั้งหมด" &&
+          p.category.trim() !== selectedCategory.trim()
+        ) {
+          continue;
+        }
+        const matchesStock =
+          stockFilter === "all"
+            ? true
+            : stockFilter === "low"
+              ? p.stock < p.lowThreshold
+              : stockFilter === "out"
+                ? p.stock <= 0
+                : p.stock >= p.lowThreshold;
+        if (!matchesStock) continue;
+        if (tokens.length > 0) {
+          const nameLower = p.name.toLowerCase();
+          const skuLower = p.sku.toLowerCase();
+          const normalizedSku = normalizeSkuText(p.sku);
+          const categoryLower = p.category.toLowerCase();
+          const matchesText =
+            (normalizedQuery.length > 0 && normalizedSku.includes(normalizedQuery)) ||
+            tokens.every(
+              (token) =>
+                nameLower.includes(token) ||
+                skuLower.includes(token) ||
+                categoryLower.includes(token) ||
+                (p.colors ?? []).some((c) => matchesColorSearchQuery(c.name, token))
+            );
+          if (!matchesText) continue;
+        }
+        ranked.push(p);
+      }
+      return ranked;
+    }
+
     const list = categoryScopedProducts.filter((p) => {
       const nameLower = p.name.toLowerCase();
       const skuLower = p.sku.toLowerCase();
       const normalizedSku = normalizeSkuText(p.sku);
       const categoryLower = p.category.toLowerCase();
       const addedByLower = (p.addedBy || "").toLowerCase();
-      const colorNamesLower = (p.colors ?? []).map((c) => c.name.toLowerCase());
 
       const matchesSearch =
         tokens.length === 0 ||
@@ -383,7 +532,7 @@ export const InventoryView = memo(function InventoryView({
               normalizedSku.includes(normalizedToken)) ||
             categoryLower.includes(token) ||
             addedByLower.includes(token) ||
-            colorNamesLower.some((c) => c.includes(token))
+            (p.colors ?? []).some((c) => matchesColorSearchQuery(c.name, token))
           );
         });
 
@@ -417,11 +566,19 @@ export const InventoryView = memo(function InventoryView({
           return 0;
       }
     });
-  }, [categoryScopedProducts, deferredSearchQuery, stockFilter, sortMode]);
+  }, [
+    products,
+    categoryScopedProducts,
+    selectedCategory,
+    deferredSearchQuery,
+    stockFilter,
+    sortMode,
+    photoMatchIds,
+  ]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearchQuery, selectedCategory, stockFilter, sortMode]);
+  }, [deferredSearchQuery, selectedCategory, stockFilter, sortMode, photoMatchIds]);
 
   const totalPages = Math.max(
     1,
@@ -807,6 +964,33 @@ export const InventoryView = memo(function InventoryView({
                 /
               </kbd>
             )}
+            <input
+              ref={photoSearchInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                void handleStaffPhotoPicked(picked);
+                e.currentTarget.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => photoSearchInputRef.current?.click()}
+              disabled={photoSearching}
+              title="อัปโหลดรูปจากลูกค้าเพื่อหารหัส SKU และรุ่นใกล้เคียง"
+              className="ml-1.5 h-8 px-2.5 rounded-lg bg-primary-fixed hover:bg-primary/20 text-on-primary-fixed text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              <span
+                className={`material-symbols-outlined text-[16px] ${
+                  photoSearching ? "animate-spin" : ""
+                }`}
+              >
+                {photoSearching ? "progress_activity" : "photo_camera"}
+              </span>
+              <span className="hidden xs:inline sm:inline">ค้นหาด้วยรูป</span>
+            </button>
           </div>
 
           {/* Icon-Only Quick Filter & Sort Button */}
@@ -955,6 +1139,86 @@ export const InventoryView = memo(function InventoryView({
             )}
           </div>
         </div>
+
+        {/* Staff Visual Photo Search Result Banner */}
+        {(photoPreviewUrl || photoSearching || photoError) && (
+          <div className="rounded-xl bg-primary-fixed/30 border border-primary/40 p-2.5 flex items-start gap-2.5">
+            {photoPreviewUrl && (
+              <img
+                src={photoPreviewUrl}
+                alt="รูปที่ใช้ค้นหา"
+                className="w-14 h-14 rounded-lg object-cover border border-outline-variant/45 bg-white shrink-0"
+              />
+            )}
+            <div className="flex-1 min-w-0 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-bold text-on-surface flex items-center gap-1 min-w-0">
+                  <span className="material-symbols-outlined text-[16px] text-primary shrink-0">
+                    auto_awesome
+                  </span>
+                  <span className="truncate">
+                    {photoSearching
+                      ? "กำลังเทียบสินค้าจากรูปถ่าย..."
+                      : `พบสินค้าตรง/ใกล้เคียง ${filteredProducts.length} รุ่น`}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={clearStaffPhotoSearch}
+                  className="h-7 px-2 rounded-lg bg-white border border-outline-variant/55 text-[11px] font-semibold text-on-surface-variant hover:text-error flex items-center gap-0.5 cursor-pointer shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[14px]">
+                    close
+                  </span>
+                  <span>ล้างรูป</span>
+                </button>
+              </div>
+
+              {(photoSummary || photoDetectedSku) && !photoSearching && (
+                <p className="text-[11.5px] text-on-surface-variant leading-snug">
+                  {photoSummary || ""}
+                  {photoDetectedSku ? ` · รหัสในรูป: ${photoDetectedSku}` : ""}
+                </p>
+              )}
+              {photoError && (
+                <p className="text-[11.5px] font-semibold text-error">
+                  {photoError}
+                </p>
+              )}
+
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <div className="flex-1 flex items-center gap-1.5 h-8 px-2 rounded-lg bg-white border border-outline-variant/60 focus-within:border-primary">
+                  <span className="material-symbols-outlined text-[15px] text-primary shrink-0">
+                    palette
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={photoColorHint}
+                    onChange={(e) => setPhotoColorHint(e.target.value)}
+                    placeholder="ระบุสีเพิ่มเติม เช่น ชมพู, ดำ, ครีม..."
+                    className="w-full min-w-0 bg-transparent text-[12px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none"
+                  />
+                </div>
+                {photoPreviewUrl && (
+                  <button
+                    type="button"
+                    disabled={photoSearching}
+                    onClick={() =>
+                      void runStaffVisualSearch(photoPreviewUrl, photoColorHint)
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[11.5px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">
+                      search
+                    </span>
+                    <span>ค้นหาซ้ำ</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Row 2: Slim Single-Line Category Tabs (All vs Pick Category Dropdown) + Compact Actions */}
         <div className="flex items-center justify-between gap-2">

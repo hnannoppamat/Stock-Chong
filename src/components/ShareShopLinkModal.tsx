@@ -34,8 +34,14 @@ export function ShareShopLinkModal({
   onNotify,
   onClose,
 }: ShareShopLinkModalProps) {
-  const shopUrl = buildShopOrderUrl(shopToken);
-  const shareMessage = buildShopShareMessage(storeName, shopUrl);
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+
+  const shopUrl = buildShopOrderUrl(shopToken, selectedCategories);
+  const shareMessage = buildShopShareMessage(
+    storeName,
+    shopUrl,
+    selectedCategories
+  );
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
@@ -43,7 +49,27 @@ export function ShareShopLinkModal({
   const [showPreview, setShowPreview] = useState(false);
   const [confirmRegenerate, setConfirmRegenerate] = useState(false);
 
-  const inStockCount = catalogPreview.products.filter((p) => p.stock > 0).length;
+  const availableCategories = Array.from(
+    new Set([
+      ...(catalogPreview.categories || []),
+      ...catalogPreview.products.map((p) => p.category).filter(Boolean),
+    ])
+  ).filter((c) => c && c.trim().length > 0);
+
+  const toggleCategory = (cat: string) => {
+    setSelectedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+
+  const filteredPreviewProducts =
+    selectedCategories.length > 0
+      ? catalogPreview.products.filter((p) =>
+          selectedCategories.includes(p.category)
+        )
+      : catalogPreview.products;
+
+  const inStockCount = filteredPreviewProducts.filter((p) => p.stock > 0).length;
 
   useEffect(() => {
     let active = true;
@@ -138,6 +164,7 @@ export function ShareShopLinkModal({
         <PublicShopOrderView
           shopToken={shopToken}
           initialCatalog={catalogPreview}
+          initialCategories={selectedCategories}
           isPreview
           onClosePreview={() => setShowPreview(false)}
         />
@@ -228,6 +255,79 @@ export function ShareShopLinkModal({
               />
             </button>
           </div>
+
+          {/* Multi-Category Share Filter (Curate links like เป้สีหวาน + เป้ผ้าเกาหลี + เป้นักเรียน) */}
+          {availableCategories.length > 0 && (
+            <div className="rounded-xl bg-surface-container-low/75 border border-outline-variant/45 p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-bold text-on-surface flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[17px] text-primary">
+                    category
+                  </span>
+                  <span>เลือกหมวดหมู่ที่จะส่งให้ลูกค้า (เลือกได้หลายหมวด)</span>
+                </span>
+                {selectedCategories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategories([])}
+                    className="text-[11px] font-semibold text-primary hover:underline cursor-pointer shrink-0"
+                  >
+                    แสดงทุกหมวด
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-on-surface-variant leading-snug">
+                {selectedCategories.length === 0
+                  ? "ตอนนี้ลิงก์จะแสดงสินค้าทุกหมวดในร้าน — แตะเลือกหลายหมวดด้านล่างหากต้องการส่งเฉพาะกลุ่มสินค้าให้ลูกค้าดู"
+                  : `ลิงก์นี้จะเปิดแสดงเฉพาะ ${selectedCategories.length} หมวดที่เลือก (${filteredPreviewProducts.length} รุ่น · พร้อมส่ง ${inStockCount} รุ่น)`}
+              </p>
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategories([])}
+                  className={`h-8 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
+                    selectedCategories.length === 0
+                      ? "bg-primary text-on-primary shadow-2xs"
+                      : "bg-white border border-outline-variant/55 text-on-surface-variant hover:border-primary/50"
+                  }`}
+                >
+                  <span>ทั้งหมด ({catalogPreview.products.length})</span>
+                </button>
+                {availableCategories.map((cat) => {
+                  const isSelected = selectedCategories.includes(cat);
+                  const countInCat = catalogPreview.products.filter(
+                    (p) => p.category === cat
+                  ).length;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => toggleCategory(cat)}
+                      className={`h-8 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
+                        isSelected
+                          ? "bg-primary text-on-primary shadow-2xs"
+                          : "bg-white border border-outline-variant/55 text-on-surface hover:border-primary/50"
+                      }`}
+                    >
+                      {isSelected && (
+                        <span className="material-symbols-outlined text-[14px]">
+                          check
+                        </span>
+                      )}
+                      <span>{cat}</span>
+                      <span
+                        className={`text-[10.5px] tabular-nums ${
+                          isSelected ? "opacity-90" : "text-on-surface-variant"
+                        }`}
+                      >
+                        ({countInCat})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Link Copy Box */}
           <div className="rounded-xl bg-[#ebf6ff]/70 border border-[#9fd0ff] p-3 flex flex-col gap-2">

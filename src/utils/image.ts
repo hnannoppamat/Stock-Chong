@@ -555,6 +555,26 @@ async function uploadDirectlyToImgbb(
   }
 }
 
+export async function compressPhotoToDataUrl(
+  file: File,
+  maxDimension = 640,
+  quality = 0.78
+): Promise<string> {
+  const blob = await prepareJpegForUpload(file, maxDimension, quality);
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.startsWith("data:")) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
+      }
+    };
+    reader.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function uploadPhoto(
   file: File,
   options?: {

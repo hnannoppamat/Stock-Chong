@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   IncomingShopOrder,
   PublicShopCatalog,
@@ -11,6 +11,14 @@ import {
   fetchPublicShopViaRest,
 } from "../utils/publicFirestoreRest";
 import {
+  matchesColorSearchQuery,
+  translateColorName,
+} from "../utils/colorTranslation";
+import {
+  compressPhotoToDataUrl,
+  getThumbnailImageUrl,
+} from "../utils/image";
+import {
   buildOrderShareUrl,
   generateOrderShareToken,
   isSafePublicImageUrl,
@@ -22,6 +30,7 @@ import {
 } from "../utils/promptpay";
 import {
   fetchPublicShopFromServer,
+  getShopCategoriesFromLocation,
   SHOP_SHARE_TITLE,
   submitCustomerOrderToServer,
 } from "../utils/shopOrderLink";
@@ -35,6 +44,7 @@ const SHOP_PRODUCTS_PER_PAGE = 20;
 interface PublicShopOrderViewProps {
   shopToken: string;
   initialCatalog?: PublicShopCatalog | null;
+  initialCategories?: string[];
   isPreview?: boolean;
   onClosePreview?: () => void;
 }
@@ -172,6 +182,7 @@ const SHIPPING_CHOICES: {
 export function PublicShopOrderView({
   shopToken,
   initialCatalog = null,
+  initialCategories,
   isPreview = false,
   onClosePreview,
 }: PublicShopOrderViewProps) {
@@ -184,16 +195,35 @@ export function PublicShopOrderView({
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(() => {
+    if (Array.isArray(initialCategories) && initialCategories.length > 0) {
+      return initialCategories;
+    }
+    return isPreview ? [] : getShopCategoriesFromLocation();
+  });
   const [inStockOnly, setInStockOnly] = useState<boolean>(true);
   const [selectedColorByProduct, setSelectedColorByProduct] = useState<
     Record<string, string>
   >({});
 
+  // Visual photo search + color hint state
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [photoColorInput, setPhotoColorInput] = useState<string>("");
+  const [photoSearching, setPhotoSearching] = useState<boolean>(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
+  const [photoSummary, setPhotoSummary] = useState<{
+    th: string;
+    zh: string;
+  } | null>(null);
+  const [photoDetectedSku, setPhotoDetectedSku] = useState<string | null>(null);
+
   // Product detail popup state
   const [activeProductModal, setActiveProductModal] =
     useState<PublicShopProduct | null>(null);
   const [modalQty, setModalQty] = useState<number>(1);
+  const [customColorInput, setCustomColorInput] = useState<string>("");
   const [addedToast, setAddedToast] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>(() =>
@@ -231,10 +261,7 @@ export function PublicShopOrderView({
                   item.colorName!.trim().toLowerCase()
               )
             : undefined;
-        if (item.colorName && prod.colors && prod.colors.length > 0 && !matchedColor) {
-          changed = true;
-          continue;
-        }
+        // Preserve customer-typed custom colors instead of dropping cart item when not in preset colors
         const liveMaxStock = getEffectiveStock(prod, matchedColor);
         if (liveMaxStock <= 0) {
           changed = true;
@@ -424,20 +451,192 @@ export function PublicShopOrderView({
     return Array.from(new Set([...catalog.categories, ...fromProducts]));
   }, [catalog]);
 
+  const runVisualSearch = useCallback(
+    async (imageDataUrl: string, colorHint: string) => {
+      if (!catalog || catalog.products.length === 0) return;
+      setPhotoSearching(true);
+      setPhotoError(null);
+      try {
+        const compactCatalog = catalog.products.slice(0, 300).map((p) => {
+          const rawImg = p.thumbUrl || p.mediumUrl || p.imageUrl || p.image || "";
+          return {
+            id: p.id,
+            sku: p.sku,
+            name: p.name,
+            category: p.category,
+            colors: (p.colors || []).map((c) => c.name).slice(0, 12),
+            thumbUrl: rawImg ? getThumbnailImageUrl(rawImg) : "",
+          };
+        });
+
+        const res = await fetch("/api/public-shop/visual-search", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "DenewStock",
+          },
+          body: JSON.stringify({
+            imageDataUrl,
+            colorHint: colorHint.trim().slice(0, 60),
+            catalog: compactCatalog,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          summaryTh?: string;
+          summaryZh?: string;
+          detectedColorTh?: string;
+          detectedColorZh?: string;
+          detectedSku?: string;
+          matchedProductIds?: string[];
+        };
+        if (!res.ok || !data.ok) {
+          setPhotoError(
+            data.error ||
+              t(
+                "ไม่สามารถค้นหาจากรูปถ่ายได้ชั่วคราว กรุณาลองใหม่อีกครั้ง",
+                "暂时无法识图搜款，请稍后再试"
+              )
+          );
+          setPhotoMatchIds(null);
+          return;
+        }
+
+        const matchedIds = Array.isArray(data.matchedProductIds)
+          ? data.matchedProductIds.filter((id): id is string => typeof id === "string")
+          : [];
+        setPhotoMatchIds(matchedIds);
+        setPhotoSummary({
+          th: data.summaryTh || "",
+          zh: data.summaryZh || "",
+        });
+        setPhotoDetectedSku(
+          data.detectedSku && data.detectedSku.trim()
+            ? data.detectedSku.trim()
+            : null
+        );
+        if (!colorHint.trim()) {
+          const detectedColor =
+            lang === "zh"
+              ? data.detectedColorZh || data.detectedColorTh || ""
+              : data.detectedColorTh || data.detectedColorZh || "";
+          if (detectedColor.trim()) {
+            setPhotoColorInput(detectedColor.trim());
+          }
+        }
+        setCurrentPage(1);
+      } catch {
+        setPhotoError(
+          t(
+            "เชื่อมต่อระบบค้นหาด้วยรูปไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่",
+            "网络连接失败，请检查网络后重试"
+          )
+        );
+      } finally {
+        setPhotoSearching(false);
+      }
+    },
+    [catalog, lang, t]
+  );
+
+  const handlePhotoFilePicked = async (file: File | null | undefined) => {
+    if (!file) return;
+    setPhotoError(null);
+    setPhotoSearching(true);
+    try {
+      const dataUrl = await compressPhotoToDataUrl(file, 640, 0.78);
+      setPhotoPreviewUrl(dataUrl);
+      await runVisualSearch(dataUrl, photoColorInput);
+    } catch {
+      setPhotoSearching(false);
+      setPhotoError(
+        t(
+          "ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองเลือกรูปใหม่อีกครั้ง",
+          "无法读取图片文件，请重新选择图片"
+        )
+      );
+    }
+  };
+
+  const clearPhotoSearch = () => {
+    setPhotoPreviewUrl(null);
+    setPhotoMatchIds(null);
+    setPhotoSummary(null);
+    setPhotoDetectedSku(null);
+    setPhotoError(null);
+    setPhotoSearching(false);
+    if (photoInputRef.current) {
+      photoInputRef.current.value = "";
+    }
+  };
+
+  const toggleCategoryFilter = (cat: string) => {
+    setSelectedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState(1);
+
+  const photoMatchRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (photoMatchIds) {
+      photoMatchIds.forEach((id, idx) => {
+        if (!map.has(id)) map.set(id, idx);
+      });
+    }
+    return map;
+  }, [photoMatchIds]);
 
   const filteredProducts = useMemo(() => {
     if (!catalog) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
+
+    // When visual photo search has results, rank exact & similar matches in AI similarity order
+    if (photoMatchIds !== null) {
+      const byId = new Map(catalog.products.map((p) => [p.id, p]));
+      const ranked: PublicShopProduct[] = [];
+      for (const id of photoMatchIds) {
+        const prod = byId.get(id);
+        if (!prod) continue;
+        if (inStockOnly && prod.stock <= 0) continue;
+        if (
+          selectedCategories.length > 0 &&
+          !selectedCategories.includes(prod.category)
+        ) {
+          continue;
+        }
+        if (q) {
+          const colorMatch = prod.colors?.some((c) =>
+            matchesColorSearchQuery(c.name, q)
+          );
+          if (
+            !prod.name.toLowerCase().includes(q) &&
+            !prod.sku.toLowerCase().includes(q) &&
+            !prod.category.toLowerCase().includes(q) &&
+            !colorMatch
+          ) {
+            continue;
+          }
+        }
+        ranked.push(prod);
+      }
+      return ranked;
+    }
+
     return catalog.products.filter((p) => {
       if (inStockOnly && p.stock <= 0) return false;
-      if (selectedCategory !== "all" && p.category !== selectedCategory) {
+      if (
+        selectedCategories.length > 0 &&
+        !selectedCategories.includes(p.category)
+      ) {
         return false;
       }
       if (!q) return true;
       const colorMatch = p.colors?.some((c) =>
-        c.name.toLowerCase().includes(q)
+        matchesColorSearchQuery(c.name, q)
       );
       return (
         p.name.toLowerCase().includes(q) ||
@@ -446,11 +645,17 @@ export function PublicShopOrderView({
         Boolean(colorMatch)
       );
     });
-  }, [catalog, deferredSearchQuery, selectedCategory, inStockOnly]);
+  }, [
+    catalog,
+    deferredSearchQuery,
+    selectedCategories,
+    inStockOnly,
+    photoMatchIds,
+  ]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearchQuery, selectedCategory, inStockOnly]);
+  }, [deferredSearchQuery, selectedCategories, inStockOnly, photoMatchIds]);
 
   const totalShopPages = Math.max(
     1,
@@ -542,6 +747,24 @@ export function PublicShopOrderView({
   const openProductPopup = (product: PublicShopProduct) => {
     setActiveProductModal(product);
     setModalQty(1);
+    // Pre-fill custom color input from customer's photo search color hint if it doesn't match a preset
+    const hint = photoColorInput.trim();
+    if (hint && product.colors && product.colors.length > 0) {
+      const matched = product.colors.find((c) =>
+        matchesColorSearchQuery(c.name, hint)
+      );
+      if (matched) {
+        setSelectedColorByProduct((prev) => ({
+          ...prev,
+          [product.id]: matched.name,
+        }));
+        setCustomColorInput("");
+      } else {
+        setCustomColorInput(hint.slice(0, 40));
+      }
+    } else {
+      setCustomColorInput(hint.slice(0, 40));
+    }
   };
 
   const handleUpdateCartQty = (key: string, delta: number) => {
@@ -928,7 +1151,10 @@ export function PublicShopOrderView({
                                   backgroundColor: item.colorHex || "#94a3b8",
                                 }}
                               />
-                              <span>สี{item.colorName}</span>
+                              <span>
+                                {t("สี", "颜色")}
+                                {translateColorName(item.colorName, lang)}
+                              </span>
                             </span>
                           )}
                           <span>· x{item.quantity}</span>
@@ -1117,10 +1343,10 @@ export function PublicShopOrderView({
 
       {/* Main Catalog Area */}
       <main className="max-w-6xl mx-auto px-4 pt-4 flex flex-col gap-4">
-        {/* Search & Stock Filter Bar */}
+        {/* Search, Photo Visual Search & Stock Filter Bar */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="relative flex-1 flex items-center bg-white border-2 border-primary/55 hover:border-primary/80 rounded-xl px-3.5 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15 transition-all">
-            <span className="material-symbols-outlined text-[20px] text-primary mr-2 shrink-0">
+          <div className="relative flex-1 flex items-center bg-white border-2 border-primary/55 hover:border-primary/80 rounded-xl px-3 h-11 shadow-[0_2px_10px_rgba(201,77,127,0.12)] focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15 transition-all gap-1.5">
+            <span className="material-symbols-outlined text-[20px] text-primary shrink-0">
               search
             </span>
             <input
@@ -1138,13 +1364,40 @@ export function PublicShopOrderView({
                 type="button"
                 onClick={() => setSearchQuery("")}
                 aria-label={t("ล้างคำค้นหา", "清除搜索")}
-                className="w-7 h-7 rounded-lg text-on-surface-variant hover:bg-surface-container flex items-center justify-center cursor-pointer"
+                className="w-7 h-7 rounded-lg text-on-surface-variant hover:bg-surface-container flex items-center justify-center cursor-pointer shrink-0"
               >
                 <span className="material-symbols-outlined text-[16px]">
                   close
                 </span>
               </button>
             )}
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                void handlePhotoFilePicked(picked);
+                e.currentTarget.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={photoSearching}
+              title={t("ค้นหาสินค้าด้วยรูปถ่าย", "拍照或上传图片搜同款")}
+              className="h-8 px-2.5 rounded-lg bg-primary-fixed hover:bg-primary/20 text-on-primary-fixed text-[12px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              <span
+                className={`material-symbols-outlined text-[17px] ${
+                  photoSearching ? "animate-spin" : ""
+                }`}
+              >
+                {photoSearching ? "progress_activity" : "photo_camera"}
+              </span>
+              <span>{t("ค้นหาด้วยรูป", "拍照搜款")}</span>
+            </button>
           </div>
 
           <button
@@ -1167,41 +1420,163 @@ export function PublicShopOrderView({
           </button>
         </div>
 
-        {/* Category Filter Strip */}
+        {/* Visual Photo Search Result & Color Input Panel */}
+        {(photoPreviewUrl || photoSearching || photoError) && (
+          <div className="rounded-2xl bg-primary-fixed/30 border border-primary/40 p-3 flex flex-col gap-2.5">
+            <div className="flex items-start gap-3">
+              {photoPreviewUrl && (
+                <img
+                  src={photoPreviewUrl}
+                  alt={t("รูปที่ใช้ค้นหา", "搜索参考图")}
+                  className="w-16 h-16 rounded-xl object-cover border border-outline-variant/45 bg-white shrink-0"
+                />
+              )}
+              <div className="flex-1 min-w-0 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-bold text-on-surface flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[17px] text-primary">
+                      auto_awesome
+                    </span>
+                    <span>
+                      {photoSearching
+                        ? t("กำลังเทียบสินค้าจากรูปถ่าย...", "正在识图匹配同款与相似款...")
+                        : t(
+                            `ผลการค้นหาด้วยรูป (${filteredProducts.length} รุ่นใกล้เคียง)`,
+                            `识图匹配结果（共 ${filteredProducts.length} 款相似）`
+                          )}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearPhotoSearch}
+                    className="h-7 px-2.5 rounded-lg bg-white border border-outline-variant/55 text-[11.5px] font-semibold text-on-surface-variant hover:text-error flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      close
+                    </span>
+                    <span>{t("ล้างรูป", "清除")}</span>
+                  </button>
+                </div>
+
+                {photoSummary && (photoSummary.th || photoSummary.zh) && !photoSearching && (
+                  <p className="text-[12px] text-on-surface-variant leading-snug">
+                    {lang === "zh"
+                      ? photoSummary.zh || photoSummary.th
+                      : photoSummary.th || photoSummary.zh}
+                    {photoDetectedSku ? ` · SKU: ${photoDetectedSku}` : ""}
+                  </p>
+                )}
+
+                {photoError && (
+                  <p className="text-[12px] font-semibold text-error">
+                    {photoError}
+                  </p>
+                )}
+
+                {/* Desired Color Input alongside Photo Search */}
+                <div className="flex items-center gap-1.5 pt-1">
+                  <div className="flex-1 flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-white border border-outline-variant/60 focus-within:border-primary">
+                    <span className="material-symbols-outlined text-[16px] text-primary shrink-0">
+                      palette
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={photoColorInput}
+                      onChange={(e) => setPhotoColorInput(e.target.value)}
+                      placeholder={t(
+                        "ระบุสีที่ต้องการ เช่น ชมพู, ดำ, ครีม...",
+                        "填写想要的颜色，如粉色、黑色、米白色..."
+                      )}
+                      className="w-full min-w-0 bg-transparent text-[12.5px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none"
+                    />
+                  </div>
+                  {photoPreviewUrl && (
+                    <button
+                      type="button"
+                      disabled={photoSearching}
+                      onClick={() => void runVisualSearch(photoPreviewUrl, photoColorInput)}
+                      className="h-9 px-3 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[12px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">
+                        search
+                      </span>
+                      <span>{t("ค้นหาสีนี้", "按色重搜")}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Multi-Category Filter Strip (Tap multiple categories together, e.g. เป้สีหวาน + เป้ผ้าเกาหลี + เป้นักเรียน) */}
         {categories.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
-            <button
-              type="button"
-              onClick={() => setSelectedCategory("all")}
-              className={`h-9 px-3.5 rounded-lg text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors ${
-                selectedCategory === "all"
-                  ? "bg-primary text-on-primary shadow-xs"
-                  : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-              }`}
-            >
-              {t("ทั้งหมด", "全部")} ({catalog.products.filter((p) => !inStockOnly || p.stock > 0).length})
-            </button>
-            {categories.map((cat) => {
-              const count = catalog.products.filter(
-                (p) => p.category === cat && (!inStockOnly || p.stock > 0)
-              ).length;
-              if (count === 0 && selectedCategory !== cat) return null;
-              const active = selectedCategory === cat;
-              return (
+          <div className="flex flex-col gap-2">
+            {selectedCategories.length > 0 && (
+              <div className="rounded-xl bg-[#ebf6ff] border border-[#a8d4ff] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-[12px] text-[#144a8c] font-semibold min-w-0">
+                  <span className="material-symbols-outlined text-[16px] shrink-0">
+                    category
+                  </span>
+                  <span className="truncate">
+                    {t(
+                      `กำลังดู ${selectedCategories.length} หมวดที่เลือก: ${selectedCategories.join(" · ")}`,
+                      `已选 ${selectedCategories.length} 个分类：${selectedCategories.join(" · ")}`
+                    )}
+                  </span>
+                </div>
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`h-9 px-3.5 rounded-lg text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors ${
-                    active
-                      ? "bg-primary text-on-primary shadow-xs"
-                      : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-                  }`}
+                  onClick={() => setSelectedCategories([])}
+                  className="text-[11.5px] font-bold text-[#144a8c] underline hover:opacity-80 cursor-pointer shrink-0"
                 >
-                  {cat} ({count})
+                  {t("ดูสินค้าทุกหมวด", "查看全部分类")}
                 </button>
-              );
-            })}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+              <button
+                type="button"
+                onClick={() => setSelectedCategories([])}
+                className={`h-9 px-3.5 rounded-lg text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors ${
+                  selectedCategories.length === 0
+                    ? "bg-primary text-on-primary shadow-xs"
+                    : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                {t("ทั้งหมด", "全部")} ({catalog.products.filter((p) => !inStockOnly || p.stock > 0).length})
+              </button>
+              {categories.map((cat) => {
+                const count = catalog.products.filter(
+                  (p) => p.category === cat && (!inStockOnly || p.stock > 0)
+                ).length;
+                const active = selectedCategories.includes(cat);
+                if (count === 0 && !active) return null;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => toggleCategoryFilter(cat)}
+                    className={`h-9 px-3.5 rounded-lg text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors flex items-center gap-1 ${
+                      active
+                        ? "bg-primary text-on-primary shadow-xs"
+                        : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
+                    }`}
+                  >
+                    {active && (
+                      <span className="material-symbols-outlined text-[15px]">
+                        check
+                      </span>
+                    )}
+                    <span>
+                      {cat} ({count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -1212,22 +1587,29 @@ export function PublicShopOrderView({
               inventory_2
             </span>
             <p className="text-[15px] font-semibold text-on-surface">
-              ไม่พบสินค้าที่ตรงกับตัวกรอง
+              {t("ไม่พบสินค้าที่ตรงกับตัวกรอง", "未找到符合条件的商品")}
             </p>
             <p className="text-[12.5px] text-on-surface-variant">
-              ลองล้างคำค้นหาหรือเปลี่ยนหมวดหมู่เพื่อดูสินค้าพร้อมส่งทั้งหมดในคลัง
+              {t(
+                "ลองล้างคำค้นหา ล้างรูป หรือเปลี่ยนหมวดหมู่เพื่อดูสินค้าพร้อมส่งทั้งหมดในคลัง",
+                "请尝试清除搜索词、清除识图或切换分类查看全部现货"
+              )}
             </p>
-            {(searchQuery || selectedCategory !== "all" || inStockOnly) && (
+            {(searchQuery ||
+              selectedCategories.length > 0 ||
+              inStockOnly ||
+              photoMatchIds !== null) && (
               <button
                 type="button"
                 onClick={() => {
                   setSearchQuery("");
-                  setSelectedCategory("all");
+                  setSelectedCategories([]);
                   setInStockOnly(false);
+                  clearPhotoSearch();
                 }}
                 className="mt-1 h-9 px-4 rounded-xl bg-primary text-on-primary text-[12.5px] font-semibold cursor-pointer"
               >
-                ดูสินค้าทั้งหมด
+                {t("ดูสินค้าทั้งหมด", "查看全部商品")}
               </button>
             )}
           </div>
@@ -1257,6 +1639,7 @@ export function PublicShopOrderView({
               const qtyInCart = getCartQty(product.id, activeColor?.name);
               const isOutOfStock = effectiveStock <= 0;
 
+              const photoRank = photoMatchRankMap.get(product.id);
               return (
                 <article
                   key={product.id}
@@ -1274,6 +1657,19 @@ export function PublicShopOrderView({
                           isOutOfStock ? "opacity-55 grayscale-[30%]" : ""
                         }`}
                       />
+                      {typeof photoRank === "number" && (
+                        <span
+                          className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-bold shadow-xs ${
+                            photoRank < 3
+                              ? "bg-primary text-on-primary"
+                              : "bg-white/95 text-on-surface border border-outline-variant/50"
+                          }`}
+                        >
+                          {photoRank < 3
+                            ? t("ตรงกับรูป", "最相似")
+                            : t("รุ่นใกล้เคียง", "相似推荐")}
+                        </span>
+                      )}
                       {isOutOfStock && (
                         <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
                           <span className="px-2.5 py-1 rounded-lg bg-white/95 text-on-surface text-[11.5px] font-bold">
@@ -1326,7 +1722,9 @@ export function PublicShopOrderView({
                           <span className="text-[10.5px] text-on-surface-variant truncate">
                             {t("สีที่เลือก:", "已选颜色:")}{" "}
                             <strong className="text-on-surface">
-                              {activeColor?.name || "-"}
+                              {activeColor?.name
+                                ? translateColorName(activeColor.name, lang)
+                                : "-"}
                             </strong>
                           </span>
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -1334,11 +1732,15 @@ export function PublicShopOrderView({
                               const isSelected = activeColor?.name === c.name;
                               const colorOut =
                                 typeof c.stock === "number" && c.stock <= 0;
+                              const displayColorLabel = translateColorName(
+                                c.name,
+                                lang
+                              );
                               return (
                                 <button
                                   key={c.name}
                                   type="button"
-                                  title={`${c.name}${
+                                  title={`${displayColorLabel}${
                                     typeof c.stock === "number" && c.stock <= 5
                                       ? c.stock <= 0
                                         ? t(" (หมด)", " (缺货)")
@@ -1363,7 +1765,7 @@ export function PublicShopOrderView({
                                     style={{ backgroundColor: c.hex || "#94a3b8" }}
                                   />
                                   <span className="truncate max-w-[68px]">
-                                    {c.name}
+                                    {displayColorLabel}
                                   </span>
                                 </button>
                               );
@@ -1454,8 +1856,27 @@ export function PublicShopOrderView({
       {activeProductModal && (() => {
         const prod = activeProductModal;
         const activeColor = getSelectedColorForProduct(prod);
-        const effectiveStock = getEffectiveStock(prod, activeColor);
-        const existingQtyInCart = getCartQty(prod.id, activeColor?.name);
+        const trimmedCustomColor = customColorInput.trim().slice(0, 40);
+        const matchedCustomPreset =
+          trimmedCustomColor && prod.colors && prod.colors.length > 0
+            ? prod.colors.find(
+                (c) =>
+                  c.name.trim().toLowerCase() === trimmedCustomColor.toLowerCase() ||
+                  translateColorName(c.name, "zh").toLowerCase() ===
+                    trimmedCustomColor.toLowerCase()
+              )
+            : undefined;
+        const resolvedModalColor: PublicShopColorOption | undefined =
+          matchedCustomPreset
+            ? matchedCustomPreset
+            : trimmedCustomColor
+              ? { name: trimmedCustomColor, hex: "#94a3b8" }
+              : activeColor;
+        const effectiveStock = getEffectiveStock(
+          prod,
+          matchedCustomPreset || (trimmedCustomColor ? undefined : activeColor)
+        );
+        const existingQtyInCart = getCartQty(prod.id, resolvedModalColor?.name);
         const remainingAddable = Math.max(0, effectiveStock - existingQtyInCart);
         const isOut = effectiveStock <= 0;
         const modalImg =
@@ -1536,54 +1957,102 @@ export function PublicShopOrderView({
                   </div>
                 </div>
 
-                {/* Color Selection inside Popup */}
-                {prod.colors && prod.colors.length > 0 && (
-                  <div className="flex flex-col gap-2 pt-2 border-t border-surface-container">
-                    <div className="flex items-center justify-between text-[12px]">
-                      <span className="font-bold text-on-surface">
-                        {t("เลือกสีสินค้า", "选择颜色")}
+                {/* Color Selection + Custom Color Input inside Popup */}
+                <div className="flex flex-col gap-2 pt-2 border-t border-surface-container">
+                  {prod.colors && prod.colors.length > 0 && (
+                    <>
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-bold text-on-surface">
+                          {t("เลือกสีสินค้า", "选择颜色")}
+                        </span>
+                        <span className="font-semibold text-primary">
+                          {resolvedModalColor?.name
+                            ? translateColorName(resolvedModalColor.name, lang)
+                            : "-"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {prod.colors.map((c) => {
+                          const isSelected =
+                            !trimmedCustomColor && activeColor?.name === c.name;
+                          const colorOut =
+                            typeof c.stock === "number" && c.stock <= 0;
+                          const displayColor = translateColorName(c.name, lang);
+                          return (
+                            <button
+                              key={c.name}
+                              type="button"
+                              onClick={() => {
+                                setSelectedColorByProduct((prev) => ({
+                                  ...prev,
+                                  [prod.id]: c.name,
+                                }));
+                                setCustomColorInput("");
+                                setModalQty(1);
+                              }}
+                              className={`h-9 px-3 rounded-xl border text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                                isSelected
+                                  ? "border-primary bg-primary-fixed/60 text-on-surface ring-1 ring-primary/40"
+                                  : "border-outline-variant/60 bg-white text-on-surface-variant hover:border-primary/50"
+                              } ${colorOut ? "opacity-45 line-through" : ""}`}
+                            >
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
+                                style={{ backgroundColor: c.hex || "#94a3b8" }}
+                              />
+                              <span>{displayColor}</span>
+                              {typeof c.stock === "number" && c.stock <= 5 && (
+                                <span className="text-[10.5px] opacity-80 tabular-nums">
+                                  ({c.stock <= 0 ? t("หมด", "缺货") : c.stock})
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+
+                  {/* Custom color input so customers can type their desired color directly */}
+                  <div className="flex flex-col gap-1 pt-0.5">
+                    <label className="text-[11.5px] font-semibold text-on-surface-variant flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-primary">
+                        palette
                       </span>
-                      <span className="font-semibold text-primary">
-                        {activeColor?.name || "-"}
+                      <span>
+                        {t(
+                          "ระบุสีที่ต้องการ (กรอกเองได้)",
+                          "填写想要的颜色（可自定义）"
+                        )}
                       </span>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {prod.colors.map((c) => {
-                        const isSelected = activeColor?.name === c.name;
-                        const colorOut = typeof c.stock === "number" && c.stock <= 0;
-                        return (
-                          <button
-                            key={c.name}
-                            type="button"
-                            onClick={() => {
-                              setSelectedColorByProduct((prev) => ({
-                                ...prev,
-                                [prod.id]: c.name,
-                              }));
-                              setModalQty(1);
-                            }}
-                            className={`h-9 px-3 rounded-xl border text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-                              isSelected
-                                ? "border-primary bg-primary-fixed/60 text-on-surface ring-1 ring-primary/40"
-                                : "border-outline-variant/60 bg-white text-on-surface-variant hover:border-primary/50"
-                            } ${colorOut ? "opacity-45 line-through" : ""}`}
-                          >
-                            <span
-                              className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
-                              style={{ backgroundColor: c.hex || "#94a3b8" }}
-                            />
-                            <span>{c.name}</span>
-                            {typeof c.stock === "number" && c.stock <= 5 && (
-                              <span className="text-[10.5px] opacity-80 tabular-nums">
-                                ({c.stock <= 0 ? t("หมด", "缺货") : c.stock})
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={customColorInput}
+                        onChange={(e) => setCustomColorInput(e.target.value)}
+                        placeholder={t(
+                          "เช่น ชมพูอ่อน, ดำ, ขาว-ฟ้า หรือสีตามรูป...",
+                          "如浅粉色、黑色、蓝白色或按图颜色..."
+                        )}
+                        className="flex-1 h-9 px-3 rounded-xl bg-surface-container-low/70 border border-outline-variant/60 focus:border-primary focus:bg-white text-[13px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none"
+                      />
+                      {customColorInput && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomColorInput("")}
+                          aria-label={t("ล้างสีที่กรอก", "清除输入颜色")}
+                          className="w-9 h-9 rounded-xl bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">
+                            close
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
-                )}
+                </div>
 
                 {/* Quantity Selector */}
                 {!isOut && (
@@ -1634,12 +2103,15 @@ export function PublicShopOrderView({
                   type="button"
                   disabled={isOut || remainingAddable <= 0}
                   onClick={() => {
-                    handleAddToCart(prod, activeColor, safeQty);
+                    handleAddToCart(prod, resolvedModalColor, safeQty);
                     setActiveProductModal(null);
+                    const colorText = resolvedModalColor?.name
+                      ? ` (${translateColorName(resolvedModalColor.name, lang)})`
+                      : "";
                     setAddedToast(
                       t(
-                        `เพิ่ม ${prod.name}${activeColor?.name ? ` (${activeColor.name})` : ""} ×${safeQty} ลงตะกร้าแล้ว`,
-                        `已加入购物车：${prod.name}${activeColor?.name ? ` (${activeColor.name})` : ""} ×${safeQty}`
+                        `เพิ่ม ${prod.name}${colorText} ×${safeQty} ลงตะกร้าแล้ว`,
+                        `已加入购物车：${prod.name}${colorText} ×${safeQty}`
                       )
                     );
                     window.setTimeout(() => setAddedToast(null), 2200);
@@ -1778,7 +2250,13 @@ export function PublicShopOrderView({
                         </p>
                         <p className="text-[11px] text-on-surface-variant">
                           {item.sku}
-                          {item.colorName ? ` · ${t("สี", "颜色")}${item.colorName}` : ""} · ฿
+                          {item.colorName
+                            ? ` · ${t("สี", "颜色")}${translateColorName(
+                                item.colorName,
+                                lang
+                              )}`
+                            : ""}{" "}
+                          · ฿
                           {item.unitPriceThb.toLocaleString()}
                         </p>
                       </div>

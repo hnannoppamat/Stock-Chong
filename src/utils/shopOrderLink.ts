@@ -29,12 +29,57 @@ export function generateShopToken(): string {
   return token;
 }
 
-export function buildShopOrderUrl(shopToken: string): string {
+export function buildShopOrderUrl(
+  shopToken: string,
+  selectedCategories?: string[]
+): string {
+  const cleanCats = Array.isArray(selectedCategories)
+    ? Array.from(
+        new Set(
+          selectedCategories
+            .map((c) => (typeof c === "string" ? c.trim().slice(0, 80) : ""))
+            .filter((c) => c.length > 0)
+        )
+      ).slice(0, 20)
+    : [];
+
+  const params = new URLSearchParams();
+  params.set("shop", shopToken);
+  if (cleanCats.length > 0) {
+    params.set("cats", cleanCats.join(","));
+  }
+
   if (typeof window === "undefined") {
-    return `/?shop=${encodeURIComponent(shopToken)}`;
+    return `/?${params.toString()}`;
   }
   const origin = window.location.origin.replace(/\/$/, "");
-  return `${origin}/?shop=${encodeURIComponent(shopToken)}`;
+  return `${origin}/?${params.toString()}`;
+}
+
+export function getShopCategoriesFromLocation(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const params = new URLSearchParams(window.location.search);
+    let raw = params.get("cats")?.trim() || "";
+    if (!raw && window.location.hash) {
+      const hashStr = window.location.hash.replace(/^#/, "");
+      const hashParams = new URLSearchParams(
+        hashStr.startsWith("?") ? hashStr.slice(1) : hashStr
+      );
+      raw = hashParams.get("cats")?.trim() || "";
+    }
+    if (!raw) return [];
+    return Array.from(
+      new Set(
+        raw
+          .split(",")
+          .map((c) => c.trim().slice(0, 80))
+          .filter((c) => c.length > 0)
+      )
+    ).slice(0, 20);
+  } catch {
+    return [];
+  }
 }
 
 export function getShopTokenFromLocation(): string | null {
@@ -60,10 +105,18 @@ export const SHOP_SHARE_TITLE = "สั่งซื้อสินค้าร�
 
 export function buildShopShareMessage(
   _storeName: string,
-  shopUrl: string
+  shopUrl: string,
+  selectedCategories?: string[]
 ): string {
+  const cleanCats = Array.isArray(selectedCategories)
+    ? selectedCategories.map((c) => c.trim()).filter(Boolean)
+    : [];
+  const headerLine =
+    cleanCats.length > 0
+      ? `${SHOP_SHARE_TITLE} (${cleanCats.join(" · ")})`
+      : SHOP_SHARE_TITLE;
   return [
-    SHOP_SHARE_TITLE,
+    headerLine,
     `กดลิงก์ด้านล่างเพื่อเลือกสินค้า เช็กสีพร้อมส่ง และกดสั่งออเดอร์ได้ทันทีครับ/ค่ะ`,
     shopUrl,
   ].join("\n");

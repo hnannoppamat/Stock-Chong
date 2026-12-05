@@ -2276,7 +2276,7 @@ async function startServer() {
         colorHint
           ? `3. The customer also typed this desired color: "${colorHint}". Prioritize products matching this style and color.`
           : "3. Prioritize products whose style/category/SKU/color match the photo.",
-        "4. Return up to 12 most likely matching product IDs from the catalog list below, ranked from best match to least match. Only return IDs that appear verbatim in the catalog list.",
+        "4. Return up to 12 product IDs from the catalog list below: rank exact or closest visual matches FIRST, then include similar alternative styles from related categories (e.g., if the photo is a kids/school/pastel/Korean backpack, also include close alternatives across related backpack categories). Only return IDs that appear verbatim in the catalog list.",
         "",
         "STORE CATALOG:",
         catalogLines,
