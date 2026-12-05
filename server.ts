@@ -333,6 +333,8 @@ async function startServer() {
     }
   }
 
+  let imgbbDownUntilMs = 0;
+
   async function tryUploadToImgbb(
     buf: Buffer,
     name: string,
@@ -340,6 +342,9 @@ async function startServer() {
   ): Promise<{ url: string; thumbUrl: string } | null> {
     const apiKey = process.env.IMGBB_API_KEY?.trim();
     if (!apiKey) return null;
+    if (Date.now() < imgbbDownUntilMs) {
+      return null;
+    }
     try {
       const form = new FormData();
       const blob = new Blob([new Uint8Array(buf)], { type: mimeType });
@@ -350,10 +355,15 @@ async function startServer() {
         {
           method: "POST",
           body: form,
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(4500),
         }
       );
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if (res.status >= 500 || res.status === 429) {
+          imgbbDownUntilMs = Date.now() + 2 * 60_000;
+        }
+        return null;
+      }
       const json = (await res.json()) as {
         success?: boolean;
         data?: {
@@ -365,6 +375,7 @@ async function startServer() {
       };
       const fullUrl = json.data?.url || json.data?.display_url;
       if (typeof fullUrl === "string" && fullUrl.startsWith("https://")) {
+        imgbbDownUntilMs = 0;
         const candidateThumb =
           json.data?.medium?.url || json.data?.thumb?.url || fullUrl;
         const thumbUrl =
@@ -376,6 +387,8 @@ async function startServer() {
       }
       return null;
     } catch {
+      // ImgBB timed out or unreachable — skip ImgBB for 2 minutes so uploads fall back instantly
+      imgbbDownUntilMs = Date.now() + 2 * 60_000;
       return null;
     }
   }

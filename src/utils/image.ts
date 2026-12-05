@@ -404,12 +404,15 @@ export interface PhotoUploadResult {
   warningMessage?: string;
 }
 
+let directImgbbDownUntilMs = 0;
+
 async function uploadDirectlyToImgbb(
   compressedBlob: Blob,
   folder: string,
   apiKey: string
 ): Promise<{ fullUrl: string; thumbUrl: string } | null> {
   if (!compressedBlob || compressedBlob.size === 0) return null;
+  if (Date.now() < directImgbbDownUntilMs) return null;
 
   const controller =
     typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -419,7 +422,7 @@ async function uploadDirectlyToImgbb(
     } catch {
       // ignore
     }
-  }, 15_000);
+  }, 5_000);
 
   try {
     const filename = `${folder}-${Date.now()}.jpg`;
@@ -437,7 +440,12 @@ async function uploadDirectlyToImgbb(
       }
     );
 
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status >= 500 || response.status === 429) {
+        directImgbbDownUntilMs = Date.now() + 2 * 60_000;
+      }
+      return null;
+    }
 
     const json = (await response.json()) as {
       success?: boolean;
@@ -451,6 +459,7 @@ async function uploadDirectlyToImgbb(
 
     const fullUrl = json.data?.url || json.data?.display_url;
     if (typeof fullUrl === "string" && fullUrl.startsWith("https://")) {
+      directImgbbDownUntilMs = 0;
       const candidateThumb =
         json.data?.medium?.url || json.data?.thumb?.url || fullUrl;
       const thumbUrl =
@@ -462,6 +471,7 @@ async function uploadDirectlyToImgbb(
     }
     return null;
   } catch {
+    directImgbbDownUntilMs = Date.now() + 2 * 60_000;
     return null;
   } finally {
     window.clearTimeout(uploadTimeout);
@@ -521,7 +531,7 @@ export async function uploadPhoto(
     } catch {
       // ignore
     }
-  }, 16_000);
+  }, 20_000);
 
   try {
     const formData = new FormData();
