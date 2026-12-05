@@ -185,12 +185,26 @@ if (typeof window !== "undefined") {
     // ignore restricted history environments
   }
 
+  // Purge legacy opaque ImgBB SW cache that can poison failed cross-origin images on iPadOS Safari
+  try {
+    if ("caches" in window && typeof window.caches.delete === "function") {
+      void window.caches.delete("imgbb-product-images").catch(() => {});
+    }
+  } catch {
+    // ignore restricted cache environments
+  }
+
   // Only register the Service Worker in production builds so dev/preview Safari sessions
   // never get stuck behind a stale dev SW cache or broken WebSocket interception.
   if (import.meta.env.PROD) {
     try {
       registerSW({
         immediate: true,
+        onRegisteredSW(_swUrl, registration) {
+          if (registration) {
+            void registration.update().catch(() => {});
+          }
+        },
         onRegisterError() {
           // Ignore SW registration errors on restricted Safari WebViews or Private Browsing
         },

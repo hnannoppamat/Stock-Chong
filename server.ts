@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import multer from "multer";
 import dotenv from "dotenv";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 dotenv.config();
 
@@ -549,6 +550,7 @@ async function startServer() {
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       res.send(fileBuf);
     } catch {
+      res.setHeader("Cache-Control", "no-store");
       res.status(404).json({ error: "ไม่พบรูปภาพที่ต้องการ" });
     }
   });
@@ -564,6 +566,208 @@ async function startServer() {
       res.json({ ok: true });
     } catch {
       res.status(404).json({ error: "ไม่พบรูปภาพที่ต้องการลบ" });
+    }
+  });
+
+  // --- Same-Origin Image Proxy (Hardened allowlist + LRU cache for reliable iPad/iOS Safari loading) ---
+  const ALLOWED_PROXY_IMAGE_HOSTS = new Set([
+    "i.ibb.co",
+    "ibb.co",
+    "image.ibb.co",
+    "firebasestorage.googleapis.com",
+    "storage.googleapis.com",
+    "lh3.googleusercontent.com",
+  ]);
+  const ALLOWED_PROXY_IMAGE_MIMES = new Set([
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+  ]);
+  const IMAGE_PROXY_MAX_ENTRIES = 80;
+  const IMAGE_PROXY_MAX_TOTAL_BYTES = 20 * 1024 * 1024; // 20 MB RAM cap
+  const IMAGE_PROXY_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+  interface CachedProxyImage {
+    buffer: Buffer;
+    contentType: string;
+    expiresAtMs: number;
+  }
+
+  const imageProxyCache = new Map<string, CachedProxyImage>();
+  let imageProxyCacheTotalBytes = 0;
+
+  function validateAllowedImageProxyUrl(raw: unknown): URL | null {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2048) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:") return null;
+      if (parsed.username || parsed.password) return null;
+      if (parsed.port && parsed.port !== "443") return null;
+      const host = parsed.hostname.toLowerCase();
+      if (!ALLOWED_PROXY_IMAGE_HOSTS.has(host)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function evictImageProxyCacheIfNeeded() {
+    while (
+      imageProxyCache.size > IMAGE_PROXY_MAX_ENTRIES ||
+      imageProxyCacheTotalBytes > IMAGE_PROXY_MAX_TOTAL_BYTES
+    ) {
+      const oldestKey = imageProxyCache.keys().next().value;
+      if (!oldestKey) break;
+      const entry = imageProxyCache.get(oldestKey);
+      imageProxyCache.delete(oldestKey);
+      if (entry) {
+        imageProxyCacheTotalBytes = Math.max(
+          0,
+          imageProxyCacheTotalBytes - entry.buffer.length
+        );
+      }
+    }
+  }
+
+  app.get("/api/image-proxy", async (req, res) => {
+    const initialUrl = validateAllowedImageProxyUrl(req.query.url);
+    if (!initialUrl) {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(400).json({ error: "URL รูปภาพไม่ได้รับอนุญาต" });
+      return;
+    }
+
+    const cacheKey = initialUrl.toString();
+    const now = Date.now();
+    const cached = imageProxyCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > now) {
+      // Refresh LRU position
+      imageProxyCache.delete(cacheKey);
+      imageProxyCache.set(cacheKey, cached);
+      res.setHeader("Content-Type", cached.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(cached.buffer);
+      return;
+    }
+    if (cached) {
+      imageProxyCache.delete(cacheKey);
+      imageProxyCacheTotalBytes = Math.max(
+        0,
+        imageProxyCacheTotalBytes - cached.buffer.length
+      );
+    }
+
+    try {
+      let currentUrl = initialUrl;
+      let upstream: Response | null = null;
+
+      for (let hop = 0; hop <= 2; hop++) {
+        const resp = await fetch(currentUrl.toString(), {
+          method: "GET",
+          redirect: "manual",
+          headers: {
+            Accept: "image/jpeg,image/png,image/webp,image/gif,image/avif,*/*;q=0.5",
+            "User-Agent": "Mozilla/5.0 (compatible; DenewStockImageProxy/1.0)",
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get("location");
+          if (!location || hop === 2) {
+            res.setHeader("Cache-Control", "no-store");
+            res.status(502).json({ error: "ไม่สามารถติดตามลิงก์รูปภาพได้" });
+            return;
+          }
+          let resolvedNext: URL | null = null;
+          try {
+            resolvedNext = validateAllowedImageProxyUrl(
+              new URL(location, currentUrl).toString()
+            );
+          } catch {
+            resolvedNext = null;
+          }
+          if (!resolvedNext) {
+            res.setHeader("Cache-Control", "no-store");
+            res.status(403).json({ error: "ปลายทางรูปภาพไม่ได้รับอนุญาต" });
+            return;
+          }
+          currentUrl = resolvedNext;
+          continue;
+        }
+
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.setHeader("Cache-Control", "no-store");
+        res.status(upstream?.status === 404 ? 404 : 502).json({
+          error: "ไม่สามารถโหลดรูปภาพจากต้นทางได้",
+        });
+        return;
+      }
+
+      const rawContentType = (upstream.headers.get("content-type") || "")
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+      const contentLengthHeader = Number(
+        upstream.headers.get("content-length") || "0"
+      );
+      if (
+        Number.isFinite(contentLengthHeader) &&
+        contentLengthHeader > MAX_PHOTO_BYTES
+      ) {
+        res.setHeader("Cache-Control", "no-store");
+        res.status(413).json({ error: "ไฟล์รูปภาพมีขนาดใหญ่เกินกำหนด" });
+        return;
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      const buffer = Buffer.from(arrayBuf);
+      if (buffer.length === 0 || buffer.length > MAX_PHOTO_BYTES) {
+        res.setHeader("Cache-Control", "no-store");
+        res.status(502).json({ error: "ข้อมูลรูปภาพไม่ถูกต้อง" });
+        return;
+      }
+
+      const detectedMagic = detectImageMagicBytes(buffer);
+      const finalMime = ALLOWED_PROXY_IMAGE_MIMES.has(rawContentType)
+        ? rawContentType === "image/jpg"
+          ? "image/jpeg"
+          : rawContentType
+        : detectedMagic?.mimeType || "";
+
+      if (!finalMime) {
+        res.setHeader("Cache-Control", "no-store");
+        res.status(415).json({ error: "ไฟล์ต้นทางไม่ใช่รูปภาพที่รองรับ" });
+        return;
+      }
+
+      if (buffer.length <= 2 * 1024 * 1024) {
+        imageProxyCache.set(cacheKey, {
+          buffer,
+          contentType: finalMime,
+          expiresAtMs: now + IMAGE_PROXY_TTL_MS,
+        });
+        imageProxyCacheTotalBytes += buffer.length;
+        evictImageProxyCacheIfNeeded();
+      }
+
+      res.setHeader("Content-Type", finalMime);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(buffer);
+    } catch {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(504).json({ error: "หมดเวลาโหลดรูปภาพจากต้นทาง" });
     }
   });
 
@@ -1848,6 +2052,405 @@ async function startServer() {
         updatedAtLabel: record.updatedAtLabel,
       },
     });
+  });
+
+  // --- Customer Storefront Visual Product Search (Server-side Gemini API) ---
+  const visualSearchRateLimitMap = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
+  async function fetchAllowlistedThumbnailInlineData(
+    rawUrl: string
+  ): Promise<{ mimeType: string; data: string } | null> {
+    const validUrl = validateAllowedImageProxyUrl(rawUrl);
+    if (!validUrl) return null;
+    const cacheKey = validUrl.toString();
+    const now = Date.now();
+    const cached = imageProxyCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > now && cached.buffer.length <= 1_500_000) {
+      return {
+        mimeType: cached.contentType,
+        data: cached.buffer.toString("base64"),
+      };
+    }
+
+    try {
+      let currentUrl = validUrl;
+      let upstream: Response | null = null;
+      for (let hop = 0; hop <= 1; hop++) {
+        const resp = await fetch(currentUrl.toString(), {
+          method: "GET",
+          redirect: "manual",
+          headers: {
+            Accept: "image/jpeg,image/png,image/webp,*/*;q=0.5",
+            "User-Agent": "Mozilla/5.0 (compatible; DenewStockVisualSearch/1.0)",
+          },
+          signal: AbortSignal.timeout(2500),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get("location");
+          if (!loc || hop === 1) return null;
+          const nextUrl = validateAllowedImageProxyUrl(
+            new URL(loc, currentUrl).toString()
+          );
+          if (!nextUrl) return null;
+          currentUrl = nextUrl;
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+      if (!upstream || !upstream.ok) return null;
+      const arr = await upstream.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (buf.length === 0 || buf.length > 1_500_000) return null;
+      const detected = detectImageMagicBytes(buf);
+      if (!detected) return null;
+      imageProxyCache.set(cacheKey, {
+        buffer: buf,
+        contentType: detected.mimeType,
+        expiresAtMs: now + IMAGE_PROXY_TTL_MS,
+      });
+      imageProxyCacheTotalBytes += buf.length;
+      evictImageProxyCacheIfNeeded();
+      return {
+        mimeType: detected.mimeType,
+        data: buf.toString("base64"),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  app.post("/api/public-shop/visual-search", async (req, res) => {
+    // Per-IP rate limit: max 15 photo searches per minute
+    const ipKey = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 64);
+    const nowMs = Date.now();
+    const rate = visualSearchRateLimitMap.get(ipKey);
+    if (!rate || rate.resetAt < nowMs) {
+      visualSearchRateLimitMap.set(ipKey, { count: 1, resetAt: nowMs + 60_000 });
+    } else if (rate.count >= 15) {
+      res.status(429).json({
+        ok: false,
+        error: "ค้นหาด้วยรูปถ่ายถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        error: "ระบบค้นหาด้วยรูปถ่ายยังไม่พร้อมใช้งานชั่วคราว (ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์)",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        imageDataUrl?: unknown;
+        colorHint?: unknown;
+        catalog?: unknown;
+      };
+
+      const rawImageStr =
+        typeof body.imageDataUrl === "string" ? body.imageDataUrl.trim() : "";
+      if (!rawImageStr || rawImageStr.length > 4_500_000) {
+        res.status(400).json({
+          ok: false,
+          error: "กรุณาเลือกรูปภาพสินค้าที่ต้องการค้นหา (ขนาดไม่เกิน 3 MB)",
+        });
+        return;
+      }
+
+      const base64Part = rawImageStr.includes(",")
+        ? rawImageStr.split(",")[1] || ""
+        : rawImageStr;
+      const imageBuf = Buffer.from(base64Part, "base64");
+      if (imageBuf.length === 0 || imageBuf.length > 3 * 1024 * 1024) {
+        res.status(400).json({
+          ok: false,
+          error: "ไฟล์รูปภาพมีขนาดไม่ถูกต้องหรือใหญ่เกิน 3 MB",
+        });
+        return;
+      }
+
+      const detectedImage = detectImageMagicBytes(imageBuf);
+      if (!detectedImage) {
+        res.status(400).json({
+          ok: false,
+          error: "รองรับเฉพาะไฟล์รูปภาพ JPG, PNG, WebP หรือ GIF เท่านั้น",
+        });
+        return;
+      }
+
+      const colorHint =
+        typeof body.colorHint === "string"
+          ? body.colorHint.trim().slice(0, 60)
+          : "";
+
+      const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
+      if (rawCatalog.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรายการสินค้าในร้านสำหรับเปรียบเทียบ",
+        });
+        return;
+      }
+
+      interface CompactCatalogItem {
+        id: string;
+        sku: string;
+        name: string;
+        category: string;
+        colors: string[];
+        thumbUrl: string;
+      }
+
+      const safeCatalog: CompactCatalogItem[] = rawCatalog
+        .slice(0, 300)
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === "object")
+        )
+        .map((item) => ({
+          id: String(item.id || "").trim().slice(0, 128),
+          sku: String(item.sku || "").trim().slice(0, 64),
+          name: String(item.name || "").trim().slice(0, 120),
+          category: String(item.category || "").trim().slice(0, 60),
+          colors: Array.isArray(item.colors)
+            ? item.colors
+                .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+                .map((c) => c.trim().slice(0, 30))
+                .slice(0, 12)
+            : [],
+          thumbUrl:
+            typeof item.thumbUrl === "string"
+              ? item.thumbUrl.trim().split("#")[0].slice(0, 1024)
+              : "",
+        }))
+        .filter((item) => item.id.length > 0);
+
+      if (safeCatalog.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรายการสินค้าในร้านสำหรับเปรียบเทียบ",
+        });
+        return;
+      }
+
+      const catalogById = new Map(safeCatalog.map((item) => [item.id, item]));
+      const customerImagePart = {
+        inlineData: {
+          mimeType: detectedImage.mimeType,
+          data: imageBuf.toString("base64"),
+        },
+      };
+
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const catalogLines = safeCatalog
+        .map(
+          (item) =>
+            `ID:${item.id} | SKU:${item.sku} | Cat:${item.category} | Name:${item.name}${
+              item.colors.length > 0 ? ` | Colors:${item.colors.join(",")}` : ""
+            }`
+        )
+        .join("\n");
+
+      // Stage 1: Fast multimodal analysis of customer photo against full store catalog
+      const stage1Prompt = [
+        "You are a visual product-search assistant for a Thai-Chinese bag & fashion retail store.",
+        "Analyze the customer's uploaded product photo carefully:",
+        "1. Identify the bag/item type, style, pattern, material, and any visible SKU/code numbers on tags or in the photo.",
+        "2. Identify the main color of the product in Thai (e.g. ดำ, ขาว, ครีม, ชมพู, ฟ้า, น้ำตาล, เขียว, ม่วง, แดง, เทา) and Simplified Chinese (e.g. 黑色, 白色, 米白色, 粉色, 浅蓝色, 棕色).",
+        colorHint
+          ? `3. The customer also typed this desired color: "${colorHint}". Prioritize products matching this style and color.`
+          : "3. Prioritize products whose style/category/SKU/color match the photo.",
+        "4. Return up to 12 most likely matching product IDs from the catalog list below, ranked from best match to least match. Only return IDs that appear verbatim in the catalog list.",
+        "",
+        "STORE CATALOG:",
+        catalogLines,
+      ].join("\n");
+
+      const stage1Resp = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: {
+          parts: [customerImagePart, { text: stage1Prompt }],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summaryTh: {
+                type: Type.STRING,
+                description: "Short Thai description of the item in the photo (max 60 chars).",
+              },
+              summaryZh: {
+                type: Type.STRING,
+                description: "Short Simplified Chinese description of the item in the photo (max 40 chars).",
+              },
+              detectedColorTh: {
+                type: Type.STRING,
+                description: "Short Thai color name of the product in the photo (e.g. ชมพู, ดำ, ครีม).",
+              },
+              detectedColorZh: {
+                type: Type.STRING,
+                description: "Short Simplified Chinese color name (e.g. 粉色, 黑色, 米白色).",
+              },
+              detectedSku: {
+                type: Type.STRING,
+                description: "Any SKU or code number clearly visible in the photo, or empty string.",
+              },
+              matchedProductIds: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "Up to 12 best-matching product IDs from the catalog, best first.",
+              },
+            },
+            required: [
+              "summaryTh",
+              "summaryZh",
+              "detectedColorTh",
+              "detectedColorZh",
+              "matchedProductIds",
+            ],
+          },
+        },
+      });
+
+      const stage1Parsed = JSON.parse((stage1Resp.text ?? "{}").trim()) as {
+        summaryTh?: string;
+        summaryZh?: string;
+        detectedColorTh?: string;
+        detectedColorZh?: string;
+        detectedSku?: string;
+        matchedProductIds?: string[];
+      };
+
+      const validStage1Ids = Array.from(
+        new Set(
+          (Array.isArray(stage1Parsed.matchedProductIds)
+            ? stage1Parsed.matchedProductIds
+            : []
+          ).filter((id) => typeof id === "string" && catalogById.has(id))
+        )
+      ).slice(0, 12);
+
+      // Stage 2: Visual image-to-image re-ranking on top candidates with allowlisted thumbnails
+      let finalMatchedIds = validStage1Ids;
+      const visualCandidates = (
+        validStage1Ids.length >= 2
+          ? validStage1Ids.map((id) => catalogById.get(id)!).filter(Boolean)
+          : safeCatalog.filter((p) => Boolean(p.thumbUrl))
+      )
+        .filter((item) => Boolean(item.thumbUrl))
+        .slice(0, 8);
+
+      if (visualCandidates.length >= 2) {
+        const fetchedThumbs = await Promise.all(
+          visualCandidates.map(async (item) => ({
+            item,
+            inline: await fetchAllowlistedThumbnailInlineData(item.thumbUrl),
+          }))
+        );
+        const readyThumbs = fetchedThumbs.filter(
+          (entry): entry is { item: CompactCatalogItem; inline: { mimeType: string; data: string } } =>
+            entry.inline !== null
+        );
+
+        if (readyThumbs.length >= 2) {
+          const parts: Array<
+            { inlineData: { mimeType: string; data: string } } | { text: string }
+          > = [
+            { text: "CUSTOMER QUERY PHOTO:" },
+            customerImagePart,
+            {
+              text:
+                "Now compare the CUSTOMER QUERY PHOTO visually against each candidate store product photo below (shape, silhouette, straps, decorations, prints, material, and style). Rank ONLY the genuinely similar/matching product IDs from closest visual match to least match (at most 8 IDs).",
+            },
+          ];
+
+          for (const entry of readyThumbs) {
+            parts.push({
+              text: `CANDIDATE ID:${entry.item.id} | SKU:${entry.item.sku} | ${entry.item.name}`,
+            });
+            parts.push({ inlineData: entry.inline });
+          }
+
+          try {
+            const stage2Resp = await ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: { parts },
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    rankedProductIds: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "Candidate IDs ranked by visual similarity to the customer photo, closest first.",
+                    },
+                  },
+                  required: ["rankedProductIds"],
+                },
+              },
+            });
+            const stage2Parsed = JSON.parse((stage2Resp.text ?? "{}").trim()) as {
+              rankedProductIds?: string[];
+            };
+            const reranked = Array.from(
+              new Set(
+                (Array.isArray(stage2Parsed.rankedProductIds)
+                  ? stage2Parsed.rankedProductIds
+                  : []
+                ).filter((id) => typeof id === "string" && catalogById.has(id))
+              )
+            );
+            if (reranked.length > 0) {
+              const remaining = validStage1Ids.filter((id) => !reranked.includes(id));
+              finalMatchedIds = [...reranked, ...remaining].slice(0, 12);
+            }
+          } catch {
+            // Keep Stage 1 matches if visual re-rank times out
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        summaryTh: String(stage1Parsed.summaryTh || "").trim().slice(0, 100),
+        summaryZh: String(stage1Parsed.summaryZh || "").trim().slice(0, 80),
+        detectedColorTh: String(stage1Parsed.detectedColorTh || "").trim().slice(0, 40),
+        detectedColorZh: String(stage1Parsed.detectedColorZh || "").trim().slice(0, 40),
+        detectedSku: String(stage1Parsed.detectedSku || "").trim().slice(0, 40),
+        matchedProductIds: finalMatchedIds,
+      });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error || "");
+      console.error("Visual product search error:", errMsg);
+      const isQuota =
+        errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED");
+      res.status(isQuota ? 429 : 502).json({
+        ok: false,
+        error: isQuota
+          ? "ระบบค้นหาด้วยรูปใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่ภายหลัง"
+          : "ไม่สามารถวิเคราะห์รูปถ่ายได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง",
+      });
+    }
   });
 
   app.post("/api/public-shop/:shopToken/orders", async (req, res) => {

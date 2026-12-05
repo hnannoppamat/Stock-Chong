@@ -7,9 +7,9 @@ import {
   ShippingOption,
 } from "../types";
 import {
-  createIncomingShopOrderDoc,
-  fetchPublicShopOnce,
-} from "../services/firestoreService";
+  createIncomingShopOrderViaRest,
+  fetchPublicShopViaRest,
+} from "../utils/publicFirestoreRest";
 import {
   buildOrderShareUrl,
   generateOrderShareToken,
@@ -304,8 +304,8 @@ export function PublicShopOrderView({
       }
       if (!silent) setRefreshing(true);
       try {
-        // 1. Direct single-read Firestore fetch (works 100% free on Vercel/Cloud Run/iPad Safari without hanging WebChannel)
-        const fromCloud = await fetchPublicShopOnce(shopToken);
+        // 1. Lightweight direct Firestore REST fetch (zero Firebase SDK bundle on customer link!)
+        const fromCloud = await fetchPublicShopViaRest(shopToken);
         if (fromCloud) {
           setCatalog(fromCloud);
           setNotFound(false);
@@ -646,7 +646,7 @@ export function PublicShopOrderView({
           createdAtLabel: nowLabel,
           items: catalogItems,
         };
-        const savedCloud = await createIncomingShopOrderDoc(shopToken, directOrder);
+        const savedCloud = await createIncomingShopOrderViaRest(shopToken, directOrder);
         if (savedCloud) {
           confirmed = directOrder;
         }
@@ -1244,7 +1244,7 @@ export function PublicShopOrderView({
               }}
             />
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-            {pagedProducts.map((product) => {
+            {pagedProducts.map((product, productIdx) => {
               const activeColor = getSelectedColorForProduct(product);
               const effectiveStock = getEffectiveStock(product, activeColor);
               const displayImage =
@@ -1269,6 +1269,7 @@ export function PublicShopOrderView({
                       <ResilientImage
                         src={displayImage}
                         alt={product.name}
+                        eager={productIdx < 6}
                         className={`w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200 ${
                           isOutOfStock ? "opacity-55 grayscale-[30%]" : ""
                         }`}
@@ -1482,6 +1483,8 @@ export function PublicShopOrderView({
                   alt={prod.name}
                   width={480}
                   height={480}
+                  eager
+                  variant="full"
                   className="w-full h-full object-contain bg-white"
                 />
                 <button

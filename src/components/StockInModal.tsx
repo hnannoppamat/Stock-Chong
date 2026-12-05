@@ -61,11 +61,11 @@ const PAYMENT_METHODS: AccountingPaymentMethod[] = [
   "บัตรเครดิต",
 ];
 
-const QUICK_PASTE_SAMPLE_STAFF = `เป้สีหวาน, 3085, 10, 200
-กระเป๋าแฟชั่น, 3086, 15, 250`;
+const QUICK_PASTE_SAMPLE_STAFF = `เป้สีหวาน / 3085 / 10 / 200
+กระเป๋าแฟชั่น / 3086 / 15 / 250`;
 
-const QUICK_PASTE_SAMPLE_OWNER = `เป้สีหวาน, 3085, 10, 200, 85
-กระเป๋าแฟชั่น, 3086, 15, 250`;
+const QUICK_PASTE_SAMPLE_OWNER = `เป้สีหวาน / 3085 / 10 / 200 / 85
+กระเป๋าแฟชั่น / 3086 / 15 / 250`;
 
 function getTodayIso(): string {
   const now = new Date();
@@ -415,13 +415,15 @@ export function StockInModal({
       const trimmed = raw.trim();
       if (!trimmed) return;
 
-      // Skip obvious CSV header row if pasted from spreadsheet
+      // Skip obvious CSV / slash header row if pasted from spreadsheet or chat
       const lower = trimmed.toLowerCase();
       if (
         idx === 0 &&
         ((lower.includes("ประเภท") &&
           lower.includes("รหัส") &&
-          (trimmed.includes(",") || trimmed.includes("\t"))) ||
+          (trimmed.includes(",") ||
+            trimmed.includes("\t") ||
+            trimmed.includes("/"))) ||
           (lower.includes("category") && lower.includes("sku")))
       ) {
         return;
@@ -429,17 +431,48 @@ export function StockInModal({
 
       let workingLine = trimmed;
 
-      // 1. Primary format: Comma/Tab-delimited
+      // 1. Primary format: Slash (/), Comma (,), or Tab-delimited
       // Supports:
+      //   "เป้สีหวาน / 3085 / 10 / 200 [/ 85]"
+      //   "เป้สีหวาน/3085/10/200/85"
       //   "เป้สีหวาน/เป้ตุ๊กตา, 3085#, ดำ 10, ฟ้า 10, ชมพู10 [, 200] [, 85]"
-      //   "3085, เป้สีหวาน, ดำ10, ฟ้า10 [, 200] [, 85]"
-      //   "เป้สีหวาน, 3085, ดำ10ใบ ฟ้า5ใบ, 200 [, 85]"
-      const hasDelim = workingLine.includes("\t") || workingLine.includes(",");
-      if (hasDelim && !/^รหัส/i.test(workingLine)) {
+      //   "3085 / เป้สีหวาน / ดำ10 / ฟ้า10 [/ 200] [/ 85]"
+      const hasTab = workingLine.includes("\t");
+      const hasComma = workingLine.includes(",");
+      const hasSlash = workingLine.includes("/");
+      const slashParts = hasSlash
+        ? workingLine
+            .split("/")
+            .map((c) => c.trim())
+            .filter((c) => c.length > 0)
+        : [];
+      const isCategoryOnlyHeadingWithSlash =
+        !hasTab &&
+        !hasComma &&
+        hasSlash &&
+        /^(?:ประเภท|หมวดหมู่|หมวด)/i.test(workingLine) &&
+        !/รหัส/i.test(workingLine) &&
+        slashParts.length <= 2 &&
+        !/\d/.test(workingLine);
+      const isNaturalCodeLine =
+        /^รหัส/i.test(workingLine) &&
+        (!hasSlash ||
+          hasComma ||
+          /\d+\s*(?:ใบ|ชิ้น)/.test(slashParts[0] || ""));
+
+      const hasDelim =
+        hasTab ||
+        hasComma ||
+        (hasSlash && slashParts.length >= 2 && !isCategoryOnlyHeadingWithSlash);
+      const usedSlashDelim = !hasTab && !hasComma && hasSlash;
+
+      if (hasDelim && !isNaturalCodeLine) {
         const cols = (
-          workingLine.includes("\t")
+          hasTab
             ? workingLine.split("\t")
-            : workingLine.split(",")
+            : hasComma
+              ? workingLine.split(",")
+              : workingLine.split("/")
         )
           .map((c) => c.trim())
           .filter((c) => c.length > 0);
@@ -555,8 +588,21 @@ export function StockInModal({
           const col1HasQtyUnit =
             /(?:ใบ|ชิ้น|อัน|ตัว|คู่)$|^(?:จำนวน|ยอด)/i.test(cols[1].trim());
 
-          if (cols.length >= 3 && !col0IsSku && col1IsSku && !col1HasQtyUnit) {
-            // Primary format: ประเภท, รหัสสินค้า, จำนวน [, ราคาขาย [, ทุน]]
+          if (
+            usedSlashDelim &&
+            cols.length >= 4 &&
+            !col0IsSku &&
+            !col1IsSku &&
+            !col1IsColorQty &&
+            !col1IsPlainQty &&
+            isSkuLike(cols[2])
+          ) {
+            // Preserve category names that contain "/" (e.g. "หมวก/เข็มขัด / 3085 / 10 / 200")
+            rawCategory = `${cols[0]}/${cols[1]}`;
+            rawSku = cols[2];
+            restCols = cols.slice(3);
+          } else if (cols.length >= 3 && !col0IsSku && col1IsSku && !col1HasQtyUnit) {
+            // Primary format: ประเภท / รหัสสินค้า / จำนวน [/ ราคาขาย [/ ทุน]]
             rawCategory = cols[0];
             rawSku = cols[1];
             restCols = cols.slice(2);
@@ -748,7 +794,7 @@ export function StockInModal({
                 quantity: 0,
                 sellPriceThb: Number.isFinite(sellPrice) ? sellPrice : 0,
                 error:
-                  "ไม่พบจำนวน ลองพิมพ์ เช่น เป้สีหวาน, 3085, 10, 200 หรือ เป้สีหวาน, 3085, 10, 200, 85",
+                  "ไม่พบจำนวน ลองพิมพ์ เช่น เป้สีหวาน / 3085 / 10 / 200 หรือ เป้สีหวาน / 3085 / 10 / 200 / 85",
               });
               return;
             }
@@ -795,7 +841,7 @@ export function StockInModal({
           quantity: 0,
           sellPriceThb: 0,
           error:
-            "ข้อมูลไม่ครบ ลองพิมพ์: ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (เช่น เป้สีหวาน, 3085, 10, 200)",
+            "ข้อมูลไม่ครบ ลองพิมพ์: ประเภท / รหัสสินค้า / จำนวน / ราคาขาย (เช่น เป้สีหวาน / 3085 / 10 / 200)",
         });
         return;
       }
@@ -1311,7 +1357,7 @@ export function StockInModal({
 
     if (validPasteRows.length === 0) {
       setPasteError(
-        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (เช่น เป้สีหวาน, 3085, 10, 200)"
+        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท / รหัสสินค้า / จำนวน / ราคาขาย (เช่น เป้สีหวาน / 3085 / 10 / 200)"
       );
       return;
     }
@@ -1989,17 +2035,21 @@ export function StockInModal({
                 <div className="min-w-0">
                   <p className="text-[12.5px] font-bold text-on-secondary-container">
                     {isOwner
-                      ? "กรอกแค่ ประเภท, รหัสสินค้า, จำนวน, ราคาขาย, ทุน (ทุนมีหรือไม่มีก็ได้ · ไม่จำเป็นกรอกสี)"
-                      : "กรอกแค่ ประเภท, รหัสสินค้า, จำนวน, ราคาขาย (ไม่จำเป็นกรอกสี)"}
+                      ? "กรอกแค่ ประเภท / รหัสสินค้า / จำนวน / ราคาขาย / ทุน (ทุนมีหรือไม่มีก็ได้ · ไม่จำเป็นกรอกสี)"
+                      : "กรอกแค่ ประเภท / รหัสสินค้า / จำนวน / ราคาขาย (ไม่จำเป็นกรอกสี)"}
                   </p>
                   <div className="mt-1.5 rounded-lg bg-surface-container-lowest/80 border border-outline-variant/35 px-2.5 py-2 text-[12px] font-mono text-on-surface leading-relaxed">
                     <div>
-                      เป้สีหวาน, 3085, 10, 200{isOwner ? ", 85" : ""}
+                      เป้สีหวาน / 3085 / 10 / 200{isOwner ? " / 85" : ""}
                     </div>
-                    <div>กระเป๋าแฟชั่น, 3086, 15, 250</div>
+                    <div>กระเป๋าแฟชั่น / 3086 / 15 / 250</div>
                   </div>
                   <p className="text-[11px] text-on-surface-variant mt-1">
                     คั่นด้วย{" "}
+                    <span className="font-mono font-semibold text-on-surface">
+                      /
+                    </span>{" "}
+                    หรือ{" "}
                     <span className="font-mono font-semibold text-on-surface">
                       ,
                     </span>{" "}
@@ -2036,8 +2086,8 @@ export function StockInModal({
                     className="text-[12px] font-semibold text-on-surface"
                   >
                     {isOwner
-                      ? "กรอกหรือวางรายการสินค้า (ประเภท, รหัสสินค้า, จำนวน, ราคาขาย, ทุน)"
-                      : "กรอกหรือวางรายการสินค้า (ประเภท, รหัสสินค้า, จำนวน, ราคาขาย)"}
+                      ? "กรอกหรือวางรายการสินค้า (ประเภท / รหัสสินค้า / จำนวน / ราคาขาย / ทุน)"
+                      : "กรอกหรือวางรายการสินค้า (ประเภท / รหัสสินค้า / จำนวน / ราคาขาย)"}
                   </label>
                   {pasteText && (
                     <button

@@ -1,0 +1,13 @@
+export const CREATE_ORDER_PRODUCTS_PER_PAGE = 20;
+
+export const PRESET_COLORS: { name: string; hex: string }[] = [
+  { name: "ดำ", hex: "#1f2937" },
+  { name: "ขาว", hex: "#f8fafc" },
+  { name: "เทา/เงิน", hex: "#94a3b8" },
+  { name: "ชมพู", hex: "#f472b6" },
+  { name: "ฟ้า/น้ำเงิน", hex: "#3b82f6" },
+  { name: "เขียว", hex: "#22c55e" },
+  { name: "แดง", hex: "#ef4444" },
+  { name: "เบจ/ทอง", hex: "#d6c3a5" },
+  { name: "ม่วง", hex: "#a855f7" },
+];

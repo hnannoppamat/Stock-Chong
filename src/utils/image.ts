@@ -83,6 +83,83 @@ export function getFullResImageUrl(rawUrl?: string): string {
   return hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
 }
 
+const PROXYABLE_IMAGE_HOSTS = new Set([
+  "i.ibb.co",
+  "ibb.co",
+  "image.ibb.co",
+  "firebasestorage.googleapis.com",
+  "storage.googleapis.com",
+  "lh3.googleusercontent.com",
+]);
+
+const PROXY_PREF_SESSION_KEY = "denew_prefer_image_proxy";
+let directCdnFailureCount = 0;
+let preferProxiedImagesState = false;
+const proxyPrefListeners = new Set<() => void>();
+
+try {
+  if (
+    typeof window !== "undefined" &&
+    window.sessionStorage.getItem(PROXY_PREF_SESSION_KEY) === "1"
+  ) {
+    preferProxiedImagesState = true;
+  }
+} catch {
+  // ignore restricted storage
+}
+
+/**
+ * Returns a same-origin `/api/image-proxy?url=...` URL for allowed external CDN images
+ * so iPad/iPhone Safari still displays photos when direct CDN access is blocked or stalled
+ * by iCloud Private Relay, Safari content blockers, or ISP routing.
+ */
+export function getProxiedImageUrl(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const clean = rawUrl.trim().split("#")[0] || "";
+  if (!clean.startsWith("https://")) return "";
+  try {
+    const parsed = new URL(clean);
+    if (!PROXYABLE_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return "";
+    }
+    return `/api/image-proxy?url=${encodeURIComponent(clean)}`;
+  } catch {
+    return "";
+  }
+}
+
+export function shouldPreferProxiedImages(): boolean {
+  return preferProxiedImagesState;
+}
+
+export function reportDirectCdnImageFailure(): void {
+  directCdnFailureCount += 1;
+  if (!preferProxiedImagesState && directCdnFailureCount >= 2) {
+    preferProxiedImagesState = true;
+    try {
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem(PROXY_PREF_SESSION_KEY, "1");
+      }
+    } catch {
+      // ignore
+    }
+    proxyPrefListeners.forEach((listener) => {
+      try {
+        listener();
+      } catch {
+        // ignore
+      }
+    });
+  }
+}
+
+export function subscribeProxyPreference(listener: () => void): () => void {
+  proxyPrefListeners.add(listener);
+  return () => {
+    proxyPrefListeners.delete(listener);
+  };
+}
+
 function releaseCanvasMemory(canvas: HTMLCanvasElement): void {
   try {
     canvas.width = 1;

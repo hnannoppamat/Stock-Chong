@@ -1,5 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getFullResImageUrl, getThumbnailImageUrl } from "../utils/image";
+import {
+  getFullResImageUrl,
+  getProxiedImageUrl,
+  getThumbnailImageUrl,
+  reportDirectCdnImageFailure,
+  shouldPreferProxiedImages,
+} from "../utils/image";
 import { useIosScrollLock } from "../utils/iosScrollLock";
 
 export interface LightboxImageItem {
@@ -50,17 +56,30 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
 
   const fullResCandidates = useMemo(() => {
     if (!activeItem) return [];
-    const list: string[] = [];
+    const directList: string[] = [];
+    const proxyList: string[] = [];
+    const localList: string[] = [];
+    const pushUnique = (arr: string[], u: string) => {
+      if (u && !arr.includes(u)) arr.push(u);
+    };
     const add = (raw?: string) => {
       if (!raw) return;
-      const full = getFullResImageUrl(raw);
-      if (full && !list.includes(full)) list.push(full);
-      const thumb = getThumbnailImageUrl(raw);
-      if (thumb && !list.includes(thumb)) list.push(thumb);
+      for (const candidate of [getFullResImageUrl(raw), getThumbnailImageUrl(raw)]) {
+        if (!candidate) continue;
+        if (candidate.startsWith("https://")) {
+          pushUnique(directList, candidate);
+          const proxied = getProxiedImageUrl(candidate);
+          if (proxied) pushUnique(proxyList, proxied);
+        } else {
+          pushUnique(localList, candidate);
+        }
+      }
     };
     add(activeItem.url);
     activeItem.fallbackUrls?.forEach(add);
-    return list;
+    return shouldPreferProxiedImages()
+      ? [...proxyList, ...directList, ...localList]
+      : [...directList, ...proxyList, ...localList];
   }, [activeItem]);
 
   const activeSrc = fullResCandidates[candidateIdx] || "";
@@ -271,10 +290,15 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
             loading="eager"
             decoding="async"
             fetchPriority="high"
-            referrerPolicy="no-referrer"
+            referrerPolicy={
+              activeSrc.startsWith("https://") ? "no-referrer" : undefined
+            }
             draggable={false}
             onLoad={() => setIsLoaded(true)}
             onError={() => {
+              if (activeSrc.startsWith("https://")) {
+                reportDirectCdnImageFailure();
+              }
               if (candidateIdx + 1 < fullResCandidates.length) {
                 setCandidateIdx((prev) => prev + 1);
               } else {

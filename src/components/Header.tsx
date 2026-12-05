@@ -6,7 +6,7 @@ import {
   TabId,
 } from "../types";
 import { STORE_BRAND_NAME } from "../utils/i18n";
-import { getThumbnailImageUrl } from "../utils/image";
+import { getProxiedImageUrl, getThumbnailImageUrl } from "../utils/image";
 
 interface HeaderProps {
   role: RoleMode;
@@ -212,6 +212,12 @@ export const Header = memo(function Header({
               decoding="async"
               onError={(e) => {
                 const target = e.currentTarget;
+                const proxied = getProxiedImageUrl(getThumbnailImageUrl(storeLogoUrl));
+                if (proxied && !target.dataset.proxyTried) {
+                  target.dataset.proxyTried = "1";
+                  target.src = proxied;
+                  return;
+                }
                 if (!target.src.endsWith("/icon.svg")) {
                   target.src = "/icon.svg";
                 }

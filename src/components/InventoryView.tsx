@@ -1588,7 +1588,7 @@ export const InventoryView = memo(function InventoryView({
           />
           {/* Mobile Product Row List (iPhone / Small Screens — crisp 56x56px thumbnail always visible next to product name) */}
           <div className="md:hidden flex flex-col gap-2">
-            {pagedProducts.map((product) => {
+            {pagedProducts.map((product, productIdx) => {
               const isLow = product.stock < product.lowThreshold;
               const isOut = product.stock <= 0;
               const isConfirmingDel = confirmDeleteProductId === product.id;
@@ -1648,6 +1648,7 @@ export const InventoryView = memo(function InventoryView({
                         fallbackSrc={prodImg.fallbackSrc}
                         fallbackUrls={prodImg.fallbackUrls}
                         alt={product.name}
+                        eager={productIdx < 6}
                         className="w-full h-full object-cover bg-surface-container"
                       />
                       {!moveMode && prodImg.src && (
@@ -1993,7 +1994,7 @@ export const InventoryView = memo(function InventoryView({
             onPageChange={handlePageChange}
           />
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 w-full">
-          {pagedProducts.map((product) => {
+          {pagedProducts.map((product, productIdx) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
             const showLowStockNumber = product.stock > 0 && product.stock <= 5;
@@ -2043,6 +2044,7 @@ export const InventoryView = memo(function InventoryView({
                           fallbackSrc={prodImg.fallbackSrc}
                           fallbackUrls={prodImg.fallbackUrls}
                           alt={product.name}
+                          eager={productIdx < 6}
                           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
                         {!moveMode && prodImg.src && (

@@ -66,6 +66,9 @@ interface OrdersViewProps {
     itemIndex: number,
     imageUrl: string
   ) => void;
+  hasMoreCloudOrders?: boolean;
+  isLoadingMoreOrders?: boolean;
+  onLoadMoreOrders?: () => void;
 }
 
 const COURIERS: CourierName[] = [
@@ -203,6 +206,9 @@ export const OrdersView = memo(function OrdersView({
   onUpdateOrder,
   onDeleteOrder,
   onAttachItemImage,
+  hasMoreCloudOrders = false,
+  isLoadingMoreOrders = false,
+  onLoadMoreOrders,
 }: OrdersViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -2141,6 +2147,29 @@ export const OrdersView = memo(function OrdersView({
             itemLabel="ออเดอร์"
             onPageChange={handleOrderPageChange}
           />
+          {hasMoreCloudOrders && onLoadMoreOrders && (
+            <div className="flex justify-center pt-1 pb-2">
+              <button
+                type="button"
+                disabled={isLoadingMoreOrders}
+                onClick={onLoadMoreOrders}
+                className="h-10 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-[13px] font-semibold text-on-surface flex items-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <span
+                  className={`material-symbols-outlined text-[18px] text-primary ${
+                    isLoadingMoreOrders ? "animate-spin" : ""
+                  }`}
+                >
+                  {isLoadingMoreOrders ? "progress_activity" : "history"}
+                </span>
+                <span>
+                  {isLoadingMoreOrders
+                    ? "กำลังโหลดออเดอร์เก่าเพิ่ม..."
+                    : "โหลดออเดอร์เก่าเพิ่ม (+100 รายการ)"}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

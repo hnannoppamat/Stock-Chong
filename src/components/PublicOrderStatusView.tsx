@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { OrderStatus, PublicOrderShare } from "../types";
-import { subscribePublicOrderShare } from "../services/firestoreService";
+import { fetchPublicOrderShareViaRest } from "../utils/publicFirestoreRest";
 import {
   buildOrderShareTitle,
   fetchPublicOrderShareFromServer,
@@ -43,7 +43,7 @@ export function PublicOrderStatusView({
   const [copiedTracking, setCopiedTracking] = useState<boolean>(false);
   const [isLiveCloud, setIsLiveCloud] = useState<boolean>(false);
 
-  const loadFromServer = useCallback(
+  const loadOrderShare = useCallback(
     async (silent = false) => {
       if (!isValidShareToken(shareToken)) {
         setNotFound(true);
@@ -51,21 +51,38 @@ export function PublicOrderStatusView({
         return;
       }
       if (!silent) setRefreshing(true);
-      const fromServer = await fetchPublicOrderShareFromServer(shareToken);
-      if (fromServer) {
-        setShare(fromServer);
-        setNotFound(false);
-      } else if (!initialShare) {
-        setShare((prev) => {
-          if (!prev) setNotFound(true);
-          return prev;
-        });
+      try {
+        // 1. Lightweight direct Firestore REST read (zero 1.5 MB Firebase SDK bundle!)
+        const fromCloud = await fetchPublicOrderShareViaRest(shareToken);
+        if (fromCloud) {
+          setShare(fromCloud);
+          setIsLiveCloud(true);
+          setNotFound(false);
+          return;
+        }
+        // 2. Fallback to Express server endpoint
+        const fromServer = await fetchPublicOrderShareFromServer(shareToken);
+        if (fromServer) {
+          setShare(fromServer);
+          setIsLiveCloud(false);
+          setNotFound(false);
+          return;
+        }
+        if (!initialShare) {
+          setShare((prev) => {
+            if (!prev) setNotFound(true);
+            return prev;
+          });
+        }
+      } finally {
+        setLoading(false);
+        if (!silent) setRefreshing(false);
       }
-      setLoading(false);
-      if (!silent) setRefreshing(false);
     },
     [shareToken, initialShare]
   );
+
+  const loadFromServer = loadOrderShare;
 
   useEffect(() => {
     if (initialShare) {
@@ -82,33 +99,25 @@ export function PublicOrderStatusView({
       return;
     }
 
-    let cancelled = false;
-    const unsubscribe = subscribePublicOrderShare(
-      shareToken,
-      (cloudShare) => {
-        if (cancelled) return;
-        setShare(cloudShare);
-        setIsLiveCloud(true);
-        setNotFound(false);
-        setLoading(false);
-      },
-      () => {
-        if (cancelled) return;
-        setIsLiveCloud(false);
-        void loadFromServer(true);
-      },
-      () => {
-        if (cancelled) return;
-        setIsLiveCloud(false);
-        void loadFromServer(true);
+    void loadOrderShare(true);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void loadOrderShare(true);
       }
-    );
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadOrderShare(true);
+      }
+    }, 25_000);
 
     return () => {
-      cancelled = true;
-      unsubscribe();
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.clearInterval(intervalId);
     };
-  }, [shareToken, loadFromServer]);
+  }, [shareToken, loadOrderShare]);
 
   useEffect(() => {
     if (!share || isPreview) return;

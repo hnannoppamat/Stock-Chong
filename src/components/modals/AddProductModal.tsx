@@ -1,0 +1,959 @@
+import { useEffect, useRef, useState } from "react";
+import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
+import { uploadPhoto } from "../../utils/image";
+import { ResilientImage } from "../ResilientImage";
+import { PRESET_COLORS } from "./modalConstants";
+
+interface AddProductModalProps {
+  role: RoleMode;
+  categories: string[];
+  onAddCategory: (categoryName: string) => void;
+  onClose: () => void;
+  onSave: (product: Omit<ProductItem, "id" | "updatedAt">) => void;
+}
+
+export function AddProductModal({
+  role,
+  categories,
+  onAddCategory,
+  onClose,
+  onSave,
+}: AddProductModalProps) {
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const colorCameraInputRef = useRef<HTMLInputElement>(null);
+  const colorGalleryInputRef = useRef<HTMLInputElement>(null);
+  const activeColorIndexRef = useRef<number | null>(null);
+
+  const addedByInputRef = useRef<HTMLInputElement>(null);
+
+  const [addedBy, setAddedBy] = useState("");
+  const [addedByError, setAddedByError] = useState("");
+  const [name, setName] = useState("");
+  const [sku, setSku] = useState("");
+  const [category, setCategory] = useState(categories[0] || "กระเป๋าสะพายข้าง");
+  const [showInlineAddCat, setShowInlineAddCat] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newCategoryError, setNewCategoryError] = useState("");
+  const [stock, setStock] = useState("20");
+  const [cost, setCost] = useState("");
+  const [sellPrice, setSellPrice] = useState("");
+  const [lowThreshold, setLowThreshold] = useState("15");
+  const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
+  const [isUploadingMainPhoto, setIsUploadingMainPhoto] = useState(false);
+  const [uploadingColorIdx, setUploadingColorIdx] = useState<number | null>(null);
+  const [photoAlert, setPhotoAlert] = useState<{
+    type: "warning" | "error";
+    message: string;
+  } | null>(null);
+  const [selectedColors, setSelectedColors] = useState<ProductColorVariant[]>(
+    []
+  );
+  const [editingAddColorIdx, setEditingAddColorIdx] = useState<number | null>(
+    null
+  );
+  const [editingAddColorDraft, setEditingAddColorDraft] = useState("");
+  const [customColorName, setCustomColorName] = useState("");
+  const [customColorHex, setCustomColorHex] = useState("#d884af");
+
+  const hasColors = selectedColors.length > 0;
+  const totalColorStock = selectedColors.reduce(
+    (sum, c) => sum + Math.max(0, c.stock ?? 0),
+    0
+  );
+
+  const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingMainPhoto(true);
+    setPhotoAlert(null);
+    try {
+      const result = await uploadPhoto(file, {
+        folder: "products",
+        maxDimension: 900,
+      });
+      setImageUrl(result.url);
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
+    } finally {
+      setIsUploadingMainPhoto(false);
+      if (cameraInputRef.current) cameraInputRef.current.value = "";
+      if (galleryInputRef.current) galleryInputRef.current.value = "";
+    }
+  };
+
+  const handleAddInlineCategory = () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) {
+      setNewCategoryError("กรุณาระบุชื่อหมวดหมู่");
+      return;
+    }
+    if (categories.includes(trimmed)) {
+      setCategory(trimmed);
+      setNewCategoryName("");
+      setNewCategoryError("");
+      setShowInlineAddCat(false);
+      return;
+    }
+    onAddCategory(trimmed);
+    setCategory(trimmed);
+    setNewCategoryName("");
+    setNewCategoryError("");
+    setShowInlineAddCat(false);
+  };
+
+  const handleTogglePresetColor = (preset: { name: string; hex: string }) => {
+    setSelectedColors((prev) => {
+      const exists = prev.some((c) => c.name === preset.name);
+      if (exists) {
+        return prev.filter((c) => c.name !== preset.name);
+      }
+      if (prev.length >= 20) return prev;
+      return [...prev, { name: preset.name, hex: preset.hex, stock: 10 }];
+    });
+  };
+
+  const handleAddCustomColor = () => {
+    const trimmed = customColorName.trim();
+    if (!trimmed || selectedColors.length >= 20) return;
+    if (selectedColors.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
+      setCustomColorName("");
+      return;
+    }
+    setSelectedColors((prev) => [
+      ...prev,
+      { name: trimmed.slice(0, 40), hex: customColorHex, stock: 10 },
+    ]);
+    setCustomColorName("");
+  };
+
+  const handleUpdateColorStock = (targetIdx: number, nextVal: number) => {
+    const clamped = Math.max(0, Math.min(1000000, Math.round(nextVal) || 0));
+    setSelectedColors((prev) =>
+      prev.map((c, idx) => (idx === targetIdx ? { ...c, stock: clamped } : c))
+    );
+  };
+
+  const handleColorImageChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    const targetIdx = activeColorIndexRef.current;
+    if (!file || targetIdx === null) return;
+    setUploadingColorIdx(targetIdx);
+    setPhotoAlert(null);
+    try {
+      const result = await uploadPhoto(file, {
+        folder: "colors",
+        maxDimension: 900,
+      });
+      setSelectedColors((prev) =>
+        prev.map((c, idx) =>
+          idx === targetIdx ? { ...c, imageUrl: result.url } : c
+        )
+      );
+      if (result.warningMessage) {
+        setPhotoAlert({ type: "warning", message: result.warningMessage });
+      }
+    } catch (err) {
+      setPhotoAlert({
+        type: "error",
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "อัปโหลดรูปสีไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      });
+    } finally {
+      setUploadingColorIdx(null);
+      activeColorIndexRef.current = null;
+      if (colorCameraInputRef.current) colorCameraInputRef.current.value = "";
+      if (colorGalleryInputRef.current) colorGalleryInputRef.current.value = "";
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isUploadingMainPhoto || uploadingColorIdx !== null) return;
+    const cleanAddedBy = addedBy.trim().slice(0, 80);
+    if (!cleanAddedBy) {
+      setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
+      addedByInputRef.current?.focus();
+      return;
+    }
+    const cleanSku = sku.trim();
+    const cleanName = name.trim();
+    if (!cleanSku && !cleanName) return;
+    const resolvedSku =
+      cleanSku ||
+      `SKU-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+    const resolvedName = cleanName || `${category} ${resolvedSku}`;
+    const resolvedSelectedColors = selectedColors.map((c, idx) =>
+      idx === editingAddColorIdx && editingAddColorDraft.trim()
+        ? { ...c, name: editingAddColorDraft.trim().slice(0, 40) }
+        : c
+    );
+    const fallbackColorImg = resolvedSelectedColors.find((c) => c.imageUrl)?.imageUrl;
+    const finalStock = hasColors
+      ? totalColorStock
+      : Math.max(0, parseInt(stock, 10) || 0);
+    onSave({
+      name: resolvedName,
+      sku: resolvedSku,
+      origin: "cn",
+      category,
+      stock: finalStock,
+      lowThreshold: Math.max(1, parseInt(lowThreshold, 10) || 10),
+      landedCostThb:
+        role === "owner" ? Math.max(0, parseFloat(cost) || 0) : 0,
+      sellPriceThb: Math.max(0, parseFloat(sellPrice) || 0),
+      imageUrl: imageUrl || fallbackColorImg,
+      colors: hasColors ? resolvedSelectedColors : undefined,
+      addedBy: cleanAddedBy,
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[90vh] flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 pt-4 pb-3 border-b border-surface-container shrink-0">
+          <div className="w-10 h-1.5 bg-outline-variant/50 rounded-full mx-auto mb-3 sm:hidden" />
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">add_box</span>
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-[16px] font-semibold text-on-surface truncate">
+                  เพิ่มสินค้าใหม่เข้าคลัง
+                </h3>
+                <p className="text-[11px] text-on-surface-variant truncate">
+                  บันทึกข้อมูลสินค้าอัตโนมัติทันที
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="ปิดหน้าต่าง"
+              title="ปิดหน้าต่าง"
+              className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+              <span>ปิด</span>
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
+          {/* Product Image Upload */}
+          <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
+            <div className="w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
+              {imageUrl ? (
+                <ResilientImage
+                  src={imageUrl}
+                  alt="ตัวอย่างรูปสินค้า"
+                  fallbackIcon="image"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="material-symbols-outlined text-[28px] text-on-surface-variant">
+                  image
+                </span>
+              )}
+            </div>
+            <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+              <span className="text-[12px] font-semibold text-on-surface">
+                {isUploadingMainPhoto
+                  ? "กำลังย่อและอัปโหลดรูป..."
+                  : "รูปภาพสินค้าเข้าใหม่"}
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={isUploadingMainPhoto}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="h-9 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    photo_camera
+                  </span>
+                  <span>ถ่ายรูป</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isUploadingMainPhoto}
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="h-9 px-3 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary-fixed-dim text-[12px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    photo_library
+                  </span>
+                  <span>คลังรูปภาพ</span>
+                </button>
+                {imageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setImageUrl(undefined)}
+                    className="h-9 px-2.5 rounded-lg bg-surface-container text-on-surface-variant hover:text-error text-[12px] font-medium cursor-pointer"
+                  >
+                    ลบรูป
+                  </button>
+                )}
+              </div>
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*,.heic,.heif"
+                capture="environment"
+                className="hidden"
+                onChange={handleImageChange}
+              />
+              <input
+                ref={galleryInputRef}
+                type="file"
+                accept="image/*,.heic,.heif"
+                className="hidden"
+                onChange={handleImageChange}
+              />
+            </div>
+          </div>
+
+          {photoAlert && (
+            <div
+              role="alert"
+              className={`rounded-xl px-3 py-2 text-[11.5px] leading-snug flex items-start gap-2 border ${
+                photoAlert.type === "error"
+                  ? "bg-error-container/50 border-error/40 text-error"
+                  : "bg-amber-50 border-amber-300/80 text-amber-900"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
+                {photoAlert.type === "error" ? "error" : "warning"}
+              </span>
+              <span className="flex-1">{photoAlert.message}</span>
+            </div>
+          )}
+
+          {/* Mandatory Added By Name */}
+          <div
+            className={`rounded-xl border p-3 flex flex-col gap-1.5 transition-colors ${
+              addedByError
+                ? "bg-error-container/30 border-error/60"
+                : "bg-primary-fixed/25 border-primary/30"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="add-product-added-by"
+                className="text-[12px] font-bold text-on-surface flex items-center gap-1"
+              >
+                <span className="material-symbols-outlined text-[16px] text-primary">
+                  person
+                </span>
+                <span>
+                  ชื่อผู้เพิ่มสินค้า <span className="text-error">*</span>
+                </span>
+              </label>
+              <span className="text-[10.5px] font-semibold text-error">
+                บังคับระบุ
+              </span>
+            </div>
+            <input
+              ref={addedByInputRef}
+              id="add-product-added-by"
+              type="text"
+              required
+              maxLength={80}
+              value={addedBy}
+              onChange={(e) => {
+                setAddedBy(e.target.value);
+                if (addedByError) setAddedByError("");
+              }}
+              placeholder="กรอกชื่อผู้เพิ่มสินค้า เช่น น้องแพร, พี่แอน, คุณธนวัฒน์"
+              className={`w-full h-10 px-3 rounded-lg bg-surface-container-lowest border text-[13.5px] text-on-surface focus:outline-none ${
+                addedByError
+                  ? "border-error focus:border-error"
+                  : "border-outline-variant/60 focus:border-primary"
+              }`}
+            />
+            {addedByError && (
+              <p className="text-[11px] font-semibold text-error flex items-center gap-1">
+                <span className="material-symbols-outlined text-[14px]">
+                  error
+                </span>
+                <span>{addedByError}</span>
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                รหัสสินค้า (SKU) *
+              </label>
+              <input
+                type="text"
+                required={!name.trim()}
+                value={sku}
+                onChange={(e) => setSku(e.target.value)}
+                placeholder="เช่น 3085 หรือ SKU-BAG-01"
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] font-mono text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                ชื่อสินค้า (ไม่บังคับ · เว้นว่างได้)
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="ตั้งชื่อจากประเภท + รหัสอัตโนมัติ"
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="text-[12px] font-medium text-on-surface-variant">
+                  ประเภท / หมวดหมู่สินค้า *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInlineAddCat((prev) => !prev);
+                    setNewCategoryError("");
+                  }}
+                  className="text-[11px] font-semibold text-primary hover:underline flex items-center gap-0.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[14px]">
+                    {showInlineAddCat ? "close" : "add"}
+                  </span>
+                  <span>
+                    {showInlineAddCat ? "ปิด" : "เพิ่มหมวดหมู่สินค้า"}
+                  </span>
+                </button>
+              </div>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
+              >
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {showInlineAddCat && (
+            <div className="p-2.5 rounded-xl bg-primary-fixed/25 border border-primary/25 flex flex-col gap-1.5">
+              <span className="text-[11px] font-semibold text-primary flex items-center gap-1">
+                <span className="material-symbols-outlined text-[15px]">
+                  category
+                </span>
+                <span>เพิ่มหมวดหมู่สินค้าใหม่</span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newCategoryName}
+                  onChange={(e) => {
+                    setNewCategoryName(e.target.value);
+                    setNewCategoryError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddInlineCategory();
+                    }
+                  }}
+                  placeholder="เช่น กระเป๋าคลัทช์, กระเป๋าคาดอก, กระเป๋าเครื่องสำอาง"
+                  className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddInlineCategory}
+                  className="h-9 px-3 rounded-lg bg-primary text-on-primary text-[12px] font-semibold shrink-0 cursor-pointer"
+                >
+                  เพิ่ม
+                </button>
+              </div>
+              {newCategoryError && (
+                <p className="text-[11px] text-error">{newCategoryError}</p>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                {hasColors
+                  ? "จำนวนรวมจากทุกสี (ใบ/ชิ้น)"
+                  : "จำนวนคงเหลือ (ใบ/ชิ้น)"}
+              </label>
+              <input
+                type="number"
+                min="0"
+                readOnly={hasColors}
+                value={hasColors ? String(totalColorStock) : stock}
+                onChange={(e) => setStock(e.target.value)}
+                className={`w-full h-11 px-3 rounded-lg border border-outline-variant/40 text-[14px] tabular-nums focus:outline-none focus:border-primary ${
+                  hasColors
+                    ? "bg-surface-container text-primary font-semibold"
+                    : "bg-surface-container-low text-on-surface"
+                }`}
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                แจ้งเตือนใกล้หมด (ใบ/ชิ้น)
+              </label>
+              <input
+                type="number"
+                min="1"
+                value={lowThreshold}
+                onChange={(e) => setLowThreshold(e.target.value)}
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          <div className={`grid gap-3 ${role === "owner" ? "grid-cols-2" : "grid-cols-1"}`}>
+            {role === "owner" && (
+              <div>
+                <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                  ต้นทุนต่อชิ้น (฿/ชิ้น)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={cost}
+                  onChange={(e) => setCost(e.target.value)}
+                  className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
+                ราคาขาย (฿/ชิ้น)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={sellPrice}
+                onChange={(e) => setSellPrice(e.target.value)}
+                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-primary font-semibold tabular-nums focus:outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          {/* Color Variants & Per-Color Photos */}
+          <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px] text-primary">
+                  palette
+                </span>
+                <span>สีสินค้า &amp; รูปภาพแยกตามสี</span>
+              </span>
+              <span className="text-[11px] text-on-surface-variant tabular-nums">
+                เลือกแล้ว {selectedColors.length} สี
+              </span>
+            </div>
+
+            {/* Preset Color Swatch Buttons */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {PRESET_COLORS.map((preset) => {
+                const isSelected = selectedColors.some(
+                  (c) => c.name === preset.name
+                );
+                return (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    onClick={() => handleTogglePresetColor(preset)}
+                    className={`h-8 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1.5 border transition-all cursor-pointer ${
+                      isSelected
+                        ? "bg-primary-fixed text-on-primary-fixed border-primary font-semibold shadow-xs"
+                        : "bg-surface-container-lowest text-on-surface border-outline-variant/50 hover:bg-surface-container"
+                    }`}
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                    <span>{preset.name}</span>
+                    {isSelected && (
+                      <span className="material-symbols-outlined text-[14px]">
+                        check
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Custom Color Adder */}
+            <div className="flex items-center gap-1.5">
+              <input
+                type="color"
+                aria-label="เลือกโค้ดสีเพิ่มเติม"
+                value={customColorHex}
+                onChange={(e) => setCustomColorHex(e.target.value)}
+                className="w-9 h-9 rounded-lg border border-outline-variant/50 bg-surface-container-lowest p-0.5 cursor-pointer shrink-0"
+              />
+              <input
+                type="text"
+                value={customColorName}
+                onChange={(e) => setCustomColorName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddCustomColor();
+                  }
+                }}
+                placeholder="เพิ่มสีอื่น เช่น ชมพูพาสเทล, ทองแดง..."
+                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/40 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomColor}
+                disabled={!customColorName.trim()}
+                className="h-9 px-3 rounded-lg bg-surface-container text-primary font-semibold text-[12px] hover:bg-primary-fixed disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                + เพิ่มสี
+              </button>
+            </div>
+
+            {/* Selected Colors with Per-Color Stock Quantity & Image Upload */}
+            {selectedColors.length > 0 && (
+              <div className="flex flex-col gap-2 pt-1 border-t border-outline-variant/30">
+                {selectedColors.map((color, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col gap-2 p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/30"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
+                          {color.imageUrl ? (
+                            <ResilientImage
+                              src={color.imageUrl}
+                              alt={`สี${color.name}`}
+                              fallbackIcon="palette"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span
+                              className="w-5 h-5 rounded-full border border-black/15"
+                              style={{ backgroundColor: color.hex }}
+                            />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <label
+                              title="เปลี่ยนเฉดสี"
+                              className="relative w-4 h-4 rounded-full border border-black/15 shrink-0 cursor-pointer overflow-hidden"
+                              style={{ backgroundColor: color.hex }}
+                            >
+                              <input
+                                type="color"
+                                aria-label={`เฉดสี ${color.name}`}
+                                value={color.hex}
+                                onChange={(e) =>
+                                  setSelectedColors((prev) =>
+                                    prev.map((c, i) =>
+                                      i === idx
+                                        ? { ...c, hex: e.target.value }
+                                        : c
+                                    )
+                                  )
+                                }
+                                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                              />
+                            </label>
+                            {editingAddColorIdx === idx ? (
+                              <div className="flex items-center gap-1 flex-1 min-w-[140px]">
+                                <input
+                                  type="text"
+                                  maxLength={40}
+                                  value={editingAddColorDraft}
+                                  aria-label={`แก้ไขชื่อสี ${idx + 1}`}
+                                  placeholder="พิมพ์ชื่อสีใหม่"
+                                  onChange={(e) =>
+                                    setEditingAddColorDraft(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      const next = editingAddColorDraft
+                                        .trim()
+                                        .slice(0, 40);
+                                      if (next) {
+                                        setSelectedColors((prev) =>
+                                          prev.map((c, i) =>
+                                            i === idx ? { ...c, name: next } : c
+                                          )
+                                        );
+                                      }
+                                      setEditingAddColorIdx(null);
+                                      setEditingAddColorDraft("");
+                                    } else if (e.key === "Escape") {
+                                      setEditingAddColorIdx(null);
+                                      setEditingAddColorDraft("");
+                                    }
+                                  }}
+                                  className="h-7 px-2 rounded-md bg-surface-container-low border border-primary text-[12px] font-semibold text-on-surface flex-1 min-w-0 focus:outline-none focus:bg-surface-container-lowest"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="บันทึกชื่อสี"
+                                  onClick={() => {
+                                    const next = editingAddColorDraft
+                                      .trim()
+                                      .slice(0, 40);
+                                    if (next) {
+                                      setSelectedColors((prev) =>
+                                        prev.map((c, i) =>
+                                          i === idx ? { ...c, name: next } : c
+                                        )
+                                      );
+                                    }
+                                    setEditingAddColorIdx(null);
+                                    setEditingAddColorDraft("");
+                                  }}
+                                  className="w-7 h-7 rounded-md bg-primary text-on-primary flex items-center justify-center shrink-0 cursor-pointer"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    check
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="ยกเลิกการแก้ชื่อสี"
+                                  onClick={() => {
+                                    setEditingAddColorIdx(null);
+                                    setEditingAddColorDraft("");
+                                  }}
+                                  className="w-7 h-7 rounded-md bg-surface-container text-on-surface-variant flex items-center justify-center shrink-0 cursor-pointer"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    close
+                                  </span>
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="text-[12.5px] font-semibold text-on-surface truncate">
+                                  {color.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAddColorIdx(idx);
+                                    setEditingAddColorDraft(color.name);
+                                  }}
+                                  className="h-6 px-1.5 rounded-md bg-surface-container hover:bg-primary-fixed/70 text-on-surface-variant hover:text-primary text-[10.5px] font-semibold inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
+                                >
+                                  <span className="material-symbols-outlined text-[13px]">
+                                    edit
+                                  </span>
+                                  <span>แก้ชื่อสี</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-on-surface-variant mt-0.5">
+                            {uploadingColorIdx === idx
+                              ? "กำลังย่อและอัปโหลดรูป..."
+                              : color.imageUrl
+                                ? "แนบรูปสีแล้ว"
+                                : "ยังไม่มีรูปสี"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          title="ถ่ายรูปสีด้วยกล้อง"
+                          onClick={() => {
+                            activeColorIndexRef.current = idx;
+                            colorCameraInputRef.current?.click();
+                          }}
+                          className="h-8 px-2 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">
+                            photo_camera
+                          </span>
+                          <span className="hidden sm:inline">ถ่ายรูป</span>
+                        </button>
+                        <button
+                          type="button"
+                          title="เพิ่มรูปสีจากคลังรูปภาพ"
+                          onClick={() => {
+                            activeColorIndexRef.current = idx;
+                            colorGalleryInputRef.current?.click();
+                          }}
+                          className="h-8 px-2 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary-fixed-dim text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">
+                            add_photo_alternate
+                          </span>
+                          <span>{color.imageUrl ? "เปลี่ยนรูป" : "เพิ่มรูปสี"}</span>
+                        </button>
+                        {color.imageUrl && (
+                          <button
+                            type="button"
+                            aria-label={`ลบรูปสี${color.name}`}
+                            onClick={() =>
+                              setSelectedColors((prev) =>
+                                prev.map((c, i) =>
+                                  i === idx ? { ...c, imageUrl: undefined } : c
+                                )
+                              )
+                            }
+                            className="w-8 h-8 rounded-lg bg-surface-container text-on-surface-variant hover:text-error flex items-center justify-center cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">
+                              hide_image
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`ลบสี${color.name}`}
+                          onClick={() =>
+                            setSelectedColors((prev) =>
+                              prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          className="w-8 h-8 rounded-lg bg-surface-container text-on-surface-variant hover:text-error flex items-center justify-center cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">
+                            close
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Per-color stock quantity row */}
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-outline-variant/20">
+                      <span className="text-[11px] font-medium text-on-surface-variant">
+                        จำนวนสี{color.name}ในคลัง
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateColorStock(idx, (color.stock ?? 0) - 1)
+                          }
+                          className="w-7 h-7 rounded-md bg-surface-container text-on-surface font-bold text-[14px] flex items-center justify-center cursor-pointer hover:bg-surface-container-high"
+                        >
+                          -
+                        </button>
+                        <input
+                          type="number"
+                          min="0"
+                          aria-label={`จำนวนสี${color.name}`}
+                          value={color.stock ?? 0}
+                          onChange={(e) =>
+                            handleUpdateColorStock(
+                              idx,
+                              parseInt(e.target.value, 10) || 0
+                            )
+                          }
+                          className="w-16 h-7 px-1.5 text-center rounded-md bg-surface-container-low border border-outline-variant/40 text-[13px] font-semibold text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateColorStock(idx, (color.stock ?? 0) + 1)
+                          }
+                          className="w-7 h-7 rounded-md bg-surface-container text-on-surface font-bold text-[14px] flex items-center justify-center cursor-pointer hover:bg-surface-container-high"
+                        >
+                          +
+                        </button>
+                        <span className="text-[11px] text-on-surface-variant">
+                          ใบ/ชิ้น
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between px-1 pt-0.5 text-[11px]">
+                  <span className="text-on-surface-variant">
+                    รวมสต็อกทุกสีอัตโนมัติ
+                  </span>
+                  <span className="font-bold text-primary tabular-nums">
+                    {totalColorStock.toLocaleString()} ใบ/ชิ้น
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <input
+              ref={colorCameraInputRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              capture="environment"
+              className="hidden"
+              onChange={handleColorImageChange}
+            />
+            <input
+              ref={colorGalleryInputRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              className="hidden"
+              onChange={handleColorImageChange}
+            />
+          </div>
+
+          <div className="flex items-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[14px] cursor-pointer"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              disabled={isUploadingMainPhoto || uploadingColorIdx !== null}
+              className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {isUploadingMainPhoto || uploadingColorIdx !== null
+                ? "กำลังอัปโหลดรูป..."
+                : "บันทึกสินค้าใหม่"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+

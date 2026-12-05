@@ -35,21 +35,29 @@ const LoginScreen = lazy(() =>
   import("./components/LoginScreen").then((m) => ({ default: m.LoginScreen }))
 );
 const AddProductModal = lazy(() =>
-  import("./components/Modals").then((m) => ({ default: m.AddProductModal }))
+  import("./components/modals/AddProductModal").then((m) => ({
+    default: m.AddProductModal,
+  }))
 );
 const CreateOrderModal = lazy(() =>
-  import("./components/Modals").then((m) => ({ default: m.CreateOrderModal }))
+  import("./components/modals/CreateOrderModal").then((m) => ({
+    default: m.CreateOrderModal,
+  }))
 );
 const DeliveryConfirmModal = lazy(() =>
-  import("./components/Modals").then((m) => ({
+  import("./components/modals/DeliveryConfirmModal").then((m) => ({
     default: m.DeliveryConfirmModal,
   }))
 );
 const EditProductModal = lazy(() =>
-  import("./components/Modals").then((m) => ({ default: m.EditProductModal }))
+  import("./components/modals/EditProductModal").then((m) => ({
+    default: m.EditProductModal,
+  }))
 );
 const PrintLabelModal = lazy(() =>
-  import("./components/Modals").then((m) => ({ default: m.PrintLabelModal }))
+  import("./components/modals/PrintLabelModal").then((m) => ({
+    default: m.PrintLabelModal,
+  }))
 );
 const StockInModal = lazy(() =>
   import("./components/StockInModal").then((m) => ({ default: m.StockInModal }))
@@ -580,6 +588,10 @@ function DenewStockApp() {
   const [legacyDeviceCache, setLegacyDeviceCache] =
     useState<LegacyDeviceStoreMatch | null>(null);
   const autoRecoveredLegacyRef = useRef<Set<string>>(new Set());
+  const legacyCheckedUidRef = useRef<string | null>(null);
+  const [ordersFetchLimit, setOrdersFetchLimit] = useState<number>(80);
+  const [hasMoreCloudOrders, setHasMoreCloudOrders] = useState<boolean>(false);
+  const [isLoadingMoreOrders, setIsLoadingMoreOrders] = useState<boolean>(false);
 
   const accountIdentifier = formatAccountIdentifier(cloudUser);
 
@@ -1134,6 +1146,17 @@ function DenewStockApp() {
         return;
       }
       try {
+        // Keep local cache compact so mobile/iPad JSON.stringify & localStorage stay <5ms
+        const compactOrders = orders.slice(0, 60).map((o) =>
+          o.deliveryProofImage && o.deliveryProofImage.startsWith("data:")
+            ? { ...o, deliveryProofImage: undefined }
+            : o
+        );
+        const compactStockIn = stockInRecords.slice(0, 30).map((rec) =>
+          rec.receiptImageUrl && rec.receiptImageUrl.startsWith("data:")
+            ? { ...rec, receiptImageUrl: undefined }
+            : rec
+        );
         const payload: PersistedStore = {
           ownerName,
           ownerPin,
@@ -1143,17 +1166,17 @@ function DenewStockApp() {
           shopEnabled,
           categories,
           products,
-          orders,
-          customers,
-          approvals,
+          orders: compactOrders,
+          customers: customers.slice(0, 60),
+          approvals: approvals.slice(0, 30),
           notifications: [],
           accountingEntries: [],
-          stockInRecords,
+          stockInRecords: compactStockIn,
         };
         const storageKey = getAccountStorageKey(uid);
         const serialized = JSON.stringify(payload);
         if (
-          serialized.length <= 1_800_000 &&
+          serialized.length <= 900_000 &&
           serialized !== lastPersistedCacheRef.current
         ) {
           window.localStorage.setItem(storageKey, serialized);
@@ -1170,7 +1193,7 @@ function DenewStockApp() {
       } else {
         persistNow();
       }
-    }, 6000);
+    }, 8000);
 
     return () => {
       window.clearTimeout(timer);
@@ -1303,6 +1326,12 @@ function DenewStockApp() {
             setProducts(cloudProducts);
             stampSynced();
 
+            // Run legacy localStorage scan at most ONCE per signed-in user session
+            if (legacyCheckedUidRef.current === user.uid) {
+              return;
+            }
+            legacyCheckedUidRef.current = user.uid;
+
             const legacyMatch = findBestLegacyDeviceStore(user.uid);
             setLegacyDeviceCache(legacyMatch);
 
@@ -1387,50 +1416,6 @@ function DenewStockApp() {
                   });
               }
             }
-          },
-          handleSnapshotError
-        ),
-        subscribeOrders(
-          user.uid,
-          (cloudOrders) => {
-            if (!hasHydratedOrdersRef.current) {
-              seenOrderStatusesRef.current = new Map(
-                cloudOrders.map((o) => [o.id, o.status])
-              );
-              hasHydratedOrdersRef.current = true;
-            } else {
-              let hasNewOrder = false;
-              let hasNewReadyToShip = false;
-              let hasOtherOrderChange = false;
-              const prevMap = seenOrderStatusesRef.current;
-
-              for (const o of cloudOrders) {
-                const prevStatus = prevMap.get(o.id);
-                if (!prevStatus) {
-                  hasNewOrder = true;
-                } else if (prevStatus !== o.status) {
-                  if (o.status === "ready_to_ship") {
-                    hasNewReadyToShip = true;
-                  } else if (o.status === "packing" || o.status === "shipped") {
-                    hasOtherOrderChange = true;
-                  }
-                }
-              }
-
-              seenOrderStatusesRef.current = new Map(
-                cloudOrders.map((o) => [o.id, o.status])
-              );
-
-              if (hasNewOrder) {
-                triggerAlertSound("new_order");
-              } else if (hasNewReadyToShip) {
-                triggerAlertSound("ready_to_ship");
-              } else if (hasOtherOrderChange) {
-                triggerAlertSound("important_change");
-              }
-            }
-            setOrders(cloudOrders);
-            stampSynced();
           },
           handleSnapshotError
         ),
@@ -1539,6 +1524,80 @@ function DenewStockApp() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Dedicated orders listener bounded to newest N orders (default 80, expandable on demand)
+  // so startup reads & mobile memory stay fast even as historical orders grow.
+  useEffect(() => {
+    const uid = cloudUser?.uid;
+    if (!uid || cloudStatus !== "connected") {
+      return;
+    }
+
+    let cancelled = false;
+    const unsubscribe = subscribeOrders(
+      uid,
+      (cloudOrders, meta) => {
+        if (cancelled) return;
+        if (!hasHydratedOrdersRef.current) {
+          seenOrderStatusesRef.current = new Map(
+            cloudOrders.map((o) => [o.id, o.status])
+          );
+          hasHydratedOrdersRef.current = true;
+        } else {
+          let hasNewOrder = false;
+          let hasNewReadyToShip = false;
+          let hasOtherOrderChange = false;
+          const prevMap = seenOrderStatusesRef.current;
+
+          for (const o of cloudOrders) {
+            const prevStatus = prevMap.get(o.id);
+            if (!prevStatus) {
+              // Avoid false new-order alert when simply loading older historical pages
+              if (!isLoadingMoreOrders) {
+                hasNewOrder = true;
+              }
+            } else if (prevStatus !== o.status) {
+              if (o.status === "ready_to_ship") {
+                hasNewReadyToShip = true;
+              } else if (o.status === "packing" || o.status === "shipped") {
+                hasOtherOrderChange = true;
+              }
+            }
+          }
+
+          seenOrderStatusesRef.current = new Map(
+            cloudOrders.map((o) => [o.id, o.status])
+          );
+
+          if (hasNewOrder) {
+            triggerAlertSound("new_order");
+          } else if (hasNewReadyToShip) {
+            triggerAlertSound("ready_to_ship");
+          } else if (hasOtherOrderChange) {
+            triggerAlertSound("important_change");
+          }
+        }
+        setOrders(cloudOrders);
+        setHasMoreCloudOrders(
+          Boolean(meta?.reachedLimit) && ordersFetchLimit < 500
+        );
+        setIsLoadingMoreOrders(false);
+        stampSynced();
+      },
+      (err) => {
+        if (cancelled) return;
+        setIsLoadingMoreOrders(false);
+        console.error("Firestore orders listener error:", err);
+      },
+      ordersFetchLimit
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudUser?.uid, cloudStatus, ordersFetchLimit]);
 
   const handleSignInWithPassword = async (
     username: string,
@@ -4514,6 +4573,12 @@ function DenewStockApp() {
             onUpdateOrder={handleUpdateOrderOwner}
             onDeleteOrder={handleDeleteOrder}
             onAttachItemImage={handleAttachOrderItemImage}
+            hasMoreCloudOrders={hasMoreCloudOrders}
+            isLoadingMoreOrders={isLoadingMoreOrders}
+            onLoadMoreOrders={() => {
+              setIsLoadingMoreOrders(true);
+              setOrdersFetchLimit((prev) => Math.min(500, prev + 100));
+            }}
           />
         )}
 

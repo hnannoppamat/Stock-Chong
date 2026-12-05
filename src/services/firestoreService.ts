@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -906,74 +907,123 @@ export function subscribeProducts(
 
 export function subscribeOrders(
   uid: string,
-  onData: (orders: Order[]) => void,
+  onData: (orders: Order[], meta?: { reachedLimit: boolean }) => void,
   onError: (err: unknown) => void,
-  maxItems = 300
+  maxItems = 80
 ) {
   const path = `users/${uid}/orders`;
-  const q = query(
+  let activeUnsub: (() => void) | null = null;
+  let unsubscribed = false;
+
+  const mapSnapshot = (snapshot: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }) =>
+    snapshot.docs
+      .map((d) => {
+        const data = d.data() as Record<string, any>;
+        const createdMillis =
+          data.createdAt && typeof data.createdAt.toMillis === "function"
+            ? data.createdAt.toMillis()
+            : 0;
+        return {
+          _sort: createdMillis,
+          order: {
+            id: d.id,
+            customerId:
+              typeof data.customerId === "string" ? data.customerId : undefined,
+            customerName: String(data.customerName || ""),
+            channel: typeof data.channel === "string" ? data.channel : undefined,
+            orderType:
+              data.orderType === "walk_in" || data.orderType === "delivery"
+                ? (data.orderType as OrderFulfillmentType)
+                : undefined,
+            status: data.status || "pending",
+            totalThb: Number(data.totalThb || 0),
+            createdAt: String(data.createdAtLabel || ""),
+            createdAtMillis: createdMillis > 0 ? createdMillis : undefined,
+            shippingOption:
+              data.shippingOption === "store_delivery" ||
+              data.shippingOption === "carrier" ||
+              data.shippingOption === "store_pickup"
+                ? (data.shippingOption as ShippingOption)
+                : undefined,
+            carrierName:
+              typeof data.carrierName === "string" ? data.carrierName : undefined,
+            courier: data.courier as CourierName | undefined,
+            trackingCode: typeof data.trackingCode === "string" ? data.trackingCode : undefined,
+            deliveryMethod: data.deliveryMethod as DeliveryConfirmationMethod | undefined,
+            deliveryProofImage:
+              typeof data.deliveryProofImage === "string" ? data.deliveryProofImage : undefined,
+            cashReceivedThb:
+              typeof data.cashReceivedThb === "number" ? data.cashReceivedThb : undefined,
+            deliveryNote: typeof data.deliveryNote === "string" ? data.deliveryNote : undefined,
+            deliveryConfirmedAt:
+              typeof data.deliveryConfirmedAt === "string"
+                ? data.deliveryConfirmedAt
+                : undefined,
+            shareToken: isValidShareToken(data.shareToken)
+              ? data.shareToken
+              : undefined,
+            items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
+          } as Order,
+        };
+      })
+      .sort((a, b) => b._sort - a._sort)
+      .map((entry) => entry.order);
+
+  const attachFallback = () => {
+    if (unsubscribed) return;
+    const fallbackLimit = Math.max(maxItems, 300);
+    const fallbackQ = query(
+      collection(db, "users", uid, "orders"),
+      where("ownerUid", "==", uid),
+      limit(fallbackLimit)
+    );
+    activeUnsub = onSnapshot(
+      fallbackQ,
+      (snapshot) => {
+        if (unsubscribed) return;
+        onData(mapSnapshot(snapshot), {
+          reachedLimit: snapshot.docs.length >= fallbackLimit,
+        });
+      },
+      (error) => {
+        if (unsubscribed) return;
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped);
+        }
+      }
+    );
+  };
+
+  const orderedQ = query(
     collection(db, "users", uid, "orders"),
     where("ownerUid", "==", uid),
+    orderBy("createdAt", "desc"),
     limit(maxItems)
   );
-  return onSnapshot(
-    q,
+
+  activeUnsub = onSnapshot(
+    orderedQ,
     (snapshot) => {
-      const list: Order[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const createdMillis =
-            data.createdAt && typeof data.createdAt.toMillis === "function"
-              ? data.createdAt.toMillis()
-              : 0;
-          return {
-            _sort: createdMillis,
-            order: {
-              id: d.id,
-              customerId:
-                typeof data.customerId === "string" ? data.customerId : undefined,
-              customerName: String(data.customerName || ""),
-              channel: typeof data.channel === "string" ? data.channel : undefined,
-              orderType:
-                data.orderType === "walk_in" || data.orderType === "delivery"
-                  ? (data.orderType as OrderFulfillmentType)
-                  : undefined,
-              status: data.status || "pending",
-              totalThb: Number(data.totalThb || 0),
-              createdAt: String(data.createdAtLabel || ""),
-              createdAtMillis: createdMillis > 0 ? createdMillis : undefined,
-              shippingOption:
-                data.shippingOption === "store_delivery" ||
-                data.shippingOption === "carrier" ||
-                data.shippingOption === "store_pickup"
-                  ? (data.shippingOption as ShippingOption)
-                  : undefined,
-              carrierName:
-                typeof data.carrierName === "string" ? data.carrierName : undefined,
-              courier: data.courier as CourierName | undefined,
-              trackingCode: typeof data.trackingCode === "string" ? data.trackingCode : undefined,
-              deliveryMethod: data.deliveryMethod as DeliveryConfirmationMethod | undefined,
-              deliveryProofImage:
-                typeof data.deliveryProofImage === "string" ? data.deliveryProofImage : undefined,
-              cashReceivedThb:
-                typeof data.cashReceivedThb === "number" ? data.cashReceivedThb : undefined,
-              deliveryNote: typeof data.deliveryNote === "string" ? data.deliveryNote : undefined,
-              deliveryConfirmedAt:
-                typeof data.deliveryConfirmedAt === "string"
-                  ? data.deliveryConfirmedAt
-                  : undefined,
-              shareToken: isValidShareToken(data.shareToken)
-                ? data.shareToken
-                : undefined,
-              items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
-            } as Order,
-          };
-        })
-        .sort((a, b) => b._sort - a._sort)
-        .map((entry) => entry.order);
-      onData(list);
+      if (unsubscribed) return;
+      onData(mapSnapshot(snapshot), {
+        reachedLimit: snapshot.docs.length >= maxItems,
+      });
     },
     (error) => {
+      if (unsubscribed) return;
+      const code = (error as { code?: string })?.code || "";
+      const msg = String((error as { message?: string })?.message || "").toLowerCase();
+      if (code === "failed-precondition" || msg.includes("index")) {
+        try {
+          activeUnsub?.();
+        } catch {
+          // ignore
+        }
+        attachFallback();
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (wrapped) {
@@ -981,6 +1031,15 @@ export function subscribeOrders(
       }
     }
   );
+
+  return () => {
+    unsubscribed = true;
+    try {
+      activeUnsub?.();
+    } catch {
+      // ignore
+    }
+  };
 }
 
 // --- Write Operations ---
