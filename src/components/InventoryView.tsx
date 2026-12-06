@@ -8,19 +8,19 @@ import {
   useRef,
   useState,
 } from "react";
-import { Order, ProductItem, RoleMode } from "../types";
+import { Order, ProductItem, PublicShopProduct, RoleMode } from "../types";
 import { matchesColorSearchQuery } from "../utils/colorTranslation";
 import { exportStockAndSalesReportCsv } from "../utils/csvExport";
-import { compressPhotoToDataUrl, getThumbnailImageUrl } from "../utils/image";
+import { runLocalShopAssistant } from "../utils/localShopAssistant";
 import {
   resolveProductDisplayImage,
   resolveProductHighResImage,
 } from "../utils/orderItemImage";
 import { ImageLightboxModal, LightboxImageItem } from "./ImageLightboxModal";
-import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
 
-const PRODUCTS_PER_PAGE = 20;
+const INVENTORY_INITIAL_BATCH = 24;
+const INVENTORY_SCROLL_STEP = 24;
 
 type StockFilterMode = "all" | "low" | "normal" | "out";
 type SortMode =
@@ -134,9 +134,9 @@ export const InventoryView = memo(function InventoryView({
 }: InventoryViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [visibleCount, setVisibleCount] = useState(INVENTORY_INITIAL_BATCH);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const listTopRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const [stockFilter, setStockFilter] = useState<StockFilterMode>(
     () => initialStockFilter || loadPersistedStockFilter()
   );
@@ -162,109 +162,157 @@ export const InventoryView = memo(function InventoryView({
   const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[] | null>(null);
 
-  // Staff visual photo search states (for finding SKU & similar styles from customer LINE photos)
-  const photoSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
-  const [photoColorHint, setPhotoColorHint] = useState<string>("");
-  const [photoSearching, setPhotoSearching] = useState<boolean>(false);
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
-  const [photoSummary, setPhotoSummary] = useState<string | null>(null);
-  const [photoDetectedSku, setPhotoDetectedSku] = useState<string | null>(null);
+  // Back-office Conversational Search Assistant ("ผู้ช่วยค้นหา")
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantInput, setAssistantInput] = useState("");
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantMessages, setAssistantMessages] = useState<
+    Array<{ role: "user" | "assistant"; text: string }>
+  >([]);
+  const [assistantMatchIds, setAssistantMatchIds] = useState<string[] | null>(null);
+  const [assistantFollowUps, setAssistantFollowUps] = useState<string[]>([]);
 
-  const runStaffVisualSearch = useCallback(
-    async (imageDataUrl: string, colorHint: string) => {
-      if (products.length === 0) return;
-      setPhotoSearching(true);
-      setPhotoError(null);
+  const clearInventoryAssistant = () => {
+    setAssistantMessages([]);
+    setAssistantMatchIds(null);
+    setAssistantFollowUps([]);
+    setAssistantInput("");
+  };
+
+  const askInventoryAssistant = useCallback(
+    async (rawQuestion: string) => {
+      const q = rawQuestion.trim().slice(0, 300);
+      if (!q || products.length === 0 || assistantLoading) return;
+      setAssistantOpen(true);
+      setAssistantInput("");
+      setAssistantLoading(true);
+      setAssistantMessages((prev) => [...prev, { role: "user", text: q }]);
+
+      const applyResult = (result: {
+        reply: string;
+        matchedProductIds: string[];
+        followUpSuggestions: string[];
+      }) => {
+        const replyText = result.reply.trim();
+        if (replyText) {
+          setAssistantMessages((prev) => [
+            ...prev,
+            { role: "assistant", text: replyText },
+          ]);
+        }
+        setAssistantMatchIds(result.matchedProductIds);
+        setAssistantFollowUps(result.followUpSuggestions.slice(0, 3));
+        setSelectedCategory("ทั้งหมด");
+        setStockFilter("all");
+        if (searchQuery.trim()) setSearchQuery("");
+        setVisibleCount(INVENTORY_INITIAL_BATCH);
+      };
+
+      const runFallback = () => {
+        const mappedProducts: PublicShopProduct[] = products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          sku: p.sku,
+          category: p.category,
+          stock: p.stock,
+          sellPriceThb: p.sellPriceThb,
+          colors: p.colors?.map((c) => ({
+            name: c.name,
+            hex: c.hex,
+            stock: c.stock,
+            imageUrl: c.imageUrl,
+          })),
+          searchTags: p.searchTags,
+        }));
+        applyResult(
+          runLocalShopAssistant({
+            question: q,
+            lang: "th",
+            products: mappedProducts,
+          })
+        );
+      };
+
       try {
-        const compactCatalog = products.slice(0, 300).map((p) => {
-          const rawImg = p.thumbUrl || p.mediumUrl || p.imageUrl || p.image || "";
-          return {
-            id: p.id,
-            sku: p.sku,
-            name: p.name,
-            category: p.category,
-            colors: (p.colors || []).map((c) => c.name).slice(0, 12),
-            thumbUrl: rawImg ? getThumbnailImageUrl(rawImg) : "",
-          };
-        });
-        const res = await fetch("/api/public-shop/visual-search", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Requested-With": "DenewStock",
-          },
-          body: JSON.stringify({
-            imageDataUrl,
-            colorHint: colorHint.trim().slice(0, 60),
-            catalog: compactCatalog,
-          }),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          error?: string;
-          summaryTh?: string;
-          detectedColorTh?: string;
-          detectedSku?: string;
-          matchedProductIds?: string[];
-        };
-        if (!res.ok || !data.ok) {
-          setPhotoError(
-            data.error || "ไม่สามารถค้นหาจากรูปถ่ายได้ชั่วคราว กรุณาลองใหม่"
-          );
-          setPhotoMatchIds(null);
+        const compactCatalog = products.slice(0, 400).map((p) => ({
+          id: p.id,
+          sku: p.sku,
+          name: p.name,
+          category: p.category,
+          stock: p.stock,
+          sellPriceThb: p.sellPriceThb,
+          colors: (p.colors || []).slice(0, 14).map((c) => ({
+            name: c.name,
+            stock: typeof c.stock === "number" ? c.stock : undefined,
+          })),
+          searchTags: p.searchTags || "",
+        }));
+
+        const controller =
+          typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timeoutId = controller
+          ? window.setTimeout(() => controller.abort(), 8000)
+          : null;
+
+        let res: Response;
+        try {
+          res = await fetch("/api/public-shop/ask-assistant", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "DenewStock",
+            },
+            signal: controller?.signal,
+            body: JSON.stringify({
+              question: q,
+              lang: "th",
+              history: assistantMessages.slice(-6),
+              catalog: compactCatalog,
+            }),
+          });
+        } finally {
+          if (timeoutId !== null) window.clearTimeout(timeoutId);
+        }
+
+        if (!res.ok) {
+          runFallback();
           return;
         }
-        const matchedIds = Array.isArray(data.matchedProductIds)
-          ? data.matchedProductIds.filter((id): id is string => typeof id === "string")
-          : [];
-        setPhotoMatchIds(matchedIds);
-        setPhotoSummary(data.summaryTh || null);
-        setPhotoDetectedSku(
-          data.detectedSku && data.detectedSku.trim()
-            ? data.detectedSku.trim()
-            : null
-        );
-        if (!colorHint.trim() && data.detectedColorTh?.trim()) {
-          setPhotoColorHint(data.detectedColorTh.trim());
+        const data = (await res.json()) as {
+          ok?: boolean;
+          reply?: string;
+          matchedProductIds?: string[];
+          followUpSuggestions?: string[];
+        };
+        if (!data.ok) {
+          runFallback();
+          return;
         }
-        setCurrentPage(1);
+        const matched = Array.isArray(data.matchedProductIds)
+          ? data.matchedProductIds.filter(
+              (id): id is string => typeof id === "string"
+            )
+          : [];
+        const followUps = Array.isArray(data.followUpSuggestions)
+          ? data.followUpSuggestions
+              .filter(
+                (s): s is string => typeof s === "string" && s.trim().length > 0
+              )
+              .slice(0, 3)
+          : [];
+        applyResult({
+          reply: (data.reply || "").trim(),
+          matchedProductIds: matched,
+          followUpSuggestions: followUps,
+        });
       } catch {
-        setPhotoError("เชื่อมต่อระบบค้นหาด้วยรูปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
+        runFallback();
       } finally {
-        setPhotoSearching(false);
+        setAssistantLoading(false);
       }
     },
-    [products]
+    [assistantLoading, assistantMessages, products, searchQuery]
   );
-
-  const handleStaffPhotoPicked = async (file: File | null | undefined) => {
-    if (!file) return;
-    setPhotoError(null);
-    setPhotoSearching(true);
-    try {
-      const dataUrl = await compressPhotoToDataUrl(file, 640, 0.78);
-      setPhotoPreviewUrl(dataUrl);
-      await runStaffVisualSearch(dataUrl, photoColorHint);
-    } catch {
-      setPhotoSearching(false);
-      setPhotoError("ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองเลือกรูปใหม่");
-    }
-  };
-
-  const clearStaffPhotoSearch = () => {
-    setPhotoPreviewUrl(null);
-    setPhotoMatchIds(null);
-    setPhotoSummary(null);
-    setPhotoDetectedSku(null);
-    setPhotoError(null);
-    setPhotoSearching(false);
-    setPhotoColorHint("");
-    if (photoSearchInputRef.current) {
-      photoSearchInputRef.current.value = "";
-    }
-  };
 
   const openProductLightbox = (product: ProductItem) => {
     const items: LightboxImageItem[] = [];
@@ -470,11 +518,11 @@ export const InventoryView = memo(function InventoryView({
     const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
     const normalizedQuery = normalizeSkuText(trimmed);
 
-    // When staff searches by customer photo, rank closest & similar products across all categories
-    if (photoMatchIds !== null) {
+    // When Search Assistant has ranked matches, present them in relevance order across all categories
+    if (assistantMatchIds !== null) {
       const byId = new Map(products.map((p) => [p.id, p]));
       const ranked: ProductItem[] = [];
-      for (const id of photoMatchIds) {
+      for (const id of assistantMatchIds) {
         const p = byId.get(id);
         if (!p) continue;
         if (
@@ -577,32 +625,45 @@ export const InventoryView = memo(function InventoryView({
     deferredSearchQuery,
     stockFilter,
     sortMode,
-    photoMatchIds,
+    assistantMatchIds,
   ]);
 
   useEffect(() => {
-    setCurrentPage(1);
-  }, [deferredSearchQuery, selectedCategory, stockFilter, sortMode, photoMatchIds]);
+    setVisibleCount(INVENTORY_INITIAL_BATCH);
+  }, [deferredSearchQuery, selectedCategory, stockFilter, sortMode, assistantMatchIds]);
 
-  const totalPages = Math.max(
-    1,
-    Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE)
+  const hasMoreProducts = visibleCount < filteredProducts.length;
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
   );
-  const safeCurrentPage = Math.min(currentPage, totalPages);
-  const pagedProducts = useMemo(() => {
-    const start = (safeCurrentPage - 1) * PRODUCTS_PER_PAGE;
-    return filteredProducts.slice(start, start + PRODUCTS_PER_PAGE);
-  }, [filteredProducts, safeCurrentPage]);
+
+  useEffect(() => {
+    if (!hasMoreProducts) return;
+    const sentinel = loadMoreRef.current;
+    if (!sentinel) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisibleCount(filteredProducts.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) =>
+            Math.min(prev + INVENTORY_SCROLL_STEP, filteredProducts.length)
+          );
+        }
+      },
+      { rootMargin: "600px 0px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreProducts, filteredProducts.length, viewMode]);
 
   const selectedMoveIdSet = useMemo(
     () => new Set(selectedMoveIds),
     [selectedMoveIds]
   );
-
-  const handlePageChange = (page: number) => {
-    setCurrentPage(page);
-    listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
 
   const filteredCategoryMenuOptions = useMemo(() => {
     const q = categorySearch.trim().toLowerCase();
@@ -968,34 +1029,33 @@ export const InventoryView = memo(function InventoryView({
                 /
               </kbd>
             )}
-            <input
-              ref={photoSearchInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const picked = e.target.files?.[0];
-                void handleStaffPhotoPicked(picked);
-                e.currentTarget.value = "";
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => photoSearchInputRef.current?.click()}
-              disabled={photoSearching}
-              title="อัปโหลดรูปจากลูกค้าเพื่อหารหัส SKU และรุ่นใกล้เคียง"
-              className="ml-1.5 h-8 px-2.5 rounded-lg bg-primary-fixed hover:bg-primary/20 text-on-primary-fixed text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-60"
-            >
-              <span
-                className={`material-symbols-outlined text-[16px] ${
-                  photoSearching ? "animate-spin" : ""
-                }`}
-              >
-                {photoSearching ? "progress_activity" : "photo_camera"}
-              </span>
-              <span className="hidden xs:inline sm:inline">ค้นหาด้วยรูป</span>
-            </button>
           </div>
+
+          {/* Search Assistant Toggle Button right next to Search Bar */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowFilterMenu(false);
+              setShowCategoryMenu(false);
+              setAssistantOpen((prev) => !prev);
+            }}
+            title="ผู้ช่วยค้นหาสินค้า (พิมพ์ถามจากคำที่ลูกค้าถาม เช่น เป้ได้สะพายได้, หนังลิ้นจี่, งบ 250)"
+            className={`h-11 px-2.5 sm:px-3.5 rounded-xl border text-[12px] sm:text-[12.5px] font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors active:scale-95 ${
+              assistantOpen || assistantMatchIds !== null
+                ? "bg-primary text-on-primary border-primary shadow-xs"
+                : "bg-primary-fixed/70 hover:bg-primary-fixed border-primary/45 text-on-primary-fixed"
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">
+              auto_awesome
+            </span>
+            <span className="hidden sm:inline">ผู้ช่วยค้นหา</span>
+            {assistantMatchIds !== null && (
+              <span className="px-1.5 py-0.5 rounded-md bg-white/25 text-[10px] font-extrabold tabular-nums">
+                {assistantMatchIds.length}
+              </span>
+            )}
+          </button>
 
           {/* Icon-Only Quick Filter & Sort Button */}
           <div className="relative shrink-0" ref={filterPopoverRef}>
@@ -1144,82 +1204,32 @@ export const InventoryView = memo(function InventoryView({
           </div>
         </div>
 
-        {/* Staff Visual Photo Search Result Banner */}
-        {(photoPreviewUrl || photoSearching || photoError) && (
-          <div className="rounded-xl bg-primary-fixed/30 border border-primary/40 p-2.5 flex items-start gap-2.5">
-            {photoPreviewUrl && (
-              <img
-                src={photoPreviewUrl}
-                alt="รูปที่ใช้ค้นหา"
-                className="w-14 h-14 rounded-lg object-cover border border-outline-variant/45 bg-white shrink-0"
-              />
-            )}
-            <div className="flex-1 min-w-0 flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-bold text-on-surface flex items-center gap-1 min-w-0">
-                  <span className="material-symbols-outlined text-[16px] text-primary shrink-0">
-                    auto_awesome
-                  </span>
-                  <span className="truncate">
-                    {photoSearching
-                      ? "กำลังเทียบสินค้าจากรูปถ่าย..."
-                      : `พบสินค้าตรง/ใกล้เคียง ${filteredProducts.length} รุ่น`}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={clearStaffPhotoSearch}
-                  className="h-7 px-2 rounded-lg bg-white border border-outline-variant/55 text-[11px] font-semibold text-on-surface-variant hover:text-error flex items-center gap-0.5 cursor-pointer shrink-0"
-                >
-                  <span className="material-symbols-outlined text-[14px]">
-                    close
-                  </span>
-                  <span>ล้างรูป</span>
-                </button>
-              </div>
-
-              {(photoSummary || photoDetectedSku) && !photoSearching && (
-                <p className="text-[11.5px] text-on-surface-variant leading-snug">
-                  {photoSummary || ""}
-                  {photoDetectedSku ? ` · รหัสในรูป: ${photoDetectedSku}` : ""}
-                </p>
-              )}
-              {photoError && (
-                <p className="text-[11.5px] font-semibold text-error">
-                  {photoError}
-                </p>
-              )}
-
-              <div className="flex items-center gap-1.5 pt-0.5">
-                <div className="flex-1 flex items-center gap-1.5 h-8 px-2 rounded-lg bg-white border border-outline-variant/60 focus-within:border-primary">
-                  <span className="material-symbols-outlined text-[15px] text-primary shrink-0">
-                    palette
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={40}
-                    value={photoColorHint}
-                    onChange={(e) => setPhotoColorHint(e.target.value)}
-                    placeholder="ระบุสีเพิ่มเติม เช่น ชมพู, ดำ, ครีม..."
-                    className="w-full min-w-0 bg-transparent text-[12px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none"
-                  />
-                </div>
-                {photoPreviewUrl && (
-                  <button
-                    type="button"
-                    disabled={photoSearching}
-                    onClick={() =>
-                      void runStaffVisualSearch(photoPreviewUrl, photoColorHint)
-                    }
-                    className="h-8 px-2.5 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[11.5px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60"
-                  >
-                    <span className="material-symbols-outlined text-[14px]">
-                      search
-                    </span>
-                    <span>ค้นหาซ้ำ</span>
-                  </button>
-                )}
-              </div>
+        {/* Compact Active Assistant Banner when panel collapsed */}
+        {!assistantOpen && assistantMatchIds !== null && (
+          <div className="rounded-lg bg-[#fff7fb] border border-primary/35 px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 text-[11.5px] text-on-surface font-semibold min-w-0">
+              <span className="material-symbols-outlined text-[15px] text-primary shrink-0">
+                auto_awesome
+              </span>
+              <span className="truncate">
+                กำลังแสดงผลจากผู้ช่วยค้นหา ({filteredProducts.length} รุ่น)
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAssistantOpen(true)}
+                className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+              >
+                ถามต่อ
+              </button>
+              <button
+                type="button"
+                onClick={clearInventoryAssistant}
+                className="text-[11px] font-semibold text-on-surface-variant hover:text-error cursor-pointer"
+              >
+                ล้างผล
+              </button>
             </div>
           </div>
         )}
@@ -1805,6 +1815,169 @@ export const InventoryView = memo(function InventoryView({
         </span>
       </div>
 
+      {/* Back-Office Conversational Search Assistant Panel */}
+      {assistantOpen && (
+        <section className="rounded-2xl border border-primary/40 bg-[#fff7fb] p-3.5 sm:p-4 flex flex-col gap-3 shadow-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[18px]">
+                  auto_awesome
+                </span>
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-[13.5px] font-bold text-on-surface leading-tight">
+                  ผู้ช่วยค้นหาสินค้าหลังบ้าน
+                </h2>
+                <p className="text-[11.5px] text-on-surface-variant">
+                  พิมพ์หรือวางคำถามจากลูกค้าได้เลย เช่น เป้ได้สะพายได้, หนังลิ้นจี่, งบไม่เกิน 250, กระเป๋าลาคอส
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(assistantMessages.length > 0 || assistantMatchIds !== null) && (
+                <button
+                  type="button"
+                  onClick={clearInventoryAssistant}
+                  className="h-7 px-2.5 rounded-lg bg-white border border-outline-variant/55 text-[11px] font-semibold text-on-surface-variant hover:text-error cursor-pointer"
+                >
+                  เริ่มใหม่
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAssistantOpen(false)}
+                aria-label="พับผู้ช่วยค้นหา"
+                className="w-7 h-7 rounded-lg bg-white border border-outline-variant/55 text-on-surface-variant hover:text-on-surface flex items-center justify-center cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  close
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {assistantMessages.length === 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "เป้ได้สะพายได้มีมั้ย",
+                "กระเป๋าสะพายผู้หญิงมีแบบไหนบ้าง",
+                "กระเป๋าผู้ชายมีของมั้ย",
+                "งบไม่เกิน 250 มีรุ่นไหนบ้าง",
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={assistantLoading}
+                  onClick={() => void askInventoryAssistant(preset)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-primary-fixed/60 border border-primary/30 text-[12px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[14px] text-primary">
+                    quickreply
+                  </span>
+                  <span>{preset}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {assistantMessages.length > 0 && (
+            <div className="flex flex-col gap-2 max-h-48 overflow-y-auto pr-0.5">
+              {assistantMessages.map((msg, idx) => (
+                <div
+                  key={idx}
+                  className={`flex ${
+                    msg.role === "user" ? "justify-end" : "justify-start"
+                  }`}
+                >
+                  <div
+                    className={`max-w-[90%] rounded-2xl px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-line ${
+                      msg.role === "user"
+                        ? "bg-primary text-on-primary rounded-br-sm font-medium"
+                        : "bg-white border border-outline-variant/50 text-on-surface rounded-bl-sm shadow-2xs"
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                </div>
+              ))}
+              {assistantLoading && (
+                <div className="flex justify-start">
+                  <div className="rounded-2xl rounded-bl-sm bg-white border border-outline-variant/50 px-3 py-2 text-[12px] text-on-surface-variant flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[16px] text-primary animate-spin">
+                      progress_activity
+                    </span>
+                    <span>กำลังเช็กสต็อกและคัดรุ่นให้สักครู่...</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {assistantFollowUps.length > 0 && !assistantLoading && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-on-surface-variant">
+                ถามต่อ:
+              </span>
+              {assistantFollowUps.map((sug) => (
+                <button
+                  key={sug}
+                  type="button"
+                  onClick={() => void askInventoryAssistant(sug)}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-primary-fixed/60 border border-outline-variant/55 text-[11.5px] font-semibold text-primary cursor-pointer transition-colors"
+                >
+                  {sug}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void askInventoryAssistant(assistantInput);
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              maxLength={300}
+              value={assistantInput}
+              onChange={(e) => setAssistantInput(e.target.value)}
+              placeholder="พิมพ์ถาม เช่น เป้เด็กสีหวาน, กระเป๋าผู้ชายหนังลิ้นจี่, งบไม่เกิน 250..."
+              className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white border border-primary/40 text-[13px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+            />
+            <button
+              type="submit"
+              disabled={assistantLoading || !assistantInput.trim()}
+              className="h-10 px-3.5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[12.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <span className="material-symbols-outlined text-[17px]">
+                send
+              </span>
+              <span>ค้นหา</span>
+            </button>
+          </form>
+
+          {assistantMatchIds !== null && !assistantLoading && (
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-primary/20 text-[11.5px]">
+              <span className="font-semibold text-on-surface">
+                {assistantMatchIds.length > 0
+                  ? `แสดงสินค้าที่ผู้ช่วยคัดให้ด้านล่าง ${filteredProducts.length} รุ่น`
+                  : "ไม่พบรุ่นที่ตรงเป๊ะ กด 'เริ่มใหม่' เพื่อดูสินค้าทั้งหมดในคลัง"}
+              </span>
+              <button
+                type="button"
+                onClick={clearInventoryAssistant}
+                className="font-bold text-primary hover:underline cursor-pointer shrink-0"
+              >
+                ดูสินค้าทั้งหมด
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Empty State OR Product Grid / Warehouse Table */}
       {filteredProducts.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-12 text-center gap-2 bg-surface-container-lowest border border-outline-variant/40 rounded-xl">
@@ -1817,18 +1990,33 @@ export const InventoryView = memo(function InventoryView({
             ไม่พบสินค้าที่ตรงกับตัวกรอง
           </p>
           <p className="text-[13px] text-on-surface-variant">
-            ลองล้างคำค้นหา เปลี่ยนหมวดหมู่ หรือเพิ่มสินค้าใหม่เข้าคลัง
+            ลองล้างคำค้นหา เปลี่ยนหมวดหมู่ หรือให้ผู้ช่วยค้นหาช่วยหาจากลักษณะสินค้า
           </p>
-          <div className="flex items-center gap-2 mt-2">
+          <div className="flex items-center justify-center flex-wrap gap-2 mt-2">
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                disabled={assistantLoading}
+                onClick={() => void askInventoryAssistant(searchQuery.trim())}
+                className="h-9 px-3.5 rounded-lg bg-primary text-on-primary text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  auto_awesome
+                </span>
+                <span>ให้ผู้ช่วยค้นหา "{searchQuery.trim().slice(0, 24)}"</span>
+              </button>
+            )}
             {(searchQuery ||
               stockFilter !== "all" ||
-              selectedCategory !== "ทั้งหมด") && (
+              selectedCategory !== "ทั้งหมด" ||
+              assistantMatchIds !== null) && (
               <button
                 type="button"
                 onClick={() => {
                   setSearchQuery("");
                   setStockFilter("all");
                   setSelectedCategory("ทั้งหมด");
+                  clearInventoryAssistant();
                 }}
                 className="h-9 px-3.5 rounded-lg bg-surface-container text-on-surface text-[12px] font-semibold cursor-pointer"
               >
@@ -1845,18 +2033,11 @@ export const InventoryView = memo(function InventoryView({
           </div>
         </div>
       ) : viewMode === "table" ? (
-        /* High-Density Warehouse Table View (Paginated 20/page for iPad Safari) */
-        <div ref={listTopRef} className="flex flex-col gap-3">
-          <PaginationBar
-            currentPage={safeCurrentPage}
-            totalItems={filteredProducts.length}
-            pageSize={PRODUCTS_PER_PAGE}
-            itemLabel="สินค้า"
-            onPageChange={handlePageChange}
-          />
+        /* High-Density Warehouse Table View (Continuous Infinite Scroll) */
+        <div className="flex flex-col gap-3">
           {/* Mobile Product Row List (iPhone / Small Screens — crisp 56x56px thumbnail always visible next to product name) */}
           <div className="md:hidden flex flex-col gap-2">
-            {pagedProducts.map((product, productIdx) => {
+            {visibleProducts.map((product, productIdx) => {
               const isLow = product.stock < product.lowThreshold;
               const isOut = product.stock <= 0;
               const isConfirmingDel = confirmDeleteProductId === product.id;
@@ -2060,7 +2241,7 @@ export const InventoryView = memo(function InventoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-container text-[13px]">
-                {pagedProducts.map((product) => {
+                {visibleProducts.map((product) => {
                   const isLow = product.stock < product.lowThreshold;
                   const isOut = product.stock <= 0;
                   const isConfirmingDel =
@@ -2243,26 +2424,42 @@ export const InventoryView = memo(function InventoryView({
             </table>
           </div>
           </div>
-          <PaginationBar
-            currentPage={safeCurrentPage}
-            totalItems={filteredProducts.length}
-            pageSize={PRODUCTS_PER_PAGE}
-            itemLabel="สินค้า"
-            onPageChange={handlePageChange}
-          />
+          {hasMoreProducts ? (
+            <div
+              ref={loadMoreRef}
+              className="flex flex-col items-center justify-center py-4 gap-2"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) =>
+                    Math.min(prev + INVENTORY_SCROLL_STEP, filteredProducts.length)
+                  )
+                }
+                className="h-9 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface-variant flex items-center gap-1.5 cursor-pointer tabular-nums"
+              >
+                <span className="material-symbols-outlined text-[16px] text-primary">
+                  expand_more
+                </span>
+                <span>
+                  โหลดสินค้าเพิ่ม ({visibleProducts.length.toLocaleString()} /{" "}
+                  {filteredProducts.length.toLocaleString()} รายการ)
+                </span>
+              </button>
+            </div>
+          ) : (
+            filteredProducts.length > INVENTORY_INITIAL_BATCH && (
+              <p className="text-center text-[11.5px] text-on-surface-variant/80 py-2 tabular-nums">
+                แสดงครบทั้งหมด {filteredProducts.length.toLocaleString()} รายการแล้ว
+              </p>
+            )
+          )}
         </div>
       ) : (
-        /* Square Product Tile Cards Grid View (Paginated 20/page for iPad Safari) */
-        <div ref={listTopRef} className="flex flex-col gap-3 w-full">
-          <PaginationBar
-            currentPage={safeCurrentPage}
-            totalItems={filteredProducts.length}
-            pageSize={PRODUCTS_PER_PAGE}
-            itemLabel="สินค้า"
-            onPageChange={handlePageChange}
-          />
+        /* Square Product Tile Cards Grid View (Continuous Infinite Scroll) */
+        <div className="flex flex-col gap-3 w-full">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 w-full">
-          {pagedProducts.map((product, productIdx) => {
+          {visibleProducts.map((product, productIdx) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
             const showLowStockNumber = product.stock > 0 && product.stock <= 5;
@@ -2524,13 +2721,36 @@ export const InventoryView = memo(function InventoryView({
             );
           })}
           </div>
-          <PaginationBar
-            currentPage={safeCurrentPage}
-            totalItems={filteredProducts.length}
-            pageSize={PRODUCTS_PER_PAGE}
-            itemLabel="สินค้า"
-            onPageChange={handlePageChange}
-          />
+          {hasMoreProducts ? (
+            <div
+              ref={loadMoreRef}
+              className="flex flex-col items-center justify-center py-4 gap-2"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) =>
+                    Math.min(prev + INVENTORY_SCROLL_STEP, filteredProducts.length)
+                  )
+                }
+                className="h-9 px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface-variant flex items-center gap-1.5 cursor-pointer tabular-nums"
+              >
+                <span className="material-symbols-outlined text-[16px] text-primary">
+                  expand_more
+                </span>
+                <span>
+                  โหลดสินค้าเพิ่ม ({visibleProducts.length.toLocaleString()} /{" "}
+                  {filteredProducts.length.toLocaleString()} รายการ)
+                </span>
+              </button>
+            </div>
+          ) : (
+            filteredProducts.length > INVENTORY_INITIAL_BATCH && (
+              <p className="text-center text-[11.5px] text-on-surface-variant/80 py-2 tabular-nums">
+                แสดงครบทั้งหมด {filteredProducts.length.toLocaleString()} รายการแล้ว
+              </p>
+            )
+          )}
         </div>
       )}
       {/* Full-Screen Pinch-to-Zoom Product Lightbox */}
