@@ -1797,6 +1797,7 @@ async function startServer() {
     sellPriceThb: number;
     imageUrl?: string;
     colors?: { name: string; hex: string; stock?: number; imageUrl?: string }[];
+    searchTags?: string;
   }
 
   interface StoredPublicShopRecord {
@@ -1977,6 +1978,9 @@ async function startServer() {
               return colorObj;
             });
           if (colors.length > 0) clean.colors = colors;
+        }
+        if (typeof p.searchTags === "string" && p.searchTags.trim()) {
+          clean.searchTags = p.searchTags.trim().slice(0, 300);
         }
         return clean;
       })
@@ -2449,6 +2453,433 @@ async function startServer() {
         error: isQuota
           ? "ระบบค้นหาด้วยรูปใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่ภายหลัง"
           : "ไม่สามารถวิเคราะห์รูปถ่ายได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง",
+      });
+    }
+  });
+
+  // --- Customer Storefront Conversational Search Assistant (Server-side Gemini API) ---
+  const shopAssistantRateLimitMap = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
+  app.post("/api/public-shop/ask-assistant", async (req, res) => {
+    const ipKey = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 64);
+    const nowMs = Date.now();
+    const rate = shopAssistantRateLimitMap.get(ipKey);
+    if (!rate || rate.resetAt < nowMs) {
+      shopAssistantRateLimitMap.set(ipKey, { count: 1, resetAt: nowMs + 60_000 });
+    } else if (rate.count >= 25) {
+      res.status(429).json({
+        ok: false,
+        error: "ถามผู้ช่วยค้นหาถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        error: "ระบบผู้ช่วยค้นหายังไม่พร้อมใช้งานในขณะนี้",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        question?: unknown;
+        lang?: unknown;
+        history?: unknown;
+        catalog?: unknown;
+      };
+
+      const question =
+        typeof body.question === "string" ? body.question.trim().slice(0, 300) : "";
+      if (!question) {
+        res.status(400).json({
+          ok: false,
+          error: "กรุณาพิมพ์คำถามหรือลักษณะสินค้าที่ต้องการค้นหา",
+        });
+        return;
+      }
+
+      const preferredLang: "th" | "zh" = body.lang === "zh" ? "zh" : "th";
+      const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
+      if (rawCatalog.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรายการสินค้าในร้านสำหรับค้นหา",
+        });
+        return;
+      }
+
+      interface AssistantCatalogItem {
+        id: string;
+        sku: string;
+        name: string;
+        category: string;
+        stock: number;
+        sellPriceThb: number;
+        colors: { name: string; stock?: number }[];
+        searchTags: string;
+      }
+
+      const safeCatalog: AssistantCatalogItem[] = rawCatalog
+        .slice(0, 400)
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === "object")
+        )
+        .map((item) => ({
+          id: String(item.id || "").trim().slice(0, 128),
+          sku: String(item.sku || "").trim().slice(0, 64),
+          name: String(item.name || "").trim().slice(0, 120),
+          category: String(item.category || "").trim().slice(0, 60),
+          stock: Math.max(0, Math.min(1_000_000, Math.round(Number(item.stock) || 0))),
+          sellPriceThb: Math.max(
+            0,
+            Math.min(10_000_000, Number((Number(item.sellPriceThb) || 0).toFixed(2)))
+          ),
+          colors: Array.isArray(item.colors)
+            ? item.colors
+                .slice(0, 14)
+                .map((c) => {
+                  if (typeof c === "string") {
+                    return { name: c.trim().slice(0, 30) };
+                  }
+                  if (c && typeof c === "object") {
+                    const obj = c as Record<string, unknown>;
+                    const name =
+                      typeof obj.name === "string" ? obj.name.trim().slice(0, 30) : "";
+                    const stockVal =
+                      typeof obj.stock === "number" && Number.isFinite(obj.stock)
+                        ? Math.max(0, Math.round(obj.stock))
+                        : undefined;
+                    return { name, stock: stockVal };
+                  }
+                  return { name: "" };
+                })
+                .filter((c) => c.name.length > 0)
+            : [],
+          searchTags:
+            typeof item.searchTags === "string"
+              ? item.searchTags.trim().slice(0, 240)
+              : "",
+        }))
+        .filter((item) => item.id.length > 0);
+
+      if (safeCatalog.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรายการสินค้าในร้านสำหรับค้นหา",
+        });
+        return;
+      }
+
+      const catalogById = new Map(safeCatalog.map((item) => [item.id, item]));
+
+      const safeHistory = Array.isArray(body.history)
+        ? body.history
+            .slice(-6)
+            .filter(
+              (entry): entry is { role?: unknown; text?: unknown } =>
+                Boolean(entry && typeof entry === "object")
+            )
+            .map((entry) => ({
+              role: entry.role === "assistant" ? "assistant" : "user",
+              text:
+                typeof entry.text === "string" ? entry.text.trim().slice(0, 240) : "",
+            }))
+            .filter((entry) => entry.text.length > 0)
+        : [];
+
+      const catalogLines = safeCatalog
+        .map((item) => {
+          const colorText =
+            item.colors.length > 0
+              ? item.colors
+                  .map((c) =>
+                    typeof c.stock === "number" ? `${c.name}(${c.stock})` : c.name
+                  )
+                  .join(",")
+              : "";
+          return [
+            `ID:${item.id}`,
+            `SKU:${item.sku}`,
+            `Cat:${item.category}`,
+            `Name:${item.name}`,
+            `Price:฿${item.sellPriceThb}`,
+            `Stock:${item.stock}`,
+            colorText ? `Colors:${colorText}` : "",
+            item.searchTags ? `Tags:${item.searchTags}` : "",
+          ]
+            .filter(Boolean)
+            .join(" | ");
+        })
+        .join("\n");
+
+      const historyText =
+        safeHistory.length > 0
+          ? [
+              "RECENT CONVERSATION:",
+              ...safeHistory.map(
+                (h) => `${h.role === "user" ? "Customer" : "Assistant"}: ${h.text}`
+              ),
+              "",
+            ].join("\n")
+          : "";
+
+      const prompt = [
+        "You are a warm, helpful, honest shop search assistant for ร้านจง Dénew Bag Store (a Thai-Chinese wholesale & retail bag store).",
+        "Customers ask naturally without knowing SKUs — e.g. brand/style nicknames ('กระเป๋าลาคอสมารึยัง'), bag types ('กระเป๋าสะพายผู้หญิงมีแบบไหนบ้าง', 'เป้ได้สะพายได้'), materials ('หนังลิ้นจี่', 'ผ้าเกาหลี'), audience ('เด็ก', 'ผู้ชาย', 'ผู้หญิง', 'นักเรียน'), colors, price/budget ('ไม่เกิน 250', 'ราคานี้มีมั้ย'), and stock availability ('มีของมั้ย', 'มารึยัง').",
+        "STRICT RULES:",
+        "1. ONLY recommend or claim stock for products that ACTUALLY EXIST in STORE CATALOG below. NEVER invent SKUs, colors, prices, or stock.",
+        "2. Check Stock carefully: Stock > 0 means ready to ship (พร้อมส่ง / 有现货); Stock == 0 means out of stock (หมดชั่วคราว / 暂时缺货).",
+        "3. If the exact requested item/brand/material is NOT clearly listed in the catalog or is out of stock (Stock:0), tell the customer honestly (e.g. ยังไม่มีรุ่นนี้ในสต็อกตอนนี้ หรือ แนะนำสอบถามพนักงานเพิ่มเติมหากเป็นรุ่นเข้าใหม่) AND offer up to 6 closest in-stock alternatives from related categories.",
+        "4. Rank matchedProductIds with exact in-stock matches FIRST, then close in-stock alternatives, then matching out-of-stock items only if the customer specifically asked if a model has arrived. Return at most 12 IDs, verbatim from the catalog.",
+        `5. Language: Reply in ${
+          preferredLang === "zh"
+            ? "Simplified Chinese (简体中文)"
+            : "polite natural Thai (ใช้คำลงท้าย ค่ะ/ครับ สั้น กระชับ อ่านง่าย 2–4 ประโยค)"
+        }. However, if the customer wrote their question clearly in Chinese, reply in Simplified Chinese; if in Thai, reply in Thai.`,
+        "6. Provide 2-3 very short tappable followUpSuggestions (<= 28 chars each) in the reply language to help the customer narrow down by color, budget, or related style.",
+        "",
+        historyText,
+        `CUSTOMER QUESTION: ${question}`,
+        "",
+        "STORE CATALOG:",
+        catalogLines,
+      ].join("\n");
+
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: {
+                type: Type.STRING,
+                description:
+                  "Helpful, honest, concise answer (2-4 short sentences) quoting real matched models, colors, prices, and stock status.",
+              },
+              matchedProductIds: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  "Up to 12 best-matching product IDs verbatim from STORE CATALOG, exact in-stock matches first.",
+              },
+              followUpSuggestions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  "2 to 3 short tappable follow-up questions (max 28 chars each) in the same language as reply.",
+              },
+            },
+            required: ["reply", "matchedProductIds", "followUpSuggestions"],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        reply?: string;
+        matchedProductIds?: string[];
+        followUpSuggestions?: string[];
+      };
+
+      const validIds = Array.from(
+        new Set(
+          (Array.isArray(parsed.matchedProductIds)
+            ? parsed.matchedProductIds
+            : []
+          ).filter((id): id is string => typeof id === "string" && catalogById.has(id))
+        )
+      ).slice(0, 12);
+
+      const cleanFollowUps = Array.isArray(parsed.followUpSuggestions)
+        ? parsed.followUpSuggestions
+            .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+            .map((s) => s.trim().slice(0, 36))
+            .slice(0, 3)
+        : [];
+
+      const cleanReply =
+        typeof parsed.reply === "string" && parsed.reply.trim()
+          ? parsed.reply.trim().slice(0, 600)
+          : preferredLang === "zh"
+            ? "已为您筛选出以下相关现货款式，点击商品即可查看颜色并加入购物车。"
+            : "คัดรุ่นที่ตรงและใกล้เคียงจากสต็อกร้านให้แล้วค่ะ แตะดูรายละเอียดสีและราคาด้านล่างได้เลยค่ะ";
+
+      res.json({
+        ok: true,
+        reply: cleanReply,
+        matchedProductIds: validIds,
+        followUpSuggestions: cleanFollowUps,
+      });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error || "");
+      console.error("Shop search assistant error:", errMsg);
+      const isQuota =
+        errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED");
+      res.status(isQuota ? 429 : 502).json({
+        ok: false,
+        error: isQuota
+          ? "ระบบผู้ช่วยค้นหาใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่สักครู่"
+          : "ไม่สามารถเชื่อมต่อผู้ช่วยค้นหาได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง",
+      });
+    }
+  });
+
+  // --- Authenticated Staff/Owner Auto-Tag Product from Photo (Server-side Gemini API) ---
+  const autoTagRateLimitMap = new Map<string, { count: number; resetAt: number }>();
+
+  app.post("/api/products/auto-tags", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const rate = autoTagRateLimitMap.get(verified.uid);
+    if (!rate || rate.resetAt < nowMs) {
+      autoTagRateLimitMap.set(verified.uid, { count: 1, resetAt: nowMs + 60_000 });
+    } else if (rate.count >= 20) {
+      res.status(429).json({
+        ok: false,
+        error: "สร้างคำค้นจากรูปถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        error: "ระบบสร้างคำค้นอัตโนมัติยังไม่พร้อมใช้งานในขณะนี้",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        imageUrl?: unknown;
+        imageDataUrl?: unknown;
+        name?: unknown;
+        category?: unknown;
+      };
+
+      let inlineImg: { mimeType: string; data: string } | null = null;
+      if (typeof body.imageDataUrl === "string" && body.imageDataUrl.trim()) {
+        const raw = body.imageDataUrl.trim();
+        if (raw.length <= 4_500_000) {
+          const base64Part = raw.includes(",") ? raw.split(",")[1] || "" : raw;
+          const buf = Buffer.from(base64Part, "base64");
+          if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+            const detected = detectImageMagicBytes(buf);
+            if (detected) {
+              inlineImg = {
+                mimeType: detected.mimeType,
+                data: buf.toString("base64"),
+              };
+            }
+          }
+        }
+      } else if (typeof body.imageUrl === "string" && body.imageUrl.trim()) {
+        inlineImg = await fetchAllowlistedThumbnailInlineData(body.imageUrl.trim());
+      }
+
+      if (!inlineImg) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรูปสินค้าที่รองรับสำหรับวิเคราะห์ กรุณาอัปโหลดรูปสินค้าก่อน",
+        });
+        return;
+      }
+
+      const prodName =
+        typeof body.name === "string" ? body.name.trim().slice(0, 120) : "";
+      const prodCategory =
+        typeof body.category === "string" ? body.category.trim().slice(0, 80) : "";
+
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const prompt = [
+        "Analyze this bag/fashion product photo for a Thai wholesale & retail shop.",
+        prodName ? `Product Name: ${prodName}` : "",
+        prodCategory ? `Category: ${prodCategory}` : "",
+        "Generate 6 to 10 concise Thai customer search keywords describing ONLY what is clearly visible: bag type & carry style (e.g. เป้, สะพายข้าง, เป้ได้สะพายได้, ถือได้, คาดอก), material/texture (e.g. หนังลิ้นจี่, หนังเรียบ, ผ้าไนลอน, ผ้าแคนวาส, กันน้ำ), target audience (e.g. ผู้หญิง, ผู้ชาย, เด็ก, นักเรียน), style/vibe (e.g. เกาหลี, สีหวาน, มินิมอล, ทำงาน, แฟชั่น), and notable visual features.",
+        "Return a single comma-separated Thai string under 220 characters (no hashtags, no bullet points).",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: {
+          parts: [{ inlineData: inlineImg }, { text: prompt }],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              tags: {
+                type: Type.STRING,
+                description:
+                  "Comma-separated concise Thai search keywords (max 220 chars).",
+              },
+            },
+            required: ["tags"],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as { tags?: string };
+      const cleanTags = String(parsed.tags || "")
+        .replace(/#/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 280);
+
+      res.json({ ok: true, tags: cleanTags });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error || "");
+      console.error("Auto-tag product error:", errMsg);
+      const isQuota =
+        errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED");
+      res.status(isQuota ? 429 : 502).json({
+        ok: false,
+        error: isQuota
+          ? "ระบบสร้างคำค้นใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่ภายหลัง"
+          : "ไม่สามารถวิเคราะห์รูปสินค้าได้ในขณะนี้ กรุณาลองใหม่",
       });
     }
   });

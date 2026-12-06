@@ -102,6 +102,7 @@ export interface ProductItem {
   mediumUrl?: string;
   image?: string;
   colors?: ProductColorVariant[];
+  searchTags?: string;
   addedBy?: string;
   updatedAt: string;
 }
@@ -197,6 +198,7 @@ export interface PublicShopProduct {
   mediumUrl?: string;
   image?: string;
   colors?: PublicShopColorOption[];
+  searchTags?: string;
 }
 
 export interface PublicShopCatalog {

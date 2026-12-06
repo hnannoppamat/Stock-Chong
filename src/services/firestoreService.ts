@@ -61,6 +61,7 @@ export const LIMITS = {
   PROMPTPAY_NAME_MAX: 80,
   PRODUCT_NAME_MAX: 160,
   SKU_MAX: 64,
+  SEARCH_TAGS_MAX: 300,
   CATEGORY_MAX: 80,
   CATEGORIES_COUNT_MAX: 100,
   CUSTOMER_NAME_MAX: 120,
@@ -206,6 +207,9 @@ function buildProductPayload(uid: string, prod: Omit<ProductItem, "id" | "update
   const cleanColors = sanitizeColors(prod.colors);
   if (cleanColors && cleanColors.length > 0) {
     payload.colors = cleanColors;
+  }
+  if (typeof prod.searchTags === "string" && prod.searchTags.trim()) {
+    payload.searchTags = prod.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);
   }
   if (typeof prod.addedBy === "string" && prod.addedBy.trim()) {
     payload.addedBy = prod.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
@@ -886,6 +890,10 @@ export function subscribeProducts(
           colors: Array.isArray(data.colors)
             ? (data.colors as ProductColorVariant[])
             : undefined,
+          searchTags:
+            typeof data.searchTags === "string" && data.searchTags.trim()
+              ? data.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX)
+              : undefined,
           addedBy:
             typeof data.addedBy === "string" && data.addedBy.trim()
               ? data.addedBy.trim()
@@ -1159,6 +1167,7 @@ export async function updateProductDoc(
     sellPriceThb: number;
     imageUrl: string;
     colors: ProductColorVariant[];
+    searchTags: string;
     addedBy: string;
     updatedAtLabel: string;
   }>
@@ -1186,6 +1195,10 @@ export async function updateProductDoc(
   if (updates.colors !== undefined) {
     const cleanColors = sanitizeColors(updates.colors);
     clean.colors = cleanColors ?? [];
+  }
+  if (updates.searchTags !== undefined) {
+    const trimmedTags = updates.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);
+    clean.searchTags = trimmedTags ? trimmedTags : deleteField();
   }
   if (updates.addedBy !== undefined && updates.addedBy.trim()) {
     clean.addedBy = updates.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
@@ -2323,103 +2336,6 @@ export async function deletePublicOrderShareDoc(shareToken: string) {
   }
 }
 
-export function subscribePublicOrderShare(
-  shareToken: string,
-  onData: (share: PublicOrderShare) => void,
-  onMissing: () => void,
-  onError?: (err: unknown) => void
-): () => void {
-  if (!isValidShareToken(shareToken)) {
-    onMissing();
-    return () => {};
-  }
-  const ref = doc(db, "publicOrderShares", shareToken);
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        onMissing();
-        return;
-      }
-      const data = snap.data();
-      const rawItems = Array.isArray(data.items) ? data.items : [];
-      const mappedItems: PublicOrderShareItem[] = rawItems
-        .slice(0, LIMITS.ORDER_ITEMS_MAX)
-        .map((item: Record<string, unknown>) => ({
-          name: String(item.name || "สินค้า"),
-          sku: String(item.sku || "SKU"),
-          quantity: Math.max(1, Number(item.quantity || 1)),
-          unitPriceThb: Math.max(0, Number(item.unitPriceThb || 0)),
-          imageUrl: isSafePublicImageUrl(item.imageUrl) ? item.imageUrl : undefined,
-          picked: Boolean(item.picked),
-          pickedQuantity:
-            typeof item.pickedQuantity === "number" &&
-            Number.isFinite(item.pickedQuantity)
-              ? Math.max(0, Math.round(item.pickedQuantity))
-              : undefined,
-          outOfStock: item.outOfStock === true ? true : undefined,
-          colorName:
-            typeof item.colorName === "string" && item.colorName.trim()
-              ? item.colorName
-              : undefined,
-          colorHex:
-            typeof item.colorHex === "string" && item.colorHex.trim()
-              ? item.colorHex
-              : undefined,
-        }));
-
-      const rawStatus = String(data.status || "pending") as OrderStatus;
-      const safeStatus: OrderStatus = VALID_ORDER_STATUSES.includes(rawStatus)
-        ? rawStatus
-        : "pending";
-
-      const share: PublicOrderShare = {
-        shareToken,
-        ownerUid: "",
-        orderId: String(data.orderId || ""),
-        storeName: String(data.storeName || "ร้านจง Dénew Bag Store"),
-        customerName: String(data.customerName || "ลูกค้า"),
-        orderType:
-          data.orderType === "walk_in" || data.orderType === "delivery"
-            ? (data.orderType as OrderFulfillmentType)
-            : undefined,
-        status: safeStatus,
-        totalThb: Number(data.totalThb || 0),
-        createdAtLabel: String(data.createdAtLabel || ""),
-        updatedAtLabel: String(data.updatedAtLabel || ""),
-        shippingOption:
-          data.shippingOption === "store_delivery" ||
-          data.shippingOption === "carrier" ||
-          data.shippingOption === "store_pickup"
-            ? (data.shippingOption as ShippingOption)
-            : undefined,
-        carrierName:
-          typeof data.carrierName === "string" ? data.carrierName : undefined,
-        courier:
-          typeof data.courier === "string" &&
-          STANDARD_COURIERS.includes(data.courier as CourierName)
-            ? (data.courier as CourierName)
-            : undefined,
-        trackingCode:
-          typeof data.trackingCode === "string" ? data.trackingCode : undefined,
-        deliveryMethod:
-          data.deliveryMethod === "photo_proof" || data.deliveryMethod === "cash"
-            ? (data.deliveryMethod as DeliveryConfirmationMethod)
-            : undefined,
-        deliveryConfirmedAt:
-          typeof data.deliveryConfirmedAt === "string"
-            ? data.deliveryConfirmedAt
-            : undefined,
-        items: mappedItems,
-      };
-      onData(share);
-    },
-    (err) => {
-      if (onError) onError(err);
-    }
-  );
-}
-
 // --- Public Customer Storefront Catalog & Self-Order Dropbox ---
 
 function sanitizePublicShopProducts(
@@ -2469,6 +2385,9 @@ function sanitizePublicShopProducts(
             return item;
           });
         if (cleanColors.length > 0) clean.colors = cleanColors;
+      }
+      if (typeof p.searchTags === "string" && p.searchTags.trim()) {
+        clean.searchTags = p.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);
       }
       return clean;
     })
@@ -2541,149 +2460,6 @@ export async function upsertPublicShopDoc(
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
-    return false;
-  }
-}
-
-function mapPublicShopSnap(
-  shopToken: string,
-  data: Record<string, unknown>
-): PublicShopCatalog {
-  const rawProducts = Array.isArray(data.products) ? data.products : [];
-  const mappedProducts: PublicShopProduct[] = rawProducts
-    .slice(0, 2000)
-    .map((p: Record<string, unknown>) => ({
-      id: String(p.id || ""),
-      name: String(p.name || "สินค้า"),
-      sku: String(p.sku || "SKU"),
-      category: String(p.category || "ทั่วไป"),
-      stock: Math.max(0, Number(p.stock || 0)),
-      sellPriceThb: Math.max(0, Number(p.sellPriceThb || 0)),
-      imageUrl: isSafePublicImageUrl(p.imageUrl) ? p.imageUrl : undefined,
-      colors: Array.isArray(p.colors)
-        ? (p.colors as PublicShopColorOption[])
-        : undefined,
-    }))
-    .filter((p) => p.id.length > 0);
-
-  return {
-    shopToken,
-    ownerUid: String(data.ownerUid || ""),
-    storeName: String(data.storeName || "ร้านจง Dénew Bag Store"),
-    enabled: data.enabled !== false,
-    promptPayId:
-      typeof data.promptPayId === "string" && data.promptPayId.trim()
-        ? data.promptPayId
-        : undefined,
-    promptPayName:
-      typeof data.promptPayName === "string" && data.promptPayName.trim()
-        ? data.promptPayName
-        : undefined,
-    shopWelcomeNote:
-      typeof data.shopWelcomeNote === "string" && data.shopWelcomeNote.trim()
-        ? data.shopWelcomeNote
-        : undefined,
-    categories: Array.isArray(data.categories)
-      ? data.categories
-          .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
-          .slice(0, LIMITS.CATEGORIES_COUNT_MAX)
-      : [],
-    products: mappedProducts,
-    updatedAtLabel: String(data.updatedAtLabel || "อัปเดตล่าสุด"),
-  };
-}
-
-export async function fetchPublicShopOnce(
-  shopToken: string
-): Promise<PublicShopCatalog | null> {
-  if (!isValidShareToken(shopToken)) return null;
-  const path = `publicShops/${shopToken}`;
-  try {
-    const snap = await getDoc(doc(db, "publicShops", shopToken));
-    if (!snap.exists()) return null;
-    return mapPublicShopSnap(shopToken, snap.data() as Record<string, unknown>);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-    return null;
-  }
-}
-
-export async function createIncomingShopOrderDoc(
-  shopToken: string,
-  order: IncomingShopOrder
-): Promise<boolean> {
-  if (
-    !isValidShareToken(shopToken) ||
-    !isValidShareToken(order.shareToken) ||
-    !order.ownerUid
-  ) {
-    return false;
-  }
-  const cleanOrderId = sanitizeDocId(order.orderId);
-  const safeItems: IncomingShopOrderItem[] = (order.items || [])
-    .slice(0, LIMITS.ORDER_ITEMS_MAX)
-    .map((item) => {
-      const clean: IncomingShopOrderItem = {
-        productId: sanitizeDocId(item.productId),
-        name: clampString(item.name, LIMITS.PRODUCT_NAME_MAX, "สินค้า"),
-        sku: clampString(item.sku, LIMITS.SKU_MAX, "SKU"),
-        quantity: Math.max(1, Math.round(clampNumber(item.quantity, 1, 100000))),
-        unitPriceThb: Number(clampNumber(item.unitPriceThb, 0, 10000000).toFixed(2)),
-      };
-      if (isSafePublicImageUrl(item.imageUrl)) {
-        clean.imageUrl = item.imageUrl.trim();
-      }
-      if (typeof item.colorName === "string" && item.colorName.trim()) {
-        clean.colorName = item.colorName.trim().slice(0, 40);
-      }
-      if (typeof item.colorHex === "string" && item.colorHex.trim()) {
-        clean.colorHex = item.colorHex.trim().slice(0, 16);
-      }
-      return clean;
-    });
-  if (safeItems.length === 0) return false;
-
-  const shippingOption: ShippingOption =
-    order.shippingOption === "store_delivery" ||
-    order.shippingOption === "store_pickup"
-      ? order.shippingOption
-      : "carrier";
-
-  const payload = stripUndefined({
-    orderId: cleanOrderId,
-    shopToken,
-    ownerUid: sanitizeDocId(order.ownerUid),
-    shareToken: order.shareToken,
-    customerName: clampString(order.customerName, LIMITS.CUSTOMER_NAME_MAX),
-    customerPhone: clampString(order.customerPhone, LIMITS.CUSTOMER_PHONE_MAX),
-    customerLineId:
-      typeof order.customerLineId === "string" && order.customerLineId.trim()
-        ? order.customerLineId.trim().slice(0, LIMITS.CUSTOMER_LINE_MAX)
-        : undefined,
-    shippingOption,
-    shippingAddress:
-      typeof order.shippingAddress === "string" && order.shippingAddress.trim()
-        ? order.shippingAddress.trim().slice(0, LIMITS.CUSTOMER_ADDRESS_MAX)
-        : undefined,
-    note:
-      typeof order.note === "string" && order.note.trim()
-        ? order.note.trim().slice(0, LIMITS.CUSTOMER_NOTE_MAX)
-        : undefined,
-    totalThb: Number(clampNumber(order.totalThb, 0, 10000000).toFixed(2)),
-    status: "new",
-    createdAtLabel: clampString(order.createdAtLabel || "วันนี้", LIMITS.LABEL_MAX),
-    items: safeItems,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  try {
-    await setDoc(
-      doc(db, "publicShops", shopToken, "incomingOrders", cleanOrderId),
-      payload
-    );
-    return true;
-  } catch {
     return false;
   }
 }
@@ -2791,7 +2567,6 @@ export async function markIncomingShopOrderStatus(
 export async function fetchAttendanceConfigOnce(
   uid: string
 ): Promise<AttendanceConfig | null> {
-  const path = `users/${uid}/attendanceMeta/config`;
   try {
     const snap = await getDoc(doc(db, "users", uid, "attendanceMeta", "config"));
     if (!snap.exists()) return null;

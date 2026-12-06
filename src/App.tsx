@@ -1923,27 +1923,16 @@ function DenewStockApp() {
     return noti;
   };
 
-  const {
-    pendingOrdersCount,
-    packingOrdersCount,
-    readyToShipOrdersCount,
-    shippedOrdersCount,
-  } = useMemo(() => {
+  const { pendingOrdersCount, readyToShipOrdersCount } = useMemo(() => {
     let pending = 0;
-    let packing = 0;
     let ready = 0;
-    let shipped = 0;
     for (const o of orders) {
       if (o.status === "pending") pending += 1;
-      else if (o.status === "packing") packing += 1;
       else if (o.status === "ready_to_ship") ready += 1;
-      else if (o.status === "shipped") shipped += 1;
     }
     return {
       pendingOrdersCount: pending,
-      packingOrdersCount: packing,
       readyToShipOrdersCount: ready,
-      shippedOrdersCount: shipped,
     };
   }, [orders]);
 
@@ -2783,6 +2772,7 @@ function DenewStockApp() {
       landedCostThb: updated.landedCostThb,
       imageUrl: updated.imageUrl,
       ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
+      searchTags: updated.searchTags?.trim() || undefined,
       updatedAt: "เมื่อสักครู่",
     };
 
@@ -2804,6 +2794,7 @@ function DenewStockApp() {
           ...(updatedItem.colors !== undefined
             ? { colors: updatedItem.colors }
             : {}),
+          searchTags: updatedItem.searchTags ?? "",
           updatedAtLabel: "เมื่อสักครู่",
         }),
         "อัปเดตสินค้าบนคลาวด์ไม่สำเร็จ"
@@ -2830,6 +2821,7 @@ function DenewStockApp() {
       | "lowThreshold"
       | "imageUrl"
       | "colors"
+      | "searchTags"
     >
   ) => {
     const previous = products.find((p) => p.id === updated.id);
@@ -2841,6 +2833,7 @@ function DenewStockApp() {
       lowThreshold: updated.lowThreshold,
       imageUrl: updated.imageUrl,
       ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
+      searchTags: updated.searchTags?.trim() || undefined,
       updatedAt: "เมื่อสักครู่",
     };
 
@@ -2867,6 +2860,7 @@ function DenewStockApp() {
           lowThreshold: updated.lowThreshold,
           imageUrl: updated.imageUrl ?? "",
           ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
+          searchTags: patch.searchTags ?? "",
           updatedAtLabel: "เมื่อสักครู่",
         }),
         "อัปเดตข้อมูลสินค้าบนคลาวด์ไม่สำเร็จ"
@@ -2924,7 +2918,7 @@ function DenewStockApp() {
       ? `${product.name} (${product.sku}): ${changedColorText} · รวม ${finalRequestedStock} ใบ`
       : `${product.name} (${product.sku}): ขอปรับ ${product.stock} → ${finalRequestedStock} ใบ`;
 
-    const noti = pushNotification(
+    pushNotification(
       "คำขออนุญาตแก้ไขสต็อก",
       notiDetail,
       "approval",
@@ -3863,7 +3857,7 @@ function DenewStockApp() {
         o.id === orderId ? { ...o, status: "ready_to_ship" } : o
       )
     );
-    const noti = pushNotification(
+    pushNotification(
       `ออเดอร์รอจัดส่ง #${orderId}`,
       `${order.customerName} · ฿${order.totalThb.toLocaleString()} พร้อมส่งแล้ว`,
       "order",
@@ -4067,20 +4061,6 @@ function DenewStockApp() {
       );
     }
     showToast("บันทึกบัญชีรับเงินพร้อมเพย์ (QR) เรียบร้อยแล้ว", "qr_code_2");
-  };
-
-  const handleRecordPromptPayPayment = (
-    order: Order,
-    paidAmountThb: number
-  ) => {
-    const amount =
-      Number.isFinite(paidAmountThb) && paidAmountThb > 0
-        ? Number(paidAmountThb.toFixed(2))
-        : order.totalThb;
-    showToast(
-      `ยืนยันรับโอนพร้อมเพย์ #${order.id} (฿${amount.toLocaleString()}) เรียบร้อยแล้ว`,
-      "task_alt"
-    );
   };
 
   // --- Customer & Owner Delete Handlers ---

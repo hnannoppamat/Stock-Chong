@@ -3,7 +3,6 @@ import { Order, OrderStatus, ProductItem, RoleMode } from "../types";
 import {
   getOrdersPreviewImages,
   resolveOrderItemImage,
-  resolveProductDisplayImage,
 } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { useIosScrollLock } from "../utils/iosScrollLock";
@@ -25,8 +24,6 @@ interface DashboardOverviewWidgetsProps {
   onDeleteOrder: (orderId: string) => void;
   onDeleteProduct: (productId: string) => void;
 }
-
-type StockAlertFilter = "all" | "critical" | "color_out";
 
 interface OrderStatusMeta {
   id: OrderStatus;
@@ -174,8 +171,6 @@ export function DashboardOverviewWidgets({
   const [selectedAlertProductId, setSelectedAlertProductId] = useState<
     string | null
   >(null);
-  const [stockAlertFilter, setStockAlertFilter] =
-    useState<StockAlertFilter>("all");
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<
     string | null
   >(null);
@@ -211,69 +206,6 @@ export function DashboardOverviewWidgets({
     () => orders.reduce((sum, o) => sum + o.totalThb, 0),
     [orders]
   );
-
-  // Stock alert products: either stock < lowThreshold OR any color variant has stock === 0
-  const alertProducts = useMemo(() => {
-    return products
-      .filter((p) => {
-        const isLow = p.stock < p.lowThreshold;
-        const hasOutColor = Boolean(
-          p.colors?.some((c) => typeof c.stock === "number" && c.stock <= 0)
-        );
-        return isLow || hasOutColor;
-      })
-      .sort((a, b) => {
-        const aOut = a.stock <= 0 ? 0 : 1;
-        const bOut = b.stock <= 0 ? 0 : 1;
-        if (aOut !== bOut) return aOut - bOut;
-        const ratioA =
-          a.lowThreshold > 0 ? a.stock / a.lowThreshold : Number.POSITIVE_INFINITY;
-        const ratioB =
-          b.lowThreshold > 0 ? b.stock / b.lowThreshold : Number.POSITIVE_INFINITY;
-        return ratioA - ratioB;
-      });
-  }, [products]);
-
-  const lowStockCount = useMemo(
-    () => products.filter((p) => p.stock < p.lowThreshold).length,
-    [products]
-  );
-
-  const criticalCount = useMemo(
-    () =>
-      alertProducts.filter((p) => {
-        const sev = getStockSeverity(p).level;
-        return sev === "out" || sev === "critical";
-      }).length,
-    [alertProducts]
-  );
-
-  const colorOutCount = useMemo(
-    () =>
-      alertProducts.filter((p) =>
-        Boolean(
-          p.colors?.some((c) => typeof c.stock === "number" && c.stock <= 0)
-        )
-      ).length,
-    [alertProducts]
-  );
-
-  const visibleAlertProducts = useMemo(() => {
-    if (stockAlertFilter === "critical") {
-      return alertProducts.filter((p) => {
-        const sev = getStockSeverity(p).level;
-        return sev === "out" || sev === "critical";
-      });
-    }
-    if (stockAlertFilter === "color_out") {
-      return alertProducts.filter((p) =>
-        Boolean(
-          p.colors?.some((c) => typeof c.stock === "number" && c.stock <= 0)
-        )
-      );
-    }
-    return alertProducts;
-  }, [alertProducts, stockAlertFilter]);
 
   const selectedAlertProduct = useMemo(
     () => products.find((p) => p.id === selectedAlertProductId) ?? null,

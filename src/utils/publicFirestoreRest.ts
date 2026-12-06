@@ -181,6 +181,10 @@ export async function fetchPublicShopViaRest(
           colors: Array.isArray(p.colors)
             ? (p.colors as PublicShopColorOption[])
             : undefined,
+          searchTags:
+            typeof p.searchTags === "string" && p.searchTags.trim()
+              ? p.searchTags.trim().slice(0, 300)
+              : undefined,
         };
       })
       .filter((p) => p.id.length > 0);

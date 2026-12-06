@@ -497,6 +497,7 @@ export const InventoryView = memo(function InventoryView({
           const skuLower = p.sku.toLowerCase();
           const normalizedSku = normalizeSkuText(p.sku);
           const categoryLower = p.category.toLowerCase();
+          const tagsLower = (p.searchTags || "").toLowerCase();
           const matchesText =
             (normalizedQuery.length > 0 && normalizedSku.includes(normalizedQuery)) ||
             tokens.every(
@@ -504,6 +505,7 @@ export const InventoryView = memo(function InventoryView({
                 nameLower.includes(token) ||
                 skuLower.includes(token) ||
                 categoryLower.includes(token) ||
+                tagsLower.includes(token) ||
                 (p.colors ?? []).some((c) => matchesColorSearchQuery(c.name, token))
             );
           if (!matchesText) continue;
@@ -518,6 +520,7 @@ export const InventoryView = memo(function InventoryView({
       const skuLower = p.sku.toLowerCase();
       const normalizedSku = normalizeSkuText(p.sku);
       const categoryLower = p.category.toLowerCase();
+      const tagsLower = (p.searchTags || "").toLowerCase();
       const addedByLower = (p.addedBy || "").toLowerCase();
 
       const matchesSearch =
@@ -531,6 +534,7 @@ export const InventoryView = memo(function InventoryView({
             (normalizedToken.length > 0 &&
               normalizedSku.includes(normalizedToken)) ||
             categoryLower.includes(token) ||
+            tagsLower.includes(token) ||
             addedByLower.includes(token) ||
             (p.colors ?? []).some((c) => matchesColorSearchQuery(c.name, token))
           );

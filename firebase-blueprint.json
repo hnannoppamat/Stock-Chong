@@ -196,6 +196,11 @@
           "type": "array",
           "description": "Optional bounded list of product color variants (max 20), each with name, hex, and optional imageUrl."
         },
+        "searchTags": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional comma-separated product features and search keywords (e.g. material, style, audience) for customer search assistant."
+        },
         "addedBy": {
           "type": "string",
           "minLength": 1,

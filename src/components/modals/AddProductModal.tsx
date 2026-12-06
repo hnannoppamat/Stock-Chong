@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
 import { uploadPhoto } from "../../utils/image";
+import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
 import { ResilientImage } from "../ResilientImage";
 import { PRESET_COLORS } from "./modalConstants";
 
@@ -55,6 +56,9 @@ export function AddProductModal({
   const [editingAddColorDraft, setEditingAddColorDraft] = useState("");
   const [customColorName, setCustomColorName] = useState("");
   const [customColorHex, setCustomColorHex] = useState("#d884af");
+  const [searchTags, setSearchTags] = useState("");
+  const [generatingTags, setGeneratingTags] = useState(false);
+  const [tagError, setTagError] = useState<string | null>(null);
 
   const hasColors = selectedColors.length > 0;
   const totalColorStock = selectedColors.reduce(
@@ -205,6 +209,7 @@ export function AddProductModal({
     const finalStock = hasColors
       ? totalColorStock
       : Math.max(0, parseInt(stock, 10) || 0);
+    const cleanTags = searchTags.trim().slice(0, 300);
     onSave({
       name: resolvedName,
       sku: resolvedSku,
@@ -217,6 +222,7 @@ export function AddProductModal({
       sellPriceThb: Math.max(0, parseFloat(sellPrice) || 0),
       imageUrl: imageUrl || fallbackColorImg,
       colors: hasColors ? resolvedSelectedColors : undefined,
+      searchTags: cleanTags || undefined,
       addedBy: cleanAddedBy,
     });
     onClose();
@@ -568,6 +574,72 @@ export function AddProductModal({
                 className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-primary font-semibold tabular-nums focus:outline-none focus:border-primary"
               />
             </div>
+          </div>
+
+          {/* Optional Search Tags + 1-click Auto-Tag from Product Photo */}
+          <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="text-[12px] font-semibold text-on-surface flex items-center gap-1">
+                <span className="material-symbols-outlined text-[15px] text-primary">
+                  tag
+                </span>
+                <span>จุดเด่น/คำค้น (ไม่บังคับ · ช่วยผู้ช่วยค้นหา)</span>
+              </label>
+              {(imageUrl || selectedColors.some((c) => Boolean(c.imageUrl))) && (
+                <button
+                  type="button"
+                  disabled={generatingTags}
+                  onClick={async () => {
+                    const targetImg =
+                      imageUrl ||
+                      selectedColors.find((c) => c.imageUrl)?.imageUrl ||
+                      "";
+                    if (!targetImg) return;
+                    setGeneratingTags(true);
+                    setTagError(null);
+                    const result = await generateProductSearchTagsFromPhoto({
+                      imageUrl: targetImg.startsWith("data:") ? undefined : targetImg,
+                      imageDataUrl: targetImg.startsWith("data:") ? targetImg : undefined,
+                      name: name.trim(),
+                      category,
+                    });
+                    setGeneratingTags(false);
+                    if (!result.ok || !result.tags) {
+                      setTagError(result.error || "สร้างคำค้นไม่สำเร็จ");
+                      return;
+                    }
+                    setSearchTags((prev) =>
+                      prev.trim()
+                        ? `${prev.trim()}, ${result.tags}`.slice(0, 300)
+                        : result.tags!.slice(0, 300)
+                    );
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-primary-fixed hover:bg-primary/20 text-on-primary-fixed text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                >
+                  <span
+                    className={`material-symbols-outlined text-[14px] ${
+                      generatingTags ? "animate-spin" : ""
+                    }`}
+                  >
+                    {generatingTags ? "progress_activity" : "auto_awesome"}
+                  </span>
+                  <span>
+                    {generatingTags ? "กำลังอ่านรูป..." : "สร้างคำค้นจากรูป"}
+                  </span>
+                </button>
+              )}
+            </div>
+            <input
+              type="text"
+              maxLength={300}
+              value={searchTags}
+              onChange={(e) => setSearchTags(e.target.value)}
+              placeholder="เช่น หนังลิ้นจี่, เป้ได้สะพายได้, ลาคอส, ผู้หญิง, กันน้ำ"
+              className="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+            />
+            {tagError && (
+              <p className="text-[11px] font-semibold text-error">{tagError}</p>
+            )}
           </div>
 
           {/* Color Variants & Per-Color Photos */}

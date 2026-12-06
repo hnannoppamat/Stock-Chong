@@ -208,6 +208,9 @@ export function buildPublicShopPayload(params: {
       };
       if (imageUrl) cleanProduct.imageUrl = imageUrl;
       if (safeColors && safeColors.length > 0) cleanProduct.colors = safeColors;
+      if (typeof p.searchTags === "string" && p.searchTags.trim()) {
+        cleanProduct.searchTags = p.searchTags.trim().slice(0, 300);
+      }
       return cleanProduct;
     })
     .filter((p) => p.id.length > 0);
@@ -353,32 +356,6 @@ export async function submitCustomerOrderToServer(
       ok: false,
       error: "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ร้านค้าได้ชั่วคราว",
     };
-  }
-}
-
-export async function fetchPendingShopOrdersFromServer(
-  shopToken: string,
-  idToken?: string | null
-): Promise<IncomingShopOrder[]> {
-  if (!isValidShareToken(shopToken) || !idToken) return [];
-  try {
-    const res = await fetch(
-      `/api/public-shop/${encodeURIComponent(shopToken)}/orders`,
-      {
-        cache: "no-store",
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-        },
-      }
-    );
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      ok?: boolean;
-      orders?: IncomingShopOrder[];
-    };
-    return data.ok && Array.isArray(data.orders) ? data.orders : [];
-  } catch {
-    return [];
   }
 }
 

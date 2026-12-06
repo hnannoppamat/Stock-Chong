@@ -219,6 +219,19 @@ export function PublicShopOrderView({
   } | null>(null);
   const [photoDetectedSku, setPhotoDetectedSku] = useState<string | null>(null);
 
+  // Conversational Search Assistant state ("ผู้ช่วยค้นหา")
+  const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
+  const [assistantInput, setAssistantInput] = useState<string>("");
+  const [assistantLoading, setAssistantLoading] = useState<boolean>(false);
+  const [assistantError, setAssistantError] = useState<string | null>(null);
+  const [assistantMessages, setAssistantMessages] = useState<
+    Array<{ role: "user" | "assistant"; text: string }>
+  >([]);
+  const [assistantMatchIds, setAssistantMatchIds] = useState<string[] | null>(
+    null
+  );
+  const [assistantFollowUps, setAssistantFollowUps] = useState<string[]>([]);
+
   // Product detail popup state
   const [activeProductModal, setActiveProductModal] =
     useState<PublicShopProduct | null>(null);
@@ -571,6 +584,114 @@ export function PublicShopOrderView({
     }
   };
 
+  const clearAssistantSearch = () => {
+    setAssistantMessages([]);
+    setAssistantMatchIds(null);
+    setAssistantFollowUps([]);
+    setAssistantError(null);
+    setAssistantInput("");
+  };
+
+  const askShopAssistant = useCallback(
+    async (rawQuestion: string) => {
+      const q = rawQuestion.trim().slice(0, 300);
+      if (!q || !catalog || catalog.products.length === 0 || assistantLoading) {
+        return;
+      }
+      setAssistantOpen(true);
+      setAssistantInput("");
+      setAssistantError(null);
+      setAssistantLoading(true);
+      // Clear photo search filter if active so assistant ranking is crystal clear
+      if (photoMatchIds !== null) {
+        setPhotoMatchIds(null);
+      }
+      const nextHistory = [...assistantMessages, { role: "user" as const, text: q }];
+      setAssistantMessages(nextHistory);
+
+      try {
+        const compactCatalog = catalog.products.slice(0, 400).map((p) => ({
+          id: p.id,
+          sku: p.sku,
+          name: p.name,
+          category: p.category,
+          stock: p.stock,
+          sellPriceThb: p.sellPriceThb,
+          colors: (p.colors || []).slice(0, 14).map((c) => ({
+            name: c.name,
+            stock: typeof c.stock === "number" ? c.stock : undefined,
+          })),
+          searchTags: p.searchTags || "",
+        }));
+
+        const res = await fetch("/api/public-shop/ask-assistant", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "DenewStock",
+          },
+          body: JSON.stringify({
+            question: q,
+            lang,
+            history: assistantMessages.slice(-6),
+            catalog: compactCatalog,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          reply?: string;
+          matchedProductIds?: string[];
+          followUpSuggestions?: string[];
+        };
+        if (!res.ok || !data.ok) {
+          setAssistantError(
+            data.error ||
+              t(
+                "ผู้ช่วยค้นหาไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง",
+                "找款助手暂时繁忙，请稍后再试"
+              )
+          );
+          return;
+        }
+        const replyText = (data.reply || "").trim();
+        if (replyText) {
+          setAssistantMessages((prev) => [
+            ...prev,
+            { role: "assistant", text: replyText },
+          ]);
+        }
+        const matched = Array.isArray(data.matchedProductIds)
+          ? data.matchedProductIds.filter(
+              (id): id is string => typeof id === "string"
+            )
+          : [];
+        setAssistantMatchIds(matched);
+        setAssistantFollowUps(
+          Array.isArray(data.followUpSuggestions)
+            ? data.followUpSuggestions
+                .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+                .slice(0, 3)
+            : []
+        );
+        // Reset category filter & text query so matched items from any category appear clearly
+        setSelectedCategories([]);
+        if (searchQuery.trim()) setSearchQuery("");
+        setCurrentPage(1);
+      } catch {
+        setAssistantError(
+          t(
+            "เชื่อมต่อผู้ช่วยค้นหาไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่",
+            "网络连接失败，请检查网络后重试"
+          )
+        );
+      } finally {
+        setAssistantLoading(false);
+      }
+    },
+    [assistantLoading, assistantMessages, catalog, lang, photoMatchIds, searchQuery, t]
+  );
+
   const toggleCategoryFilter = (cat: string) => {
     setSelectedCategories((prev) =>
       prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
@@ -580,28 +701,31 @@ export function PublicShopOrderView({
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState(1);
 
+  const activeRankedMatchIds =
+    photoMatchIds !== null ? photoMatchIds : assistantMatchIds;
+
   const photoMatchRankMap = useMemo(() => {
     const map = new Map<string, number>();
-    if (photoMatchIds) {
-      photoMatchIds.forEach((id, idx) => {
+    if (activeRankedMatchIds) {
+      activeRankedMatchIds.forEach((id, idx) => {
         if (!map.has(id)) map.set(id, idx);
       });
     }
     return map;
-  }, [photoMatchIds]);
+  }, [activeRankedMatchIds]);
 
   const filteredProducts = useMemo(() => {
     if (!catalog) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
 
-    // When visual photo search has results, rank exact & similar matches in AI similarity order
-    if (photoMatchIds !== null) {
+    // When visual photo search OR conversational assistant has ranked results, show them in relevance order
+    if (activeRankedMatchIds !== null) {
       const byId = new Map(catalog.products.map((p) => [p.id, p]));
       const ranked: PublicShopProduct[] = [];
-      for (const id of photoMatchIds) {
+      for (const id of activeRankedMatchIds) {
         const prod = byId.get(id);
         if (!prod) continue;
-        if (inStockOnly && prod.stock <= 0) continue;
+        if (inStockOnly && prod.stock <= 0 && photoMatchIds !== null) continue;
         if (
           selectedCategories.length > 0 &&
           !selectedCategories.includes(prod.category)
@@ -616,6 +740,7 @@ export function PublicShopOrderView({
             !prod.name.toLowerCase().includes(q) &&
             !prod.sku.toLowerCase().includes(q) &&
             !prod.category.toLowerCase().includes(q) &&
+            !(prod.searchTags || "").toLowerCase().includes(q) &&
             !colorMatch
           ) {
             continue;
@@ -642,6 +767,7 @@ export function PublicShopOrderView({
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
+        (p.searchTags || "").toLowerCase().includes(q) ||
         Boolean(colorMatch)
       );
     });
@@ -650,12 +776,13 @@ export function PublicShopOrderView({
     deferredSearchQuery,
     selectedCategories,
     inStockOnly,
+    activeRankedMatchIds,
     photoMatchIds,
   ]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearchQuery, selectedCategories, inStockOnly, photoMatchIds]);
+  }, [deferredSearchQuery, selectedCategories, inStockOnly, activeRankedMatchIds]);
 
   const totalShopPages = Math.max(
     1,
@@ -1396,29 +1523,288 @@ export function PublicShopOrderView({
               >
                 {photoSearching ? "progress_activity" : "photo_camera"}
               </span>
-              <span>{t("ค้นหาด้วยรูป", "拍照搜款")}</span>
+              <span className="hidden xs:inline sm:inline">
+                {t("ค้นหาด้วยรูป", "拍照搜款")}
+              </span>
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setInStockOnly((prev) => !prev)}
-            className={`h-11 px-3.5 rounded-xl border text-[12.5px] font-semibold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
-              inStockOnly
-                ? "bg-[#e8fbf0] border-[#82d9ac] text-[#126642]"
-                : "bg-white border-outline-variant/50 text-on-surface-variant"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[17px]">
-              {inStockOnly ? "check_circle" : "inventory_2"}
-            </span>
-            <span>
-              {inStockOnly
-                ? t("แสดงเฉพาะพร้อมส่ง", "仅看现货")
-                : t("แสดงสินค้าทั้งหมด", "显示全部商品")}
-            </span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAssistantOpen((prev) => !prev)}
+              className={`h-11 px-3.5 rounded-xl border text-[12.5px] font-bold flex items-center justify-center gap-1.5 flex-1 sm:flex-initial shrink-0 cursor-pointer transition-colors ${
+                assistantOpen || assistantMatchIds !== null
+                  ? "bg-primary text-on-primary border-primary shadow-xs"
+                  : "bg-primary-fixed/65 hover:bg-primary-fixed border-primary/40 text-on-primary-fixed"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                auto_awesome
+              </span>
+              <span>{t("ผู้ช่วยค้นหา", "找款助手")}</span>
+              {assistantMatchIds !== null && (
+                <span className="px-1.5 py-0.5 rounded-md bg-white/25 text-[10.5px] font-extrabold tabular-nums">
+                  {assistantMatchIds.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInStockOnly((prev) => !prev)}
+              className={`h-11 px-3.5 rounded-xl border text-[12.5px] font-semibold flex items-center justify-center gap-1.5 flex-1 sm:flex-initial shrink-0 cursor-pointer transition-colors ${
+                inStockOnly
+                  ? "bg-[#e8fbf0] border-[#82d9ac] text-[#126642]"
+                  : "bg-white border-outline-variant/50 text-on-surface-variant"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[17px]">
+                {inStockOnly ? "check_circle" : "inventory_2"}
+              </span>
+              <span>
+                {inStockOnly
+                  ? t("เฉพาะพร้อมส่ง", "仅看现货")
+                  : t("สินค้าทั้งหมด", "全部商品")}
+              </span>
+            </button>
+          </div>
         </div>
+
+        {/* Conversational Search Assistant Panel ("ผู้ช่วยค้นหา") */}
+        {assistantOpen && (
+          <section className="rounded-2xl border border-primary/40 bg-[#fff7fb] p-3.5 sm:p-4 flex flex-col gap-3 shadow-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[18px]">
+                    auto_awesome
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-[13.5px] font-bold text-on-surface leading-tight">
+                    {t(
+                      "ผู้ช่วยค้นหาสินค้า (พิมพ์ถามเหมือนคุยกับร้านได้เลย)",
+                      "智能找款助手（直接问型号、材质、颜色或预算）"
+                    )}
+                  </h2>
+                  <p className="text-[11.5px] text-on-surface-variant">
+                    {t(
+                      "ไม่ต้องจำรหัส เช่น กระเป๋าลาคอสมารึยัง, เป้ได้สะพายได้, หนังลิ้นจี่, งบไม่เกิน 250",
+                      "无需记货号，例如：鳄鱼款到货了吗、双肩单肩两用包、荔枝纹男包、250以内"
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(assistantMessages.length > 0 || assistantMatchIds !== null) && (
+                  <button
+                    type="button"
+                    onClick={clearAssistantSearch}
+                    className="h-7 px-2.5 rounded-lg bg-white border border-outline-variant/55 text-[11px] font-semibold text-on-surface-variant hover:text-error cursor-pointer"
+                  >
+                    {t("เริ่มใหม่", "重置")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAssistantOpen(false)}
+                  aria-label={t("พับผู้ช่วยค้นหา", "收起助手")}
+                  className="w-7 h-7 rounded-lg bg-white border border-outline-variant/55 text-on-surface-variant hover:text-on-surface flex items-center justify-center cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Starter Question Chips when no messages yet */}
+            {assistantMessages.length === 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {(lang === "zh"
+                  ? [
+                      "双肩单肩两用包有货吗",
+                      "女士斜挎包有哪些现货",
+                      "男包有什么款式",
+                      "250泰铢以内有什么推荐",
+                    ]
+                  : [
+                      "เป้ได้สะพายได้มีมั้ย",
+                      "กระเป๋าสะพายผู้หญิงมีแบบไหนบ้าง",
+                      "กระเป๋าผู้ชายมีของมั้ย",
+                      "งบไม่เกิน 250 มีรุ่นไหนบ้าง",
+                    ]
+                ).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={assistantLoading}
+                    onClick={() => void askShopAssistant(preset)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-primary-fixed/60 border border-primary/30 text-[12px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[14px] text-primary">
+                      quickreply
+                    </span>
+                    <span>{preset}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Conversation History */}
+            {assistantMessages.length > 0 && (
+              <div className="flex flex-col gap-2 max-h-52 overflow-y-auto pr-0.5">
+                {assistantMessages.map((msg, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex ${
+                      msg.role === "user" ? "justify-end" : "justify-start"
+                    }`}
+                  >
+                    <div
+                      className={`max-w-[90%] rounded-2xl px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-line ${
+                        msg.role === "user"
+                          ? "bg-primary text-on-primary rounded-br-sm font-medium"
+                          : "bg-white border border-outline-variant/50 text-on-surface rounded-bl-sm shadow-2xs"
+                      }`}
+                    >
+                      {msg.text}
+                    </div>
+                  </div>
+                ))}
+                {assistantLoading && (
+                  <div className="flex justify-start">
+                    <div className="rounded-2xl rounded-bl-sm bg-white border border-outline-variant/50 px-3 py-2 text-[12px] text-on-surface-variant flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[16px] text-primary animate-spin">
+                        progress_activity
+                      </span>
+                      <span>
+                        {t(
+                          "กำลังเช็กสต็อกและคัดรุ่นให้สักครู่...",
+                          "正在为您查询库存并筛选合适款式..."
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {assistantError && (
+              <p className="text-[12px] font-semibold text-error flex items-center gap-1">
+                <span className="material-symbols-outlined text-[16px]">error</span>
+                <span>{assistantError}</span>
+              </p>
+            )}
+
+            {/* Follow-up Suggestion Chips */}
+            {assistantFollowUps.length > 0 && !assistantLoading && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-on-surface-variant">
+                  {t("ถามต่อ:", "继续问：")}
+                </span>
+                {assistantFollowUps.map((sug) => (
+                  <button
+                    key={sug}
+                    type="button"
+                    onClick={() => void askShopAssistant(sug)}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-primary-fixed/60 border border-outline-variant/55 text-[11.5px] font-semibold text-primary cursor-pointer transition-colors"
+                  >
+                    {sug}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Question Input Row */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void askShopAssistant(assistantInput);
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                maxLength={300}
+                value={assistantInput}
+                onChange={(e) => setAssistantInput(e.target.value)}
+                placeholder={t(
+                  "พิมพ์ถาม เช่น กระเป๋าลาคอสมารึยัง, กระเป๋าผู้ชายหนังลิ้นจี่มีมั้ย...",
+                  "输入想找的包包，如：鳄鱼款有货吗、荔枝纹男包、黑色双肩包..."
+                )}
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white border border-primary/40 text-[13px] text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+              />
+              <button
+                type="submit"
+                disabled={assistantLoading || !assistantInput.trim()}
+                className="h-10 px-3.5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[12.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[17px]">
+                  send
+                </span>
+                <span>{t("ถามเลย", "发送")}</span>
+              </button>
+            </form>
+
+            {assistantMatchIds !== null && !assistantLoading && (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-primary/20 text-[11.5px]">
+                <span className="font-semibold text-on-surface">
+                  {assistantMatchIds.length > 0
+                    ? t(
+                        `แสดงสินค้าที่ผู้ช่วยคัดให้ด้านล่าง ${filteredProducts.length} รุ่น`,
+                        `下方已为您展示筛选出的 ${filteredProducts.length} 款商品`
+                      )
+                    : t(
+                        "ไม่พบรุ่นที่ตรงเป๊ะ กด 'เริ่มใหม่' เพื่อดูสินค้าทั้งหมดในร้าน",
+                        "未找到完全匹配的款式，点击「重置」查看全部商品"
+                      )}
+                </span>
+                <button
+                  type="button"
+                  onClick={clearAssistantSearch}
+                  className="font-bold text-primary hover:underline cursor-pointer shrink-0"
+                >
+                  {t("ดูสินค้าทั้งหมด", "查看全部商品")}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Compact Banner when Assistant filter is active but panel collapsed */}
+        {!assistantOpen && assistantMatchIds !== null && (
+          <div className="rounded-xl bg-[#fff7fb] border border-primary/35 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 text-[12px] text-on-surface font-semibold min-w-0">
+              <span className="material-symbols-outlined text-[16px] text-primary shrink-0">
+                auto_awesome
+              </span>
+              <span className="truncate">
+                {t(
+                  `กำลังแสดงผลจากผู้ช่วยค้นหา (${filteredProducts.length} รุ่น)`,
+                  `正在展示找款助手推荐（共 ${filteredProducts.length} 款）`
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAssistantOpen(true)}
+                className="text-[11.5px] font-bold text-primary hover:underline cursor-pointer"
+              >
+                {t("ถามต่อ", "继续提问")}
+              </button>
+              <button
+                type="button"
+                onClick={clearAssistantSearch}
+                className="text-[11.5px] font-semibold text-on-surface-variant hover:text-error cursor-pointer"
+              >
+                {t("ล้างผล", "清除")}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Visual Photo Search Result & Color Input Panel */}
         {(photoPreviewUrl || photoSearching || photoError) && (
@@ -1595,23 +1981,45 @@ export function PublicShopOrderView({
                 "请尝试清除搜索词、清除识图或切换分类查看全部现货"
               )}
             </p>
-            {(searchQuery ||
-              selectedCategories.length > 0 ||
-              inStockOnly ||
-              photoMatchIds !== null) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery("");
-                  setSelectedCategories([]);
-                  setInStockOnly(false);
-                  clearPhotoSearch();
-                }}
-                className="mt-1 h-9 px-4 rounded-xl bg-primary text-on-primary text-[12.5px] font-semibold cursor-pointer"
-              >
-                {t("ดูสินค้าทั้งหมด", "查看全部商品")}
-              </button>
-            )}
+            <div className="flex items-center justify-center gap-2 flex-wrap mt-1">
+              {searchQuery.trim() && (
+                <button
+                  type="button"
+                  disabled={assistantLoading}
+                  onClick={() => void askShopAssistant(searchQuery.trim())}
+                  className="h-9 px-4 rounded-xl bg-primary text-on-primary text-[12.5px] font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    auto_awesome
+                  </span>
+                  <span>
+                    {t(
+                      `ให้ผู้ช่วยค้นหา "${searchQuery.trim().slice(0, 24)}"`,
+                      `让找款助手搜「${searchQuery.trim().slice(0, 18)}」`
+                    )}
+                  </span>
+                </button>
+              )}
+              {(searchQuery ||
+                selectedCategories.length > 0 ||
+                inStockOnly ||
+                photoMatchIds !== null ||
+                assistantMatchIds !== null) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSelectedCategories([]);
+                    setInStockOnly(false);
+                    clearPhotoSearch();
+                    clearAssistantSearch();
+                  }}
+                  className="h-9 px-4 rounded-xl bg-surface-container text-on-surface text-[12.5px] font-semibold cursor-pointer"
+                >
+                  {t("ดูสินค้าทั้งหมด", "查看全部商品")}
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -1665,9 +2073,13 @@ export function PublicShopOrderView({
                               : "bg-white/95 text-on-surface border border-outline-variant/50"
                           }`}
                         >
-                          {photoRank < 3
-                            ? t("ตรงกับรูป", "最相似")
-                            : t("รุ่นใกล้เคียง", "相似推荐")}
+                          {photoMatchIds !== null
+                            ? photoRank < 3
+                              ? t("ตรงกับรูป", "最相似")
+                              : t("รุ่นใกล้เคียง", "相似推荐")
+                            : photoRank < 3
+                              ? t("ตรงคำถาม", "符合需求")
+                              : t("แนะนำใกล้เคียง", "相似推荐")}
                         </span>
                       )}
                       {isOutOfStock && (

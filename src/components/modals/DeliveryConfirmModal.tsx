@@ -6,7 +6,6 @@ import {
 } from "../../types";
 import { uploadPhoto } from "../../utils/image";
 import { resolveOrderItemImage } from "../../utils/orderItemImage";
-import { ImageLightboxModal } from "../ImageLightboxModal";
 import { ResilientImage } from "../ResilientImage";
 
 interface DeliveryConfirmModalProps {
