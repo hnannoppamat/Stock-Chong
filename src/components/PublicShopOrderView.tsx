@@ -1326,14 +1326,15 @@ export function PublicShopOrderView({
       <header className="sticky top-0 z-30 bg-white border-b border-outline-variant/40">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 shadow-xs">
-              <span className="material-symbols-outlined text-[20px] sm:text-[22px]">
-                storefront
-              </span>
-            </div>
+            <img
+              src="/icon.svg"
+              alt="ร้านจง หาดใหญ่ Dénewbagstore"
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shrink-0 shadow-xs object-cover"
+            />
             <div className="min-w-0">
-              <h1 className="text-[14.5px] sm:text-[17px] font-bold text-on-surface truncate leading-tight">
-                {t(SHOP_SHARE_TITLE, "ร้านจง Dénew Bag Store 在线订购")}
+              <h1 className="text-[14px] sm:text-[16.5px] font-bold text-on-surface truncate leading-tight">
+                {t(SHOP_SHARE_TITLE, "สั่งซื้อสินค้า ร้านจง หาดใหญ่ Dénewbagstore")}
               </h1>
               <p className="text-[11px] sm:text-[11.5px] text-on-surface-variant truncate tabular-nums">
                 {t(

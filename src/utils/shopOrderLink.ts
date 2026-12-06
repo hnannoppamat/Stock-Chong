@@ -101,7 +101,8 @@ export function getShopTokenFromLocation(): string | null {
   }
 }
 
-export const SHOP_SHARE_TITLE = "สั่งซื้อสินค้าร้านจง";
+export const SHOP_SHARE_TITLE = "สั่งซื้อสินค้า ร้านจง หาดใหญ่ Dénewbagstore";
+export const SHOP_SHARE_COVER_URL = "/og-shop-cover.jpg?v=3";
 
 export function buildShopShareMessage(
   _storeName: string,

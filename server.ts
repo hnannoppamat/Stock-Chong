@@ -3002,7 +3002,7 @@ async function startServer() {
     req: express.Request
   ): Promise<string> => {
     const origin = resolveRequestOrigin(req);
-    const ogImagePath = "/og-preview.jpg?v=2";
+    const ogImagePath = "/og-shop-cover.jpg?v=3";
     const absoluteOgImage = `${origin}${ogImagePath}`;
 
     const rawTrack =
@@ -3067,11 +3067,11 @@ async function startServer() {
       const inStockCount = shopRecord
         ? shopRecord.products.filter((p) => p.stock > 0).length
         : 0;
-      const customTitle = "สั่งซื้อสินค้าร้านจง";
+      const customTitle = "สั่งซื้อสินค้า ร้านจง หาดใหญ่ Dénewbagstore";
       const customDesc =
         inStockCount > 0
-          ? `เลือกชมสินค้าพร้อมส่ง ${inStockCount} รุ่น เช็กสีพร้อมส่งและกดสั่งออเดอร์ได้ทันทีที่สั่งซื้อสินค้าร้านจง`
-          : "เลือกชมสินค้าพร้อมส่งในคลัง เช็กสีและจำนวนคงเหลือ พร้อมกดสั่งออเดอร์ได้ทันทีที่สั่งซื้อสินค้าร้านจง";
+          ? `เลือกชมสินค้าพร้อมส่ง ${inStockCount} รุ่น เช็กสีพร้อมส่งและกดสั่งออเดอร์ได้ทันทีที่ ร้านจง หาดใหญ่ Dénewbagstore`
+          : "เลือกชมสินค้าพร้อมส่งในคลัง เช็กสีและจำนวนคงเหลือ พร้อมกดสั่งออเดอร์ได้ทันทีที่ ร้านจง หาดใหญ่ Dénewbagstore";
       const safeTitle = escapeHtmlAttr(customTitle);
       const safeDesc = escapeHtmlAttr(customDesc);
 

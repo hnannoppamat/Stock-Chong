@@ -3,6 +3,7 @@ import { PublicShopCatalog, RoleMode } from "../types";
 import {
   buildShopOrderUrl,
   buildShopShareMessage,
+  SHOP_SHARE_COVER_URL,
   SHOP_SHARE_TITLE,
 } from "../utils/shopOrderLink";
 import { PublicShopOrderView } from "./PublicShopOrderView";
@@ -329,8 +330,35 @@ export function ShareShopLinkModal({
             </div>
           )}
 
-          {/* Link Copy Box */}
-          <div className="rounded-xl bg-[#ebf6ff]/70 border border-[#9fd0ff] p-3 flex flex-col gap-2">
+          {/* Link Copy Box + Social Share Cover Preview */}
+          <div className="rounded-xl bg-[#ebf6ff]/70 border border-[#9fd0ff] p-3 flex flex-col gap-2.5">
+            <div className="rounded-xl overflow-hidden border border-outline-variant/45 bg-white shadow-2xs">
+              <div className="aspect-[16/9] w-full bg-[#fff5fa] overflow-hidden">
+                <img
+                  src={SHOP_SHARE_COVER_URL}
+                  alt={SHOP_SHARE_TITLE}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="px-3 py-2 flex items-center justify-between gap-2 bg-white border-t border-surface-container">
+                <div className="min-w-0">
+                  <p className="text-[12px] font-bold text-on-surface truncate">
+                    {SHOP_SHARE_TITLE}
+                  </p>
+                  <p className="text-[10.5px] text-on-surface-variant truncate">
+                    หน้าปกที่ลูกค้าจะเห็นตอนแชร์ลิงก์ผ่าน LINE / แชท
+                  </p>
+                </div>
+                <img
+                  src="/icon.svg"
+                  alt="โลโก้ร้าน"
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-lg shrink-0 shadow-2xs"
+                />
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[12px] font-bold text-on-surface flex items-center gap-1.5">
                 <span className="material-symbols-outlined text-[16px] text-[#1755a3]">
