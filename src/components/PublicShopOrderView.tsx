@@ -2095,67 +2095,6 @@ export function PublicShopOrderView({
                       <p className="text-[17px] font-bold text-primary tabular-nums">
                         ฿{product.sellPriceThb.toLocaleString()}
                       </p>
-
-                      {/* Color Variant Preview Swatches */}
-                      {product.colors && product.colors.length > 0 && (
-                        <div
-                          className="pt-1 flex flex-col gap-1"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span className="text-[10.5px] text-on-surface-variant truncate">
-                            {t("สีที่เลือก:", "已选颜色:")}{" "}
-                            <strong className="text-on-surface">
-                              {activeColor?.name
-                                ? translateColorName(activeColor.name, lang)
-                                : "-"}
-                            </strong>
-                          </span>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {product.colors.map((c) => {
-                              const isSelected = activeColor?.name === c.name;
-                              const colorOut =
-                                typeof c.stock === "number" && c.stock <= 0;
-                              const displayColorLabel = translateColorName(
-                                c.name,
-                                lang
-                              );
-                              return (
-                                <button
-                                  key={c.name}
-                                  type="button"
-                                  title={`${displayColorLabel}${
-                                    typeof c.stock === "number" && c.stock <= 5
-                                      ? c.stock <= 0
-                                        ? t(" (หมด)", " (缺货)")
-                                        : t(` (เหลือ ${c.stock} ใบ)`, ` (剩 ${c.stock} 件)`)
-                                      : ""
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedColorByProduct((prev) => ({
-                                      ...prev,
-                                      [product.id]: c.name,
-                                    }));
-                                  }}
-                                  className={`h-6 px-2 rounded-md border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer transition-all ${
-                                    isSelected
-                                      ? "border-primary bg-primary-fixed/50 text-on-surface ring-1 ring-primary/40"
-                                      : "border-outline-variant/50 bg-white text-on-surface-variant hover:border-primary/50"
-                                  } ${colorOut ? "opacity-45 line-through" : ""}`}
-                                >
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
-                                    style={{ backgroundColor: c.hex || "#94a3b8" }}
-                                  />
-                                  <span className="truncate max-w-[68px]">
-                                    {displayColorLabel}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   </div>
 
