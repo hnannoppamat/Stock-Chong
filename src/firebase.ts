@@ -17,7 +17,6 @@ import {
   User,
 } from "firebase/auth";
 import {
-  disableNetwork,
   enableNetwork,
   Firestore,
   getFirestore,
@@ -48,13 +47,18 @@ const IS_SAFARI = isSafariBrowser();
 function createStableFirestore(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
   try {
-    // On iOS & macOS Safari / standalone PWAs, WebChannel HTTP/2 streams frequently stall on
-    // cellular/Wi-Fi handoff, ITP, or background wake; forced long-polling avoids 15-30s hangs.
+    // On iOS & macOS Safari / standalone PWAs, WebChannel HTTP/2 streams frequently
+    // fail with [code=unavailable] after cellular/Wi-Fi handoff or background wake;
+    // forcing long-polling on Safari and auto-detecting elsewhere is more reliable.
     return initializeFirestore(
       app,
       IS_SAFARI
-        ? { experimentalForceLongPolling: true }
-        : { experimentalAutoDetectLongPolling: true },
+        ? {
+            experimentalForceLongPolling: true,
+          }
+        : {
+            experimentalAutoDetectLongPolling: true,
+          },
       databaseId
     );
   } catch {
@@ -139,58 +143,58 @@ async function ensureSafeAuthPersistence(): Promise<void> {
   }
 }
 
+let reconnectInFlight: Promise<void> | null = null;
+
+export function ensureFirestoreNetworkOnline(): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return Promise.resolve();
+  }
+  if (reconnectInFlight) return reconnectInFlight;
+  reconnectInFlight = enableNetwork(db)
+    .catch(() => {})
+    .finally(() => {
+      reconnectInFlight = null;
+    });
+  return reconnectInFlight;
+}
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code = String((error as { code?: string } | null)?.code || "").toLowerCase();
+  const msg = String(
+    error instanceof Error ? error.message : error || ""
+  ).toLowerCase();
+  return (
+    code === "unavailable" ||
+    code === "failed-precondition" ||
+    msg.includes("client is offline") ||
+    msg.includes("could not reach cloud firestore") ||
+    msg.includes("network-request-failed") ||
+    msg.includes("timeout")
+  );
+}
+
 // Recover Firestore network gently when iOS/iPadOS Safari or standalone PWA resumes
-// after switching to another app (e.g. LINE or Camera) or waking from screen lock.
+// after switching apps or reconnecting — without calling disableNetwork(), which
+// causes concurrent reads to throw "client is offline".
 if (typeof window !== "undefined") {
   let lastResumeAt = 0;
-  let hiddenSinceMs: number | null = null;
-  let reconnectInFlight: Promise<void> | null = null;
 
-  const recoverFirestoreNetwork = (forceCycle = false) => {
+  const recoverFirestoreNetwork = (force = false) => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    if (reconnectInFlight) return;
     const now = Date.now();
-    if (!forceCycle && now - lastResumeAt < 3500) return;
-
-    const backgroundDurationMs =
-      hiddenSinceMs !== null ? Math.max(0, now - hiddenSinceMs) : 0;
-    hiddenSinceMs = null;
+    if (!force && now - lastResumeAt < 3500) return;
     lastResumeAt = now;
-
-    // If iOS suspended the tab for >=25s (or restored from bfcache), cycle the transport
-    // softly so half-open HTTP/long-polling streams do not freeze writes or snapshots.
-    const shouldRecycleSocket =
-      IS_SAFARI && (forceCycle || backgroundDurationMs >= 25_000);
-
-    reconnectInFlight = (async () => {
-      try {
-        if (shouldRecycleSocket) {
-          await disableNetwork(db).catch(() => {});
-          await new Promise<void>((resolve) => {
-            window.setTimeout(resolve, 150);
-          });
-        }
-        await enableNetwork(db).catch(() => {});
-      } finally {
-        reconnectInFlight = null;
-      }
-    })();
+    void ensureFirestoreNetworkOnline();
   };
 
-  window.addEventListener("pagehide", () => {
-    if (hiddenSinceMs === null) hiddenSinceMs = Date.now();
-  });
   window.addEventListener("online", () => recoverFirestoreNetwork(true));
   window.addEventListener("pageshow", (event) => {
-    const persisted = Boolean((event as PageTransitionEvent).persisted);
-    if (persisted || hiddenSinceMs !== null) {
-      recoverFirestoreNetwork(persisted);
+    if ((event as PageTransitionEvent).persisted) {
+      recoverFirestoreNetwork(true);
     }
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") {
-      if (hiddenSinceMs === null) hiddenSinceMs = Date.now();
-    } else if (document.visibilityState === "visible") {
+    if (document.visibilityState === "visible") {
       recoverFirestoreNetwork(false);
     }
   });

@@ -1,9 +1,14 @@
-import { ComponentType, lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { LanguageProvider, STORE_BRAND_NAME } from "./utils/i18n.tsx";
 import { installIosKeyboardViewportHelper } from "./utils/iosScrollLock.ts";
+import {
+  clearCachesAndReloadOnce,
+  clearChunkReloadGuard,
+  lazyWithRetry,
+} from "./utils/lazyWithRetry.ts";
 import { getTrackTokenFromLocation } from "./utils/orderShare";
 import { getShopTokenFromLocation } from "./utils/shopOrderLink";
 import "./index.css";
@@ -15,85 +20,7 @@ declare global {
   }
 }
 
-const PRELOAD_RELOAD_KEY = "denewstock_preload_reloaded";
 
-function isChunkLoadError(err: unknown): boolean {
-  const msg = String(
-    (err as { message?: string } | null)?.message || err || ""
-  ).toLowerCase();
-  return (
-    msg.includes("importing a module script failed") ||
-    msg.includes("failed to fetch dynamically imported module") ||
-    msg.includes("error loading dynamically imported module") ||
-    msg.includes("load failed") ||
-    msg.includes("chunkloaderror")
-  );
-}
-
-function clearCachesAndReloadOnce(): boolean {
-  if (typeof window === "undefined") return false;
-  let alreadyReloaded = false;
-  try {
-    alreadyReloaded =
-      window.sessionStorage.getItem(PRELOAD_RELOAD_KEY) === "1" ||
-      window.location.search.includes("_cb=");
-    if (!alreadyReloaded) {
-      window.sessionStorage.setItem(PRELOAD_RELOAD_KEY, "1");
-    }
-  } catch {
-    alreadyReloaded = window.location.search.includes("_cb=");
-  }
-  if (alreadyReloaded) return false;
-
-  if (typeof window.__DENEW_RESET_CACHES__ === "function") {
-    window.__DENEW_RESET_CACHES__();
-    return true;
-  }
-
-  const tasks: Promise<unknown>[] = [];
-  if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
-    tasks.push(
-      navigator.serviceWorker
-        .getRegistrations()
-        .then((regs) =>
-          Promise.all(regs.map((r) => r.unregister().catch(() => {})))
-        )
-        .catch(() => {})
-    );
-  }
-  if ("caches" in window && window.caches.keys) {
-    tasks.push(
-      window.caches
-        .keys()
-        .then((keys) =>
-          Promise.all(keys.map((k) => window.caches.delete(k).catch(() => {})))
-        )
-        .catch(() => {})
-    );
-  }
-  void Promise.all(tasks).finally(() => {
-    window.location.reload();
-  });
-  return true;
-}
-
-function lazyWithRetry<T extends ComponentType<any>>(
-  factory: () => Promise<{ default: T }>
-) {
-  return lazy(async () => {
-    try {
-      return await factory();
-    } catch (err) {
-      if (isChunkLoadError(err)) {
-        const reloading = clearCachesAndReloadOnce();
-        if (reloading) {
-          return new Promise<{ default: T }>(() => {});
-        }
-      }
-      throw err;
-    }
-  });
-}
 
 const LazyApp = lazyWithRetry(() => import("./App.tsx"));
 const LazyPublicShopOrderView = lazyWithRetry(() =>
@@ -226,12 +153,7 @@ if (typeof window !== "undefined") {
 
   // Clear the chunk-reload guard once the app boots cleanly so future deploys can recover too
   window.setTimeout(() => {
-    try {
-      window.sessionStorage.removeItem(PRELOAD_RELOAD_KEY);
-      window.sessionStorage.removeItem("denew_boot_recovered");
-    } catch {
-      // ignore
-    }
+    clearChunkReloadGuard();
   }, 4000);
 
   // Prevent benign iOS WebKit AbortError / suspended network rejections from stalling UI

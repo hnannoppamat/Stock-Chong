@@ -1,86 +1,87 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
 import { BottomNav } from "./components/BottomNav";
 import { Header } from "./components/Header";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { PWAInstallBanner } from "./components/PWAInstallPrompt";
 import type { StockInBatchPayload } from "./components/StockInModal";
+import { lazyWithRetry } from "./utils/lazyWithRetry";
 
-const DashboardView = lazy(() =>
+const DashboardView = lazyWithRetry(() =>
   import("./components/DashboardView").then((m) => ({ default: m.DashboardView }))
 );
-const InventoryView = lazy(() =>
+const InventoryView = lazyWithRetry(() =>
   import("./components/InventoryView").then((m) => ({ default: m.InventoryView }))
 );
-const OrdersView = lazy(() =>
+const OrdersView = lazyWithRetry(() =>
   import("./components/OrdersView").then((m) => ({ default: m.OrdersView }))
 );
-const CustomersView = lazy(() =>
+const CustomersView = lazyWithRetry(() =>
   import("./components/CustomersView").then((m) => ({ default: m.CustomersView }))
 );
-const StockInHistoryView = lazy(() =>
+const StockInHistoryView = lazyWithRetry(() =>
   import("./components/StockInHistoryView").then((m) => ({
     default: m.StockInHistoryView,
   }))
 );
-const SettingsView = lazy(() =>
+const SettingsView = lazyWithRetry(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
-const AttendanceView = lazy(() =>
+const AttendanceView = lazyWithRetry(() =>
   import("./components/AttendanceView").then((m) => ({
     default: m.AttendanceView,
   }))
 );
-const LoginScreen = lazy(() =>
+const LoginScreen = lazyWithRetry(() =>
   import("./components/LoginScreen").then((m) => ({ default: m.LoginScreen }))
 );
-const AddProductModal = lazy(() =>
+const AddProductModal = lazyWithRetry(() =>
   import("./components/modals/AddProductModal").then((m) => ({
     default: m.AddProductModal,
   }))
 );
-const CreateOrderModal = lazy(() =>
+const CreateOrderModal = lazyWithRetry(() =>
   import("./components/modals/CreateOrderModal").then((m) => ({
     default: m.CreateOrderModal,
   }))
 );
-const DeliveryConfirmModal = lazy(() =>
+const DeliveryConfirmModal = lazyWithRetry(() =>
   import("./components/modals/DeliveryConfirmModal").then((m) => ({
     default: m.DeliveryConfirmModal,
   }))
 );
-const EditProductModal = lazy(() =>
+const EditProductModal = lazyWithRetry(() =>
   import("./components/modals/EditProductModal").then((m) => ({
     default: m.EditProductModal,
   }))
 );
-const PrintLabelModal = lazy(() =>
+const PrintLabelModal = lazyWithRetry(() =>
   import("./components/modals/PrintLabelModal").then((m) => ({
     default: m.PrintLabelModal,
   }))
 );
-const StockInModal = lazy(() =>
+const StockInModal = lazyWithRetry(() =>
   import("./components/StockInModal").then((m) => ({ default: m.StockInModal }))
 );
-const OrderPaymentQrModal = lazy(() =>
+const OrderPaymentQrModal = lazyWithRetry(() =>
   import("./components/OrderPaymentQrModal").then((m) => ({
     default: m.OrderPaymentQrModal,
   }))
 );
-const ShareOrderModal = lazy(() =>
+const ShareOrderModal = lazyWithRetry(() =>
   import("./components/ShareOrderModal").then((m) => ({
     default: m.ShareOrderModal,
   }))
 );
-const ShareShopLinkModal = lazy(() =>
+const ShareShopLinkModal = lazyWithRetry(() =>
   import("./components/ShareShopLinkModal").then((m) => ({
     default: m.ShareShopLinkModal,
   }))
 );
-const OwnerPinModal = lazy(() =>
+const OwnerPinModal = lazyWithRetry(() =>
   import("./components/OwnerPinModal").then((m) => ({ default: m.OwnerPinModal }))
 );
-const PWAInstallGuideModal = lazy(() =>
+const PWAInstallGuideModal = lazyWithRetry(() =>
   import("./components/PWAInstallPrompt").then((m) => ({
     default: m.PWAInstallGuideModal,
   }))
@@ -118,6 +119,7 @@ import {
   changeAccountPassword,
   formatAccountIdentifier,
   formatPasswordAuthError,
+  isFirestoreOfflineError,
   isPasswordAuthUser,
   registerWithUsernamePassword,
   signInWithUsernamePassword,
@@ -1280,19 +1282,16 @@ function DenewStockApp() {
       try {
         workspaceDoc = await withTimeout(
           ensureUserWorkspace(user.uid, defaultName),
-          10_000
+          12_000
         );
       } catch (err) {
-        console.error("Failed to initialize cloud workspace:", err);
+        const isOffline = isFirestoreOfflineError(err);
+        if (!isOffline) {
+          console.error("Failed to initialize cloud workspace:", err);
+        }
         if (cancelled || generation !== activeSessionGeneration) return;
         setCloudStatus("local");
         pendingRetryUser = { user, defaultName };
-        if (retryAttempt === 0) {
-          showToast(
-            "กำลังรอสัญญาณอินเทอร์เน็ตเพื่อเชื่อมต่อคลาวด์อัตโนมัติ...",
-            "cloud_off"
-          );
-        }
         retryAttempt += 1;
         const backoffMs = Math.min(20_000, 3_000 * Math.pow(1.6, retryAttempt - 1));
         if (retryTimer !== null) window.clearTimeout(retryTimer);
@@ -1314,6 +1313,10 @@ function DenewStockApp() {
       lastSecondaryFetchRef.current.workspace = Date.now();
 
       const handleSnapshotError = (err: unknown) => {
+        if (isFirestoreOfflineError(err)) {
+          setCloudStatus("local");
+          return;
+        }
         console.error("Firestore realtime listener error:", err);
       };
 

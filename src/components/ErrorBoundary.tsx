@@ -1,9 +1,14 @@
 import React from "react";
+import {
+  clearCachesAndReloadOnce,
+  isChunkLoadError,
+} from "../utils/lazyWithRetry";
 
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
   isQuotaError: boolean;
+  isRecoveringChunk: boolean;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -12,14 +17,31 @@ export class ErrorBoundary extends React.Component<
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: "", isQuotaError: false };
+    this.state = {
+      hasError: false,
+      message: "",
+      isQuotaError: false,
+      isRecoveringChunk: false,
+    };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     const raw = error?.message || "เกิดข้อผิดพลาดที่ไม่คาดคิด";
+    if (isChunkLoadError(error)) {
+      return {
+        hasError: true,
+        message: "พบการอัปเดตเวอร์ชันใหม่ กำลังโหลดหน้าแอพใหม่...",
+        isQuotaError: false,
+        isRecoveringChunk: true,
+      };
+    }
     let displayMsg = raw;
     try {
-      const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        operationType?: string;
+        path?: string;
+      };
       if (parsed.error) {
         displayMsg = `${parsed.error}${parsed.path ? ` (${parsed.operationType}: ${parsed.path})` : ""}`;
       }
@@ -31,10 +53,22 @@ export class ErrorBoundary extends React.Component<
       hasError: true,
       message: displayMsg,
       isQuotaError,
+      isRecoveringChunk: false,
     };
   }
 
   componentDidCatch(error: Error) {
+    if (isChunkLoadError(error)) {
+      const reloading = clearCachesAndReloadOnce();
+      if (!reloading) {
+        this.setState({
+          isRecoveringChunk: false,
+          message:
+            "มีการอัปเดตหน้าเว็บใหม่ กรุณากดปุ่มด้านล่างเพื่อโหลดหน้าล่าสุด",
+        });
+      }
+      return;
+    }
     console.error("Application ErrorBoundary caught:", error);
   }
 
@@ -73,6 +107,16 @@ export class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      if (this.state.isRecoveringChunk) {
+        return (
+          <div className="min-h-screen min-h-[100dvh] bg-surface text-on-surface flex flex-col items-center justify-center gap-3 p-6">
+            <span className="w-7 h-7 rounded-full border-2 border-primary/30 border-t-primary animate-spin" />
+            <p className="text-[14px] font-semibold text-on-surface-variant">
+              กำลังโหลดหน้าแอพเวอร์ชันล่าสุด...
+            </p>
+          </div>
+        );
+      }
       return (
         <div className="min-h-screen min-h-[100dvh] bg-surface text-on-surface flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-surface-container-lowest rounded-2xl p-6 shadow-md border border-outline-variant/40 flex flex-col gap-4 text-center">
@@ -95,7 +139,12 @@ export class ErrorBoundary extends React.Component<
               <button
                 type="button"
                 onClick={() =>
-                  this.setState({ hasError: false, message: "", isQuotaError: false })
+                  this.setState({
+                    hasError: false,
+                    message: "",
+                    isQuotaError: false,
+                    isRecoveringChunk: false,
+                  })
                 }
                 className="flex-1 h-11 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-semibold text-[14px] cursor-pointer"
               >

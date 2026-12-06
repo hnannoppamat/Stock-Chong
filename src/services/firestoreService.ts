@@ -19,7 +19,13 @@ import {
   INITIAL_CATEGORIES,
   LEGACY_DEFAULT_CATEGORIES,
 } from "../data/initialData";
-import { db, handleFirestoreError, OperationType } from "../firebase";
+import {
+  db,
+  ensureFirestoreNetworkOnline,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from "../firebase";
 import {
   AccountingEntry,
   AccountingPaymentMethod,
@@ -373,9 +379,30 @@ export async function ensureUserWorkspace(
 
   let snap;
   try {
+    await ensureFirestoreNetworkOnline();
     snap = await getDoc(workspaceRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, workspacePath);
+    if (isFirestoreOfflineError(error)) {
+      // Transient Safari/network wake hiccup — retry once softly before letting caller schedule background reconnect
+      await new Promise<void>((resolve) => {
+        if (typeof window !== "undefined") {
+          window.setTimeout(resolve, 800);
+        } else {
+          setTimeout(resolve, 800);
+        }
+      });
+      await ensureFirestoreNetworkOnline();
+      try {
+        snap = await getDoc(workspaceRef);
+      } catch (retryError) {
+        if (isFirestoreOfflineError(retryError)) {
+          throw retryError;
+        }
+        handleFirestoreError(retryError, OperationType.GET, workspacePath);
+      }
+    } else {
+      handleFirestoreError(error, OperationType.GET, workspacePath);
+    }
   }
 
   if (snap.exists()) {
