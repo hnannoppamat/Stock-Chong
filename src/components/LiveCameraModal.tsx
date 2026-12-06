@@ -178,7 +178,7 @@ export const LiveCameraModal = memo(function LiveCameraModal({
 
     setIsCapturing(true);
     try {
-      const maxDim = 900;
+      const maxDim = 760;
       const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
       const dstW = Math.max(1, Math.round(srcW * scale));
       const dstH = Math.max(1, Math.round(srcH * scale));
@@ -221,7 +221,7 @@ export const LiveCameraModal = memo(function LiveCameraModal({
       ctx.fillText(stampText, boxX + paddingX, boxY + boxH / 2, boxW - paddingX * 2);
 
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.8)
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.72)
       );
 
       // Release canvas memory

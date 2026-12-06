@@ -138,37 +138,80 @@ export function getWorkMonthNumber(
   return diff + 1;
 }
 
+export const LATE_ESCALATION_STEP_DAYS = 3;
+
 /**
- * Calculate late fine rate (THB per minute) based on the store policy:
- * - Month 1 (เดือนแรกที่มางาน): baseLateRateThb (default 1 บาท/นาที)
- * - Month 2+ (เดือนถัดไป):
- *   - "double" (เพิ่มอีกเท่าตัว): 1 -> 2 -> 4 -> 8 บาท/นาที
- *   - "linear" (เพิ่มเดือนละ +base): 1 -> 2 -> 3 -> 4 บาท/นาที
+ * Counts how many times a staff member has already checked in late
+ * in the given month (YYYY-MM), optionally excluding a specific dateIso.
+ */
+export function getPriorLateCountInMonth(
+  staffName: string,
+  targetMonth: string,
+  records: AttendanceRecord[],
+  excludeDateIso?: string
+): number {
+  const key = normalizeStaffKey(staffName);
+  if (!key) return 0;
+  let count = 0;
+  for (const rec of records) {
+    if (normalizeStaffKey(rec.staffName) !== key) continue;
+    if (getMonthKey(rec.date || rec.monthKey) !== targetMonth) continue;
+    if (excludeDateIso && rec.date === excludeDateIso) continue;
+    if (rec.lateMinutes > 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Calculate late fine rate (THB per minute) by 1-indexed tier number:
+ * - Tier 1 (สายครั้งที่ 1–3): baseLateRateThb (default 1 บาท/นาที)
+ * - Tier 2 (สายครั้งที่ 4–6): 2× รอบก่อนหน้า = 2 บาท/นาที
+ * - Tier 3 (สายครั้งที่ 7–9): 2× รอบก่อนหน้า = 4 บาท/นาที
+ * - Tier 4 (สายครั้งที่ 10–12): 2× รอบก่อนหน้า = 8 บาท/นาที
+ * - "linear" mode increases by +base per 3-day tier (1 -> 2 -> 3 -> 4 บาท/นาที)
  */
 export function calculateLateRatePerMinute(
-  monthNumber: number,
+  tierNumber: number,
   config: AttendanceConfig
 ): number {
   const safeBase = Math.max(
     0,
     Math.min(1000, Number(config.baseLateRateThb) || 1)
   );
-  const safeMonth = Math.max(1, Math.floor(monthNumber));
-  if (safeMonth === 1) {
+  const safeTier = Math.max(1, Math.floor(tierNumber));
+  if (safeTier === 1) {
     return safeBase;
   }
   if (config.escalationMode === "linear") {
-    return Math.min(10000, safeBase * safeMonth);
+    return Math.min(10000, safeBase * safeTier);
   }
-  // Default: "double" — เดือนแรก 1฿/นาที, เดือนถัดไปเพิ่มอีกสองเท่าของเดือนก่อนหน้า (1 -> 2 -> 4 -> 8 -> 16 ...)
-  const exponent = Math.min(13, safeMonth - 1);
+  // Default: "double" — สายครั้งที่ 1-3 คิด 1฿/นาที, ครั้งที่ 4-6 คิด 2฿/นาที, ครั้งที่ 7-9 คิด 4฿/นาที (ทบ ×2 ทุกๆ 3 วัน)
+  const exponent = Math.min(13, safeTier - 1);
   return Math.min(10000, safeBase * Math.pow(2, exponent));
+}
+
+/**
+ * Calculate late fine rate (THB per minute) for a 1-indexed late occurrence number in the month.
+ * Occurrence 1-3 -> Tier 1 (1฿), 4-6 -> Tier 2 (2฿), 7-9 -> Tier 3 (4฿), 10-12 -> Tier 4 (8฿)...
+ */
+export function calculateLateRateForLateCount(
+  lateOccurrenceNumber: number,
+  config: AttendanceConfig
+): number {
+  const safeCount = Math.max(1, Math.floor(lateOccurrenceNumber));
+  const tierNumber = Math.floor((safeCount - 1) / LATE_ESCALATION_STEP_DAYS) + 1;
+  return calculateLateRatePerMinute(tierNumber, config);
 }
 
 export interface LateCalculationResult {
   workStartTime: string;
   firstWorkMonth: string;
   monthNumber: number;
+  priorLateCount: number;
+  lateOccurrenceNumber: number;
+  lateTierNumber: number;
   lateMinutes: number;
   ratePerMinuteThb: number;
   deductionThb: number;
@@ -211,13 +254,28 @@ export function calculateCheckInLateInfo(params: {
     targetMonth
   );
   const monthNumber = getWorkMonthNumber(firstWorkMonth, targetMonth);
-  const ratePerMinuteThb = calculateLateRatePerMinute(monthNumber, config);
+  const priorLateCount = getPriorLateCountInMonth(
+    staffName,
+    targetMonth,
+    records,
+    dateIso
+  );
+  const lateOccurrenceNumber = priorLateCount + 1;
+  const lateTierNumber =
+    Math.floor((lateOccurrenceNumber - 1) / LATE_ESCALATION_STEP_DAYS) + 1;
+  const ratePerMinuteThb = calculateLateRateForLateCount(
+    lateOccurrenceNumber,
+    config
+  );
   const deductionThb = lateMinutes * ratePerMinuteThb;
 
   return {
     workStartTime,
     firstWorkMonth,
     monthNumber,
+    priorLateCount,
+    lateOccurrenceNumber,
+    lateTierNumber,
     lateMinutes,
     ratePerMinuteThb,
     deductionThb,
@@ -230,6 +288,7 @@ export interface StaffMonthlySummary {
   firstWorkMonth: string;
   monthNumber: number;
   currentRateThb: number;
+  nextLateRateThb: number;
   daysWorked: number;
   onTimeDays: number;
   lateDays: number;
@@ -286,7 +345,8 @@ export function summarizeMonthlyAttendance(
         staffName: rec.staffName,
         firstWorkMonth: firstMonth,
         monthNumber: monthNum,
-        currentRateThb: calculateLateRatePerMinute(monthNum, config),
+        currentRateThb: calculateLateRateForLateCount(1, config),
+        nextLateRateThb: calculateLateRateForLateCount(isLate ? 2 : 1, config),
         daysWorked: 1,
         onTimeDays: isLate ? 0 : 1,
         lateDays: isLate ? 1 : 0,
@@ -303,6 +363,17 @@ export function summarizeMonthlyAttendance(
         existing.onTimeDays += 1;
       }
     }
+  }
+
+  for (const staff of byStaff.values()) {
+    staff.currentRateThb = calculateLateRateForLateCount(
+      Math.max(1, staff.lateDays),
+      config
+    );
+    staff.nextLateRateThb = calculateLateRateForLateCount(
+      staff.lateDays + 1,
+      config
+    );
   }
 
   const staffBreakdown = Array.from(byStaff.values()).sort(

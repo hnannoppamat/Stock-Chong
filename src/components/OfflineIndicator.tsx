@@ -9,14 +9,13 @@ export function OfflineIndicator() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-above-nav left-4 right-4 z-40 pointer-events-none flex justify-center"
+      title="โหมดออฟไลน์ — ข้อมูลบันทึกในเครื่องและจะซิงค์อัตโนมัติเมื่อต่อเน็ต"
+      aria-label="โหมดออฟไลน์"
+      className="fixed bottom-above-nav right-3 z-40 pointer-events-auto w-9 h-9 rounded-full bg-inverse-surface/90 text-inverse-on-surface shadow-sm border border-outline-variant/30 flex items-center justify-center"
     >
-      <div className="pointer-events-auto bg-inverse-surface text-inverse-on-surface px-3.5 py-2 rounded-full shadow-md border border-outline-variant/30 flex items-center gap-2 text-[12px] font-medium">
-        <span className="material-symbols-outlined text-[16px] text-secondary-fixed">
-          wifi_off
-        </span>
-        <span>โหมดออฟไลน์ — ข้อมูลบันทึกในเครื่องและจะซิงก์เมื่อต่อเน็ต</span>
-      </div>
+      <span className="material-symbols-outlined text-[18px] text-amber-300">
+        wifi_off
+      </span>
     </div>
   );
 }

@@ -181,6 +181,22 @@ export async function fetchPublicShopViaRest(
           colors: Array.isArray(p.colors)
             ? (p.colors as PublicShopColorOption[])
             : undefined,
+          size:
+            typeof p.size === "string" && p.size.trim()
+              ? p.size.trim().slice(0, 100)
+              : undefined,
+          material:
+            typeof p.material === "string" && p.material.trim()
+              ? p.material.trim().slice(0, 100)
+              : undefined,
+          usageStyle:
+            typeof p.usageStyle === "string" && p.usageStyle.trim()
+              ? p.usageStyle.trim().slice(0, 100)
+              : undefined,
+          targetGender:
+            typeof p.targetGender === "string" && p.targetGender.trim()
+              ? p.targetGender.trim().slice(0, 60)
+              : undefined,
           searchTags:
             typeof p.searchTags === "string" && p.searchTags.trim()
               ? p.searchTags.trim().slice(0, 300)

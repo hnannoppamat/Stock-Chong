@@ -121,7 +121,8 @@ service cloud.firestore {
           'ownerUid', 'name', 'sku', 'origin', 'category',
           'stock', 'lowThreshold', 'landedCostThb', 'cnyUnitPrice',
           'freightPerUnitThb', 'sellPriceThb', 'imageUrl', 'colors',
-          'searchTags', 'addedBy', 'updatedAtLabel', 'createdAt', 'updatedAt'
+          'size', 'material', 'usageStyle', 'targetGender',
+          'searchTags', 'restockStatus', 'addedBy', 'updatedAtLabel', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
@@ -136,7 +137,12 @@ service cloud.firestore {
         data.sellPriceThb is number && data.sellPriceThb >= 0 && data.sellPriceThb <= 10000000 &&
         isOptionalString(data, 'imageUrl', 150000) &&
         (!('colors' in data) || (data.colors is list && data.colors.size() <= 20 && (data.colors.size() == 0 || data.colors[0] is map))) &&
+        isOptionalString(data, 'size', 100) &&
+        isOptionalString(data, 'material', 100) &&
+        isOptionalString(data, 'usageStyle', 100) &&
+        isOptionalString(data, 'targetGender', 60) &&
         isOptionalString(data, 'searchTags', 300) &&
+        (!('restockStatus' in data) || (data.restockStatus is string && data.restockStatus == 'waiting_restock')) &&
         isOptionalString(data, 'addedBy', 80) &&
         data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
         data.createdAt is timestamp &&
@@ -566,7 +572,9 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'sku', 'category', 'stock', 'lowThreshold',
                 'landedCostThb', 'cnyUnitPrice', 'freightPerUnitThb',
-                'sellPriceThb', 'imageUrl', 'colors', 'searchTags', 'addedBy', 'updatedAtLabel', 'updatedAt'
+                'sellPriceThb', 'imageUrl', 'colors',
+                'size', 'material', 'usageStyle', 'targetGender',
+                'searchTags', 'restockStatus', 'addedBy', 'updatedAtLabel', 'updatedAt'
               ]) &&
               workspaceExists(userId)
             )

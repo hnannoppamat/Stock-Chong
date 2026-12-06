@@ -1,8 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getFullResImageUrl,
+  getLocalBlobPreviewUrl,
   getProxiedImageUrl,
   getThumbnailImageUrl,
+  hasImageUrlLoaded,
+  markImageUrlLoaded,
   reportDirectCdnImageFailure,
   shouldPreferProxiedImages,
 } from "../utils/image";
@@ -34,6 +37,18 @@ function getTouchDistance(t1: React.Touch, t2: React.Touch): number {
   return Math.hypot(dx, dy);
 }
 
+function resolveBestPreviewUrl(raw?: string): string {
+  if (!raw) return "";
+  const localBlob = getLocalBlobPreviewUrl(raw);
+  if (localBlob) return localBlob;
+  const thumb = getThumbnailImageUrl(raw);
+  if (!thumb) return "";
+  if (shouldPreferProxiedImages() && thumb.startsWith("https://")) {
+    return getProxiedImageUrl(thumb) || thumb;
+  }
+  return thumb;
+}
+
 export const ImageLightboxModal = memo(function ImageLightboxModal({
   images,
   initialIndex = 0,
@@ -44,6 +59,7 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
   const [isLoaded, setIsLoaded] = useState(false);
+  const [thumbLoaded, setThumbLoaded] = useState(false);
   const [candidateIdx, setCandidateIdx] = useState(0);
 
   // Refs for smooth 60fps pinch-to-zoom & pan on iPad Safari
@@ -51,11 +67,13 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
   const pinchStartScaleRef = useRef<number>(1);
   const dragStartRef = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
   const lastTapAtRef = useRef<number>(0);
+  const mainImgRef = useRef<HTMLImageElement | null>(null);
 
   const activeItem = images[activeIdx];
 
   const fullResCandidates = useMemo(() => {
     if (!activeItem) return [];
+    const instantBlobList: string[] = [];
     const directList: string[] = [];
     const proxyList: string[] = [];
     const localList: string[] = [];
@@ -64,6 +82,8 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
     };
     const add = (raw?: string) => {
       if (!raw) return;
+      const localBlob = getLocalBlobPreviewUrl(raw);
+      if (localBlob) pushUnique(instantBlobList, localBlob);
       for (const candidate of [getFullResImageUrl(raw), getThumbnailImageUrl(raw)]) {
         if (!candidate) continue;
         if (candidate.startsWith("https://")) {
@@ -78,11 +98,16 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
     add(activeItem.url);
     activeItem.fallbackUrls?.forEach(add);
     return shouldPreferProxiedImages()
-      ? [...proxyList, ...directList, ...localList]
-      : [...directList, ...proxyList, ...localList];
+      ? [...instantBlobList, ...proxyList, ...directList, ...localList]
+      : [...instantBlobList, ...directList, ...proxyList, ...localList];
   }, [activeItem]);
 
   const activeSrc = fullResCandidates[candidateIdx] || "";
+  const instantThumbSrc = useMemo(() => {
+    if (!activeItem) return "";
+    const thumb = resolveBestPreviewUrl(activeItem.url);
+    return thumb && thumb !== activeSrc ? thumb : "";
+  }, [activeItem, activeSrc]);
 
   const resetZoom = useCallback(() => {
     setScale(1);
@@ -96,8 +121,55 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
   useEffect(() => {
     resetZoom();
     setCandidateIdx(0);
-    setIsLoaded(false);
-  }, [activeIdx, resetZoom]);
+    const first = fullResCandidates[0] || "";
+    const alreadyWarm = Boolean(
+      first && (first.startsWith("blob:") || hasImageUrlLoaded(first))
+    );
+    setIsLoaded(alreadyWarm);
+    setThumbLoaded(Boolean(instantThumbSrc && hasImageUrlLoaded(instantThumbSrc)));
+  }, [activeIdx, resetZoom, fullResCandidates, instantThumbSrc]);
+
+  // Immediately clear spinner if browser already decoded cached image synchronously
+  useEffect(() => {
+    const img = mainImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && activeSrc) {
+      markImageUrlLoaded(activeSrc);
+      setIsLoaded(true);
+    }
+  }, [activeSrc]);
+
+  // Preload adjacent gallery images in background so next/prev swipes open in 0ms
+  useEffect(() => {
+    if (images.length <= 1) return;
+    const neighborIndices = [
+      (activeIdx + 1) % images.length,
+      (activeIdx - 1 + images.length) % images.length,
+    ];
+    const preloads: HTMLImageElement[] = [];
+    for (const idx of neighborIndices) {
+      const item = images[idx];
+      if (!item?.url) continue;
+      const fullUrl =
+        getLocalBlobPreviewUrl(item.url) || getFullResImageUrl(item.url);
+      if (!fullUrl || hasImageUrlLoaded(fullUrl)) continue;
+      const targetUrl =
+        shouldPreferProxiedImages() && fullUrl.startsWith("https://")
+          ? getProxiedImageUrl(fullUrl) || fullUrl
+          : fullUrl;
+      const img = new Image();
+      if (targetUrl.startsWith("https://")) {
+        img.referrerPolicy = "no-referrer";
+      }
+      img.onload = () => markImageUrlLoaded(targetUrl);
+      img.src = targetUrl;
+      preloads.push(img);
+    }
+    return () => {
+      preloads.forEach((img) => {
+        img.onload = null;
+      });
+    };
+  }, [activeIdx, images]);
 
   // Lock background page scroll cleanly on iOS while lightbox is open
   useIosScrollLock(true);
@@ -198,6 +270,15 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
 
   if (!activeItem) return null;
 
+  const transformStyle = {
+    transform: `translate3d(${translate.x}px, ${translate.y}px, 0) scale(${scale})`,
+    transformOrigin: "center center",
+    transition:
+      pinchStartDistRef.current || dragStartRef.current
+        ? "none"
+        : "transform 150ms ease-out",
+  };
+
   return (
     <div
       role="dialog"
@@ -272,19 +353,40 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
           </button>
         )}
 
-        {!isLoaded && activeSrc && (
+        {!isLoaded && !thumbLoaded && activeSrc && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
             <div className="px-3.5 py-2 rounded-xl bg-white/12 text-white/85 text-[12px] font-medium flex items-center gap-2">
               <span className="material-symbols-outlined text-[16px] animate-spin">
                 progress_activity
               </span>
-              <span>กำลังโหลดภาพคมชัด...</span>
+              <span>กำลังโหลดภาพ...</span>
             </div>
           </div>
         )}
 
+        {/* Instant cached thumbnail preview shown underneath while full-res loads */}
+        {!isLoaded && instantThumbSrc && (
+          <img
+            src={instantThumbSrc}
+            alt={activeItem.label}
+            loading="eager"
+            decoding="sync"
+            referrerPolicy={
+              instantThumbSrc.startsWith("https://") ? "no-referrer" : undefined
+            }
+            draggable={false}
+            onLoad={() => {
+              markImageUrlLoaded(instantThumbSrc);
+              setThumbLoaded(true);
+            }}
+            style={transformStyle}
+            className="max-h-[78vh] max-w-[94vw] object-contain rounded-lg select-none"
+          />
+        )}
+
         {activeSrc ? (
           <img
+            ref={mainImgRef}
             src={activeSrc}
             alt={activeItem.label}
             loading="eager"
@@ -294,7 +396,10 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
               activeSrc.startsWith("https://") ? "no-referrer" : undefined
             }
             draggable={false}
-            onLoad={() => setIsLoaded(true)}
+            onLoad={() => {
+              markImageUrlLoaded(activeSrc);
+              setIsLoaded(true);
+            }}
             onError={() => {
               if (activeSrc.startsWith("https://")) {
                 reportDirectCdnImageFailure();
@@ -305,15 +410,12 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
                 setIsLoaded(true);
               }
             }}
-            style={{
-              transform: `translate3d(${translate.x}px, ${translate.y}px, 0) scale(${scale})`,
-              transformOrigin: "center center",
-              transition:
-                pinchStartDistRef.current || dragStartRef.current
-                  ? "none"
-                  : "transform 150ms ease-out",
-            }}
-            className="max-h-[78vh] max-w-[94vw] object-contain rounded-lg select-none"
+            style={transformStyle}
+            className={`${
+              !isLoaded && instantThumbSrc
+                ? "absolute opacity-0 pointer-events-none"
+                : "opacity-100"
+            } max-h-[78vh] max-w-[94vw] object-contain rounded-lg select-none`}
           />
         ) : (
           <div className="text-white/70 text-[13px] flex flex-col items-center gap-2">

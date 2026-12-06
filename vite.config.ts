@@ -79,6 +79,34 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /^https:\/\/i\.ibb\.co\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'product-cdn-images',
+                expiration: {
+                  maxEntries: 300,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/api\/(?:photos|image-proxy)(?:\/|\?|$)/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'store-proxy-images',
+                expiration: {
+                  maxEntries: 300,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

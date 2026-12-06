@@ -196,10 +196,35 @@
           "type": "array",
           "description": "Optional bounded list of product color variants (max 20), each with name, hex, and optional imageUrl."
         },
+        "size": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional product size/dimensions (e.g. S, M, L, 25x30 cm, fits A4)."
+        },
+        "material": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional fabric/material description (e.g. waterproof nylon, canvas, PU leather)."
+        },
+        "usageStyle": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional carrying/usage style (e.g. backpack, crossbody, 2-in-1, tote)."
+        },
+        "targetGender": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional target gender/audience (e.g. women, men, unisex, kids)."
+        },
         "searchTags": {
           "type": "string",
           "maxLength": 300,
           "description": "Optional comma-separated product features and search keywords (e.g. material, style, audience) for customer search assistant."
+        },
+        "restockStatus": {
+          "type": "string",
+          "enum": ["waiting_restock"],
+          "description": "Owner decision when stock is low: marked as waiting for restock."
         },
         "addedBy": {
           "type": "string",

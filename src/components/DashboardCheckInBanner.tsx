@@ -213,7 +213,7 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
               <span>·</span>
               <span>เข้างาน {config.workStartTime} น.</span>
               <span className="hidden md:inline">
-                · หักสาย เดือน 1: {rateM1}฿ → เดือน 2: {rateM2}฿ → เดือน 3: {rateM3}฿/นาที
+                · หักสาย ครั้งที่ 1-3: {rateM1}฿ → ครั้งที่ 4-6: {rateM2}฿ → ครั้งที่ 7-9: {rateM3}฿/นาที (ทบ ×2 ทุก 3 วัน)
               </span>
             </p>
           </div>
@@ -311,11 +311,12 @@ export const DashboardCheckInBanner = memo(function DashboardCheckInBanner({
                 className="h-10 px-3 rounded-xl bg-white border border-outline-variant/60 text-[13.5px] text-on-surface focus:outline-none focus:border-[#0f766e]"
               />
               <p className="text-[11px] text-on-surface-variant tabular-nums">
-                เดือนที่ {liveLatePreview.monthNumber} ของการทำงาน · อัตราหักสาย{" "}
+                สายไปแล้ว {liveLatePreview.priorLateCount} ครั้งในเดือนนี้ · หากสายวันนี้ (ครั้งที่{" "}
+                {liveLatePreview.lateOccurrenceNumber}) คิด{" "}
                 <strong className="text-on-surface">
                   {liveLatePreview.ratePerMinuteThb} บาท/นาที
                 </strong>{" "}
-                (เพิ่ม ×2 ทุกเดือนถัดไป)
+                (ทบ ×2 ทุกๆ 3 วันที่สาย)
               </p>
             </div>
 

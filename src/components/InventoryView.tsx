@@ -205,25 +205,32 @@ export const InventoryView = memo(function InventoryView({
         setSelectedCategory("ทั้งหมด");
         setStockFilter("all");
         if (searchQuery.trim()) setSearchQuery("");
-        setVisibleCount(INVENTORY_INITIAL_BATCH);
+        setVisibleCount(
+          Math.max(INVENTORY_INITIAL_BATCH, result.matchedProductIds.length)
+        );
       };
 
+      const mappedProducts: PublicShopProduct[] = products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        sku: p.sku,
+        category: p.category,
+        stock: p.stock,
+        sellPriceThb: p.sellPriceThb,
+        colors: p.colors?.map((c) => ({
+          name: c.name,
+          hex: c.hex,
+          stock: c.stock,
+          imageUrl: c.imageUrl,
+        })),
+        searchTags: p.searchTags,
+        size: p.size,
+        material: p.material,
+        usageStyle: p.usageStyle,
+        targetGender: p.targetGender,
+      }));
+
       const runFallback = () => {
-        const mappedProducts: PublicShopProduct[] = products.map((p) => ({
-          id: p.id,
-          name: p.name,
-          sku: p.sku,
-          category: p.category,
-          stock: p.stock,
-          sellPriceThb: p.sellPriceThb,
-          colors: p.colors?.map((c) => ({
-            name: c.name,
-            hex: c.hex,
-            stock: c.stock,
-            imageUrl: c.imageUrl,
-          })),
-          searchTags: p.searchTags,
-        }));
         applyResult(
           runLocalShopAssistant({
             question: q,
@@ -234,7 +241,7 @@ export const InventoryView = memo(function InventoryView({
       };
 
       try {
-        const compactCatalog = products.slice(0, 400).map((p) => ({
+        const compactCatalog = products.slice(0, 2000).map((p) => ({
           id: p.id,
           sku: p.sku,
           name: p.name,
@@ -246,6 +253,10 @@ export const InventoryView = memo(function InventoryView({
             stock: typeof c.stock === "number" ? c.stock : undefined,
           })),
           searchTags: p.searchTags || "",
+          size: p.size || "",
+          material: p.material || "",
+          usageStyle: p.usageStyle || "",
+          targetGender: p.targetGender || "",
         }));
 
         const controller =
@@ -288,11 +299,25 @@ export const InventoryView = memo(function InventoryView({
           runFallback();
           return;
         }
-        const matched = Array.isArray(data.matchedProductIds)
+        const aiMatched = Array.isArray(data.matchedProductIds)
           ? data.matchedProductIds.filter(
               (id): id is string => typeof id === "string"
             )
           : [];
+        // Merge local recall with AI results (AI ranking first) so ALL related products are always returned
+        const localRecall = runLocalShopAssistant({
+          question: q,
+          lang: "th",
+          products: mappedProducts,
+        });
+        const mergedIds: string[] = [];
+        const seenMerged = new Set<string>();
+        for (const id of [...aiMatched, ...localRecall.matchedProductIds]) {
+          if (!seenMerged.has(id)) {
+            seenMerged.add(id);
+            mergedIds.push(id);
+          }
+        }
         const followUps = Array.isArray(data.followUpSuggestions)
           ? data.followUpSuggestions
               .filter(
@@ -301,9 +326,10 @@ export const InventoryView = memo(function InventoryView({
               .slice(0, 3)
           : [];
         applyResult({
-          reply: (data.reply || "").trim(),
-          matchedProductIds: matched,
-          followUpSuggestions: followUps,
+          reply: (data.reply || "").trim() || localRecall.reply,
+          matchedProductIds: mergedIds,
+          followUpSuggestions:
+            followUps.length > 0 ? followUps : localRecall.followUpSuggestions,
         });
       } catch {
         runFallback();
@@ -546,6 +572,10 @@ export const InventoryView = memo(function InventoryView({
           const normalizedSku = normalizeSkuText(p.sku);
           const categoryLower = p.category.toLowerCase();
           const tagsLower = (p.searchTags || "").toLowerCase();
+          const specsLower = [p.size, p.material, p.usageStyle, p.targetGender]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
           const matchesText =
             (normalizedQuery.length > 0 && normalizedSku.includes(normalizedQuery)) ||
             tokens.every(
@@ -554,6 +584,7 @@ export const InventoryView = memo(function InventoryView({
                 skuLower.includes(token) ||
                 categoryLower.includes(token) ||
                 tagsLower.includes(token) ||
+                specsLower.includes(token) ||
                 (p.colors ?? []).some((c) => matchesColorSearchQuery(c.name, token))
             );
           if (!matchesText) continue;
@@ -569,6 +600,10 @@ export const InventoryView = memo(function InventoryView({
       const normalizedSku = normalizeSkuText(p.sku);
       const categoryLower = p.category.toLowerCase();
       const tagsLower = (p.searchTags || "").toLowerCase();
+      const specsLower = [p.size, p.material, p.usageStyle, p.targetGender]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
       const addedByLower = (p.addedBy || "").toLowerCase();
 
       const matchesSearch =
@@ -583,6 +618,7 @@ export const InventoryView = memo(function InventoryView({
               normalizedSku.includes(normalizedToken)) ||
             categoryLower.includes(token) ||
             tagsLower.includes(token) ||
+            specsLower.includes(token) ||
             addedByLower.includes(token) ||
             (p.colors ?? []).some((c) => matchesColorSearchQuery(c.name, token))
           );
@@ -629,7 +665,11 @@ export const InventoryView = memo(function InventoryView({
   ]);
 
   useEffect(() => {
-    setVisibleCount(INVENTORY_INITIAL_BATCH);
+    setVisibleCount(
+      assistantMatchIds !== null
+        ? Math.max(INVENTORY_INITIAL_BATCH, assistantMatchIds.length)
+        : INVENTORY_INITIAL_BATCH
+    );
   }, [deferredSearchQuery, selectedCategory, stockFilter, sortMode, assistantMatchIds]);
 
   const hasMoreProducts = visibleCount < filteredProducts.length;
@@ -863,20 +903,17 @@ export const InventoryView = memo(function InventoryView({
             <button
               type="button"
               onClick={handleSyncClick}
-              aria-label="บันทึกข้อมูลทันที"
-              title="บันทึกข้อมูลลงเครื่องทันที"
-              className={`${
-                role === "owner" ? "w-10" : "flex-1 sm:w-10 sm:flex-initial gap-1.5 px-3 sm:px-0"
-              } h-10 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-secondary hover:bg-surface-container-low flex items-center justify-center cursor-pointer shrink-0 text-[12.5px] font-semibold`}
+              aria-label="ซิงค์ข้อมูล"
+              title="ซิงค์ข้อมูลล่าสุด"
+              className="w-10 h-10 rounded-full hover:bg-surface-container/70 text-on-surface-variant hover:text-secondary flex items-center justify-center cursor-pointer shrink-0 transition-colors active:scale-95"
             >
               <span
-                className={`material-symbols-outlined text-[18px] ${
-                  syncing ? "animate-spin" : ""
+                className={`material-symbols-outlined text-[19px] ${
+                  syncing ? "animate-spin text-primary" : ""
                 }`}
               >
                 sync
               </span>
-              {role !== "owner" && <span className="sm:hidden">ซิงก์ข้อมูล</span>}
             </button>
           </div>
         </div>
@@ -2316,6 +2353,21 @@ export const InventoryView = memo(function InventoryView({
                                 : ""}
                               {product.addedBy ? ` · เพิ่มโดย ${product.addedBy}` : ""}
                             </p>
+                            {(product.size ||
+                              product.material ||
+                              product.usageStyle ||
+                              product.targetGender) && (
+                              <p className="text-[10.5px] text-on-surface-variant/85 truncate max-w-[260px]">
+                                {[
+                                  product.size,
+                                  product.material,
+                                  product.usageStyle,
+                                  product.targetGender,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -2343,10 +2395,18 @@ export const InventoryView = memo(function InventoryView({
                           / {product.lowThreshold} ชิ้น
                         </span>
                         {isLow && (
-                          <span className="block text-[10px] font-semibold text-error">
-                            {isOut
-                              ? "หมดสต็อก"
-                              : `ขาด +${product.lowThreshold - product.stock}`}
+                          <span
+                            className={`block text-[10px] font-semibold ${
+                              product.restockStatus === "waiting_restock"
+                                ? "text-[#144a8c]"
+                                : "text-error"
+                            }`}
+                          >
+                            {product.restockStatus === "waiting_restock"
+                              ? "รอเติมสต็อก"
+                              : isOut
+                                ? "หมดสต็อก"
+                                : `ขาด +${product.lowThreshold - product.stock}`}
                           </span>
                         )}
                       </td>
@@ -2539,15 +2599,23 @@ export const InventoryView = memo(function InventoryView({
                         check
                       </span>
                     </span>
-                  ) : isOut || showLowStockNumber ? (
+                  ) : isOut ||
+                    showLowStockNumber ||
+                    (isLow && product.restockStatus === "waiting_restock") ? (
                     <span
                       className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs tabular-nums ${
-                        isOut
-                          ? "bg-error text-on-error"
-                          : "bg-primary text-on-primary"
+                        product.restockStatus === "waiting_restock"
+                          ? "bg-[#144a8c] text-white"
+                          : isOut
+                            ? "bg-error text-on-error"
+                            : "bg-primary text-on-primary"
                       }`}
                     >
-                      {isOut ? "หมดสต็อก" : `เหลือ ${product.stock} ใบ`}
+                      {product.restockStatus === "waiting_restock"
+                        ? `รอเติม · เหลือ ${product.stock}`
+                        : isOut
+                          ? "หมดสต็อก"
+                          : `เหลือ ${product.stock} ใบ`}
                     </span>
                   ) : null}
 
@@ -2589,6 +2657,21 @@ export const InventoryView = memo(function InventoryView({
                       {renderHighlightedText(product.sku, deferredSearchQuery)} · ขั้นต่ำ{" "}
                       {product.lowThreshold}
                     </p>
+                    {(product.size ||
+                      product.material ||
+                      product.usageStyle ||
+                      product.targetGender) && (
+                      <p className="text-[10px] text-on-surface-variant/90 truncate mt-0.5">
+                        {[
+                          product.size,
+                          product.material,
+                          product.usageStyle,
+                          product.targetGender,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
                     {product.addedBy && (
                       <p className="text-[10px] text-on-surface-variant/85 truncate mt-0.5 flex items-center gap-0.5">
                         <span className="material-symbols-outlined text-[12px] text-primary shrink-0">

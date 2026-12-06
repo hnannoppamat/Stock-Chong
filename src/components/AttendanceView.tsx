@@ -472,7 +472,7 @@ export const AttendanceView = memo(function AttendanceView({
 
               <label className="flex flex-col gap-1">
                 <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                  หักมาสายเดือนแรก (บาท/นาที)
+                  หักมาสายเริ่มต้น ครั้งที่ 1–3 (บาท/นาที)
                 </span>
                 <input
                   type="number"
@@ -488,7 +488,7 @@ export const AttendanceView = memo(function AttendanceView({
 
             <div className="flex flex-col gap-1.5">
               <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                สูตรเพิ่มอัตราหักสายในเดือนถัดไป
+                สูตรทบอัตราหักสายเมื่อสายเกิน 3 ครั้ง (ทบทุกๆ 3 วันที่สายในเดือนนั้น)
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
@@ -501,12 +501,12 @@ export const AttendanceView = memo(function AttendanceView({
                   }`}
                 >
                   <p className="text-[12.5px] font-bold">
-                    เพิ่มอีกสองเท่าของเดือนก่อนหน้า (×2 ทุกเดือน)
+                    ทบเพิ่ม 2 เท่าทุกๆ 3 วันที่สาย (×2 ทุก 3 ครั้ง)
                   </p>
                   <p className="text-[11px] opacity-85 mt-0.5 tabular-nums">
-                    เดือนที่ 1 = {baseRateDraft || 1}฿ → เดือนที่ 2 ={" "}
-                    {(Number(baseRateDraft) || 1) * 2}฿ → เดือนที่ 3 ={" "}
-                    {(Number(baseRateDraft) || 1) * 4}฿ → เดือนที่ 4 ={" "}
+                    ครั้งที่ 1–3 = {baseRateDraft || 1}฿ → ครั้งที่ 4–6 ={" "}
+                    {(Number(baseRateDraft) || 1) * 2}฿ → ครั้งที่ 7–9 ={" "}
+                    {(Number(baseRateDraft) || 1) * 4}฿ → ครั้งที่ 10–12 ={" "}
                     {(Number(baseRateDraft) || 1) * 8}฿/นาที
                   </p>
                 </button>
@@ -520,11 +520,11 @@ export const AttendanceView = memo(function AttendanceView({
                   }`}
                 >
                   <p className="text-[12.5px] font-bold">
-                    เพิ่มขั้นละ +{baseRateDraft || 1} บาทต่อเดือน
+                    เพิ่มขั้นละ +{baseRateDraft || 1} บาท ทุกๆ 3 วันที่สาย
                   </p>
                   <p className="text-[11px] opacity-85 mt-0.5 tabular-nums">
-                    เดือนที่ 1 = {baseRateDraft || 1}฿ → เดือนที่ 2 ={" "}
-                    {(Number(baseRateDraft) || 1) * 2}฿ → เดือนที่ 3 ={" "}
+                    ครั้งที่ 1–3 = {baseRateDraft || 1}฿ → ครั้งที่ 4–6 ={" "}
+                    {(Number(baseRateDraft) || 1) * 2}฿ → ครั้งที่ 7–9 ={" "}
                     {(Number(baseRateDraft) || 1) * 3}฿/นาที
                   </p>
                 </button>
@@ -543,10 +543,10 @@ export const AttendanceView = memo(function AttendanceView({
             </div>
           </form>
 
-          {/* Staff First-Work-Month Management */}
+          {/* Staff Profile Management */}
           <div className="pt-3 border-t border-surface-container flex flex-col gap-2.5">
             <h3 className="text-[13px] font-bold text-on-surface">
-              รายชื่อพนักงานและเดือนแรกที่เริ่มทำงาน (สำหรับนับอัตราหักสาย)
+              รายชื่อพนักงานประจำร้าน
             </h3>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -699,7 +699,8 @@ export const AttendanceView = memo(function AttendanceView({
                 : "ตรงเวลา · ไม่ถูกหักเงิน"}
             </p>
             <p className="text-[11px] opacity-85 tabular-nums mt-0.5">
-              เดือนที่ {liveLatePreview.monthNumber} ของการทำงาน · อัตรา{" "}
+              สายครั้งที่ {liveLatePreview.lateOccurrenceNumber} ของเดือนนี้ (สายแล้ว{" "}
+              {liveLatePreview.priorLateCount} ครั้ง) · อัตรา{" "}
               {liveLatePreview.ratePerMinuteThb} บาท/นาที
             </p>
           </div>
@@ -711,23 +712,23 @@ export const AttendanceView = memo(function AttendanceView({
             <span className="material-symbols-outlined text-[16px] text-primary">
               payments
             </span>
-            <span>กติกาหักมาสาย:</span>
+            <span>กติกาหักมาสาย (ทบ ×2 ทุก 3 วัน):</span>
           </span>
           <div className="flex items-center gap-1.5 flex-wrap tabular-nums">
             <span className="px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-bold">
-              เดือนแรก {rateMonth1} บ./นาที
+              ครั้งที่ 1–3: {rateMonth1} บ./นาที
             </span>
             <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-semibold">
-              เดือนที่ 2: {rateMonth2} บ./นาที
+              ครั้งที่ 4–6: {rateMonth2} บ./นาที
             </span>
             <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-900 font-semibold">
-              เดือนที่ 3: {rateMonth3} บ./นาที
+              ครั้งที่ 7–9: {rateMonth3} บ./นาที
             </span>
             <span className="px-2 py-0.5 rounded-md bg-error-container text-error font-semibold">
-              เดือนที่ 4: {rateMonth4} บ./นาที
+              ครั้งที่ 10–12: {rateMonth4} บ./นาที
             </span>
             <span className="px-2 py-0.5 rounded-md bg-error/15 text-error font-bold">
-              เดือนที่ 5: {rateMonth5} บ./นาที
+              ครั้งที่ 13–15: {rateMonth5} บ./นาที
             </span>
           </div>
         </div>
@@ -1036,12 +1037,11 @@ export const AttendanceView = memo(function AttendanceView({
                       {st.staffName}
                     </p>
                     <p className="text-[11px] text-on-surface-variant tabular-nums">
-                      เดือนที่ {st.monthNumber} · อัตรา {st.currentRateThb} บ./นาที · ทำงาน{" "}
+                      สาย {st.lateDays} ครั้ง · อัตราครั้งถัดไป {st.nextLateRateThb} บ./นาที · ทำงาน{" "}
                       {st.daysWorked} วัน
                     </p>
                     <p className="text-[11px] text-on-surface-variant tabular-nums">
-                      ตรงเวลา {st.onTimeDays} · สาย {st.lateDays} วัน ({st.totalLateMinutes}{" "}
-                      นาที)
+                      ตรงเวลา {st.onTimeDays} วัน · มาสายรวม {st.totalLateMinutes} นาที
                     </p>
                   </div>
                   <div className="text-right shrink-0 tabular-nums">
@@ -1071,8 +1071,14 @@ export const AttendanceView = memo(function AttendanceView({
             <span>ประวัติเช็คอินและรูปหน้าร้าน ({filteredMonthRecords.length})</span>
           </h2>
           {isLoading && (
-            <span className="text-[11.5px] text-on-surface-variant">
-              กำลังซิงก์ข้อมูล...
+            <span
+              title="กำลังอัปเดตข้อมูล"
+              aria-label="กำลังอัปเดตข้อมูล"
+              className="w-7 h-7 rounded-full flex items-center justify-center text-on-surface-variant"
+            >
+              <span className="material-symbols-outlined text-[16px] animate-spin">
+                sync
+              </span>
             </span>
           )}
         </div>
@@ -1163,7 +1169,7 @@ export const AttendanceView = memo(function AttendanceView({
                       <span>เวลาเริ่มกะ {rec.workStartTime} น.</span>
                       <span>·</span>
                       <span>
-                        เดือนที่ {rec.monthNumber} (อัตรา {rec.ratePerMinuteThb} บ./นาที)
+                        อัตรา {rec.ratePerMinuteThb} บ./นาที
                       </span>
                       {typeof rec.durationMinutes === "number" &&
                         rec.durationMinutes > 0 && (

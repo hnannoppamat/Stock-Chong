@@ -1,9 +1,113 @@
-const TARGET_MAX_DIMENSION = 900;
-const TARGET_JPEG_QUALITY = 0.8;
-const MIN_JPEG_QUALITY = 0.6;
-const TARGET_UPLOAD_MAX_BYTES = 165 * 1024;
+const TARGET_MAX_DIMENSION = 760;
+const TARGET_JPEG_QUALITY = 0.74;
+const MIN_JPEG_QUALITY = 0.56;
+const TARGET_UPLOAD_MAX_BYTES = 105 * 1024;
+const FAST_PASS_MAX_BYTES = 90 * 1024;
 
 const THUMB_FRAGMENT_PREFIX = "#thumb=";
+
+const MAX_LOCAL_BLOB_PREVIEWS = 40;
+const localBlobPreviewMap = new Map<string, string>();
+const localBlobRefCounts = new Map<string, number>();
+
+const MAX_LOADED_URL_CACHE = 600;
+const loadedImageUrlSet = new Set<string>();
+
+/**
+ * Registers an already-compressed uploaded Blob as an instant in-memory `blob:` preview URL
+ * so newly uploaded photos render in 0ms without re-downloading from the CDN.
+ */
+function registerLocalBlobPreview(blob: Blob, keys: (string | undefined)[]): void {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+  const cleanKeys = Array.from(
+    new Set(
+      keys
+        .map((k) => (typeof k === "string" ? k.trim() : ""))
+        .filter((k) => k.length > 0)
+    )
+  );
+  if (cleanKeys.length === 0) return;
+
+  try {
+    const objectUrl = URL.createObjectURL(blob);
+    for (const key of cleanKeys) {
+      const prev = localBlobPreviewMap.get(key);
+      if (prev && prev !== objectUrl) {
+        const nextCount = (localBlobRefCounts.get(prev) || 1) - 1;
+        if (nextCount <= 0) {
+          localBlobRefCounts.delete(prev);
+          try {
+            URL.revokeObjectURL(prev);
+          } catch {
+            // ignore
+          }
+        } else {
+          localBlobRefCounts.set(prev, nextCount);
+        }
+      }
+      localBlobPreviewMap.delete(key);
+      localBlobPreviewMap.set(key, objectUrl);
+      localBlobRefCounts.set(objectUrl, (localBlobRefCounts.get(objectUrl) || 0) + 1);
+      markImageUrlLoaded(objectUrl);
+    }
+
+    while (localBlobPreviewMap.size > MAX_LOCAL_BLOB_PREVIEWS) {
+      const oldestKey = localBlobPreviewMap.keys().next().value;
+      if (!oldestKey) break;
+      const oldBlobUrl = localBlobPreviewMap.get(oldestKey);
+      localBlobPreviewMap.delete(oldestKey);
+      if (oldBlobUrl) {
+        const nextCount = (localBlobRefCounts.get(oldBlobUrl) || 1) - 1;
+        if (nextCount <= 0) {
+          localBlobRefCounts.delete(oldBlobUrl);
+          try {
+            URL.revokeObjectURL(oldBlobUrl);
+          } catch {
+            // ignore
+          }
+        } else {
+          localBlobRefCounts.set(oldBlobUrl, nextCount);
+        }
+      }
+    }
+  } catch {
+    // ignore object URL quota issues
+  }
+}
+
+export function getLocalBlobPreviewUrl(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  const direct = localBlobPreviewMap.get(trimmed);
+  if (direct) return direct;
+  const full = getFullResImageUrl(trimmed);
+  if (full) {
+    const hitFull = localBlobPreviewMap.get(full);
+    if (hitFull) return hitFull;
+  }
+  const thumb = getThumbnailImageUrl(trimmed);
+  if (thumb) {
+    const hitThumb = localBlobPreviewMap.get(thumb);
+    if (hitThumb) return hitThumb;
+  }
+  return "";
+}
+
+export function markImageUrlLoaded(url?: string): void {
+  if (!url) return;
+  if (loadedImageUrlSet.has(url)) return;
+  if (loadedImageUrlSet.size >= MAX_LOADED_URL_CACHE) {
+    const first = loadedImageUrlSet.values().next().value;
+    if (first) loadedImageUrlSet.delete(first);
+  }
+  loadedImageUrlSet.add(url);
+}
+
+export function hasImageUrlLoaded(url?: string): boolean {
+  if (!url) return false;
+  return loadedImageUrlSet.has(url);
+}
 
 /**
  * Reads client-side ImgBB API key from Vite environment (`VITE_IMGBB_API_KEY`).
@@ -34,7 +138,7 @@ export function sanitizeFirestoreImageUrl(url: unknown): string | undefined {
 }
 
 /**
- * Encodes both full ImgBB URL (900px JPEG @ 80%) and fast medium/thumb URL
+ * Encodes both full ImgBB URL and fast medium/thumb URL
  * into a single standard HTTPS URL string using a `#thumb=` fragment.
  */
 function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
@@ -232,71 +336,32 @@ async function renderSourceAtDimension(
   );
 
   const canvas = document.createElement("canvas");
-  let stepCanvas: HTMLCanvasElement | null = null;
   try {
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return null;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
+    ctx.imageSmoothingQuality = "medium";
+    // Single-pass GPU/CPU draw keeps mobile camera compression ~2-3x faster
+    ctx.drawImage(source, 0, 0, width, height);
 
-    // Two-step downscaling for large camera photos (>2.2x target) keeps edges crisp
-    // while keeping iOS WebKit backing-store memory low.
-    const maxSrc = Math.max(srcWidth, srcHeight);
-    const maxDst = Math.max(width, height);
-    if (maxSrc > maxDst * 2.2) {
-      const midScale = Math.min(1.5, 1350 / Math.max(1, maxDst));
-      const midW = Math.min(
-        srcWidth,
-        Math.max(width + 1, Math.round(width * midScale))
-      );
-      const midH = Math.min(
-        srcHeight,
-        Math.max(height + 1, Math.round(height * midScale))
-      );
-      stepCanvas = document.createElement("canvas");
-      stepCanvas.width = midW;
-      stepCanvas.height = midH;
-      const stepCtx = stepCanvas.getContext("2d");
-      if (stepCtx) {
-        stepCtx.fillStyle = "#ffffff";
-        stepCtx.fillRect(0, 0, midW, midH);
-        stepCtx.imageSmoothingEnabled = true;
-        stepCtx.imageSmoothingQuality = "high";
-        stepCtx.drawImage(source, 0, 0, midW, midH);
-        ctx.drawImage(stepCanvas, 0, 0, width, height);
-      } else {
-        ctx.drawImage(source, 0, 0, width, height);
-      }
-    } else {
-      ctx.drawImage(source, 0, 0, width, height);
-    }
-
-    // Async binary JPEG encoding off-main-thread (faster than synchronous toDataURL)
-    let quality = initialQuality;
-    let blob = await canvasToJpegBlob(canvas, quality);
+    let blob = await canvasToJpegBlob(canvas, initialQuality);
     if (!blob) return null;
 
-    // At most 2 quick quality steps if an unusually busy photo exceeds target byte budget
-    if (maxBytes !== undefined && blob.size > maxBytes && quality > minQuality) {
-      quality = Math.max(minQuality, Number((quality - 0.1).toFixed(2)));
-      const smaller = await canvasToJpegBlob(canvas, quality);
-      if (smaller) blob = smaller;
-    }
-    if (maxBytes !== undefined && blob.size > maxBytes && quality > minQuality) {
-      quality = minQuality;
-      const smallest = await canvasToJpegBlob(canvas, quality);
-      if (smallest) blob = smallest;
+    // Single quick quality reduction pass only if photo still exceeds upload byte budget
+    if (maxBytes !== undefined && blob.size > maxBytes && initialQuality > minQuality) {
+      const nextQuality = Math.max(minQuality, Number((initialQuality - 0.14).toFixed(2)));
+      const smaller = await canvasToJpegBlob(canvas, nextQuality);
+      if (smaller && smaller.size < blob.size) blob = smaller;
     }
 
     return blob;
   } catch {
     return null;
   } finally {
-    if (stepCanvas) releaseCanvasMemory(stepCanvas);
     releaseCanvasMemory(canvas);
   }
 }
@@ -378,7 +443,7 @@ async function decodeAndCompressBlob(
           img.src = "";
           resolve(val);
         };
-        const timeoutId = window.setTimeout(() => finish(null), 15_000);
+        const timeoutId = window.setTimeout(() => finish(null), 12_000);
         img.onerror = () => finish(null);
         img.onload = () => {
           void renderSourceAtDimension(
@@ -429,7 +494,7 @@ async function decodeAndCompressBlob(
 
 /**
  * Converts iPhone HEIC/HEIF or any image file to an optimized binary JPEG Blob
- * (max width/height 900px preserving aspect ratio, quality 80%) ready for ImgBB upload.
+ * (max width/height 760px preserving aspect ratio, ~45-95 KB) ready for fast upload.
  */
 async function prepareJpegForUpload(
   file: File,
@@ -437,7 +502,19 @@ async function prepareJpegForUpload(
   quality = TARGET_JPEG_QUALITY
 ): Promise<Blob> {
   const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
-  const safeQuality = Math.min(0.92, Math.max(MIN_JPEG_QUALITY, quality));
+  const safeQuality = Math.min(0.86, Math.max(MIN_JPEG_QUALITY, quality));
+  const mime = (file.type || "").toLowerCase();
+
+  // Fast-path bypass: already-small JPEG/WebP (e.g. from LiveCameraModal or pre-compressed photos)
+  // skips redundant decode + canvas re-encode completely.
+  if (
+    (mime === "image/jpeg" || mime === "image/jpg" || mime === "image/webp") &&
+    file.size > 0 &&
+    file.size <= FAST_PASS_MAX_BYTES
+  ) {
+    return file;
+  }
+
   const heicDetected = await isHeicOrHeifBlob(file);
 
   // Try native browser decode first (iOS Safari decodes HEIC directly onto Canvas -> JPEG)
@@ -450,7 +527,7 @@ async function prepareJpegForUpload(
   if (nativeEncoded) return nativeEncoded;
 
   // If native decode failed (e.g. HEIC on non-Safari browsers or unsupported HEIF profile),
-  // convert HEIC -> JPEG via lazy-loaded heic2any, then resize to max 900px at 80% quality.
+  // convert HEIC -> JPEG via lazy-loaded heic2any, then resize to max 760px.
   if (heicDetected || !file.type || file.type.startsWith("image/")) {
     const convertedJpegBlob = await convertHeicToJpegBlob(file);
     if (convertedJpegBlob) {
@@ -499,7 +576,7 @@ async function uploadDirectlyToImgbb(
     } catch {
       // ignore
     }
-  }, 5_000);
+  }, 3_800);
 
   try {
     const filename = `${folder}-${Date.now()}.jpg`;
@@ -558,7 +635,7 @@ async function uploadDirectlyToImgbb(
 export async function compressPhotoToDataUrl(
   file: File,
   maxDimension = 640,
-  quality = 0.78
+  quality = 0.74
 ): Promise<string> {
   const blob = await prepareJpegForUpload(file, maxDimension, quality);
   return await new Promise<string>((resolve, reject) => {
@@ -586,8 +663,7 @@ export async function uploadPhoto(
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
 
-  // 1. Always convert HEIC/HEIF -> binary JPEG Blob and resize client-side to max 900px at 80% quality
-  // BEFORE uploading to ImgBB (~100-150 KB) so uploads on mobile & iPhone/iPad stay fast and crisp.
+  // 1. Fast client-side resize & JPEG compression (~45-95 KB) BEFORE upload
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
@@ -608,8 +684,17 @@ export async function uploadPhoto(
       clientApiKey
     );
     if (directResult) {
+      const encodedUrl = encodeDualImageUrl(
+        directResult.fullUrl,
+        directResult.thumbUrl
+      );
+      registerLocalBlobPreview(compressedBlob, [
+        encodedUrl,
+        directResult.fullUrl,
+        directResult.thumbUrl,
+      ]);
       return {
-        url: encodeDualImageUrl(directResult.fullUrl, directResult.thumbUrl),
+        url: encodedUrl,
         fullUrl: directResult.fullUrl,
         thumbUrl: directResult.thumbUrl,
         uploadedOnline: true,
@@ -619,7 +704,7 @@ export async function uploadPhoto(
     imgbbUploadFailed = true;
   }
 
-  // 3. Server-side ImgBB relay via /api/upload-photo (direct binary POST without extra /status round-trip)
+  // 3. Server-side ImgBB relay / local storage via /api/upload-photo (direct binary POST)
   const controller =
     typeof AbortController !== "undefined" ? new AbortController() : null;
   const uploadTimeout = window.setTimeout(() => {
@@ -628,7 +713,7 @@ export async function uploadPhoto(
     } catch {
       // ignore
     }
-  }, 20_000);
+  }, 15_000);
 
   try {
     const formData = new FormData();
@@ -659,8 +744,10 @@ export async function uploadPhoto(
           data.thumbUrl.startsWith("https://")
             ? data.thumbUrl
             : fullUrl;
+        const encodedUrl = encodeDualImageUrl(fullUrl, thumbUrl);
+        registerLocalBlobPreview(compressedBlob, [encodedUrl, fullUrl, thumbUrl]);
         return {
-          url: encodeDualImageUrl(fullUrl, thumbUrl),
+          url: encodedUrl,
           fullUrl,
           thumbUrl,
           uploadedOnline: true,

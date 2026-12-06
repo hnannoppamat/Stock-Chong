@@ -1,8 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getFullResImageUrl,
+  getLocalBlobPreviewUrl,
   getProxiedImageUrl,
   getThumbnailImageUrl,
+  hasImageUrlLoaded,
+  markImageUrlLoaded,
   reportDirectCdnImageFailure,
   shouldPreferProxiedImages,
   subscribeProxyPreference,
@@ -97,6 +100,7 @@ export const ResilientImage = memo(function ResilientImage({
 
   const candidates = useMemo(() => {
     const raw = [src, fallbackSrc, ...(fallbackUrls ?? [])];
+    const instantBlobList: string[] = [];
     const directList: string[] = [];
     const proxyList: string[] = [];
     const localList: string[] = [];
@@ -109,6 +113,12 @@ export const ResilientImage = memo(function ResilientImage({
 
     for (const item of raw) {
       if (typeof item !== "string" || !item.trim()) continue;
+      // Instant 0ms local blob cache for freshly uploaded photos
+      const localBlob = getLocalBlobPreviewUrl(item);
+      if (localBlob) {
+        pushUnique(instantBlobList, localBlob);
+      }
+
       const orderedRaw =
         variant === "full"
           ? [getFullResImageUrl(item), getThumbnailImageUrl(item)]
@@ -131,8 +141,8 @@ export const ResilientImage = memo(function ResilientImage({
     // When direct CDN failed/stalled on this device (e.g. iPad Safari Private Relay / ISP block),
     // try the same-origin image proxy FIRST for instant reliable loading, with direct as fallback.
     const combined = preferProxy
-      ? [...proxyList, ...directList, ...localList]
-      : [...directList, ...proxyList, ...localList];
+      ? [...instantBlobList, ...proxyList, ...directList, ...localList]
+      : [...instantBlobList, ...directList, ...proxyList, ...localList];
 
     const unique: string[] = [];
     for (const u of combined) {
@@ -142,18 +152,24 @@ export const ResilientImage = memo(function ResilientImage({
   }, [src, fallbackSrc, fallbackUrls, variant, preferProxy]);
 
   const candidateKey = candidates.join("|");
+  const primaryAlreadyWarm = Boolean(
+    candidates[0] &&
+      (candidates[0].startsWith("blob:") || hasImageUrlLoaded(candidates[0]))
+  );
   const [isNearViewport, setIsNearViewport] = useState<boolean>(
-    () => eager || typeof IntersectionObserver === "undefined"
+    () => eager || primaryAlreadyWarm || typeof IntersectionObserver === "undefined"
   );
   const [activeIndex, setActiveIndex] = useState(0);
   const [retryRound, setRetryRound] = useState(0);
-  const [loadedSrc, setLoadedSrc] = useState("");
+  const [loadedSrc, setLoadedSrc] = useState(() =>
+    primaryAlreadyWarm ? candidates[0] || "" : ""
+  );
   const retryTimerRef = useRef<number | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (eager) {
+    if (eager || primaryAlreadyWarm) {
       setIsNearViewport(true);
       return;
     }
@@ -167,11 +183,11 @@ export const ResilientImage = memo(function ResilientImage({
           observer.disconnect();
         }
       },
-      { rootMargin: "260px 0px" }
+      { rootMargin: "600px 0px" }
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [eager, isNearViewport]);
+  }, [eager, primaryAlreadyWarm, isNearViewport]);
 
   useEffect(() => {
     if (retryTimerRef.current !== null) {
@@ -212,20 +228,21 @@ export const ResilientImage = memo(function ResilientImage({
         retryTimerRef.current = null;
         setRetryRound(1);
         setActiveIndex(0);
-      }, 700);
+      }, 600);
       return;
     }
     setActiveIndex(candidates.length);
   }, [activeIndex, candidates.length, isDirectExternal, retryRound]);
 
   // Catch iPad Safari silent cached failures (img.complete && naturalWidth === 0)
-  // and stall-timeout direct external CDN loads (>3.5s) so they failover to /api/image-proxy
+  // and stall-timeout direct external CDN loads (>2.2s) so they failover quickly to /api/image-proxy
   useEffect(() => {
     if (!isNearViewport || !activeSrc) return;
 
     const img = imgRef.current;
     if (img && img.complete) {
       if (img.naturalWidth > 0) {
+        markImageUrlLoaded(activeSrc);
         setLoadedSrc(activeSrc);
         return;
       }
@@ -243,7 +260,7 @@ export const ResilientImage = memo(function ResilientImage({
       if (!currentImg.complete || currentImg.naturalWidth === 0) {
         advanceOnFailure();
       }
-    }, 3500);
+    }, 2200);
 
     return () => {
       window.clearTimeout(stallTimer);
@@ -313,7 +330,10 @@ export const ResilientImage = memo(function ResilientImage({
       decoding="async"
       fetchPriority={eager ? "high" : "auto"}
       referrerPolicy={isDirectExternal ? "no-referrer" : undefined}
-      onLoad={() => setLoadedSrc(activeSrc)}
+      onLoad={() => {
+        markImageUrlLoaded(activeSrc);
+        setLoadedSrc(activeSrc);
+      }}
       onError={advanceOnFailure}
       className={`block ${className}`}
     />

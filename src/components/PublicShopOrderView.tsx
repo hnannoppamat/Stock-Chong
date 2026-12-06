@@ -295,7 +295,6 @@ export function PublicShopOrderView({
     }
     return isPreview ? [] : getShopCategoriesFromLocation();
   });
-  const [inStockOnly, setInStockOnly] = useState<boolean>(true);
   const [selectedColorByProduct, setSelectedColorByProduct] = useState<
     Record<string, string>
   >({});
@@ -368,11 +367,18 @@ export function PublicShopOrderView({
   );
   const [assistantFollowUps, setAssistantFollowUps] = useState<string[]>([]);
 
+  // Collapsible category list toggle (replaces horizontal scroll)
+  const [categoryListOpen, setCategoryListOpen] = useState<boolean>(false);
+
   // Product detail popup state
   const [activeProductModal, setActiveProductModal] =
     useState<PublicShopProduct | null>(null);
   const [modalQty, setModalQty] = useState<number>(1);
+  const [modalColorQtys, setModalColorQtys] = useState<Record<string, number>>(
+    {}
+  );
   const [customColorInput, setCustomColorInput] = useState<string>("");
+  const [customColorQty, setCustomColorQty] = useState<number>(1);
   const [addedToast, setAddedToast] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>(() =>
@@ -600,48 +606,60 @@ export function PublicShopOrderView({
     return Array.from(new Set([...catalog.categories, ...fromProducts]));
   }, [catalog]);
 
-  // Featured New Arrivals at top of storefront: prioritize newest item per category first so shoppers can jump into fresh categories
+  // Showcase EVERY category at the top of the storefront with strictly 1 newest-arrival product photo per category
   const newArrivalShowcase = useMemo(() => {
     if (!catalog || catalog.products.length === 0) return [];
-    const inStock = catalog.products.filter((p) => p.stock > 0);
-    const pool = inStock.length > 0 ? inStock : catalog.products;
+
+    const hasPhoto = (p: PublicShopProduct) =>
+      Boolean(p.thumbUrl || p.mediumUrl || p.imageUrl || p.image);
 
     const categoryCountMap = new Map<string, number>();
-    for (const p of pool) {
+    const newestInStockWithPhoto = new Map<string, PublicShopProduct>();
+    const newestInStock = new Map<string, PublicShopProduct>();
+    const newestWithPhoto = new Map<string, PublicShopProduct>();
+    const newestAny = new Map<string, PublicShopProduct>();
+
+    for (const p of catalog.products) {
       const cat = (p.category || "").trim();
       if (!cat) continue;
       categoryCountMap.set(cat, (categoryCountMap.get(cat) ?? 0) + 1);
-    }
-
-    const picked: PublicShopProduct[] = [];
-    const pickedIds = new Set<string>();
-    const seenCategories = new Set<string>();
-
-    // Pass 1: newest arrival from each distinct category
-    for (const p of pool) {
-      const cat = (p.category || "").trim();
-      if (cat && !seenCategories.has(cat)) {
-        seenCategories.add(cat);
-        picked.push(p);
-        pickedIds.add(p.id);
-        if (picked.length >= 8) break;
+      if (!newestAny.has(cat)) newestAny.set(cat, p);
+      if (hasPhoto(p) && !newestWithPhoto.has(cat)) {
+        newestWithPhoto.set(cat, p);
       }
-    }
-    // Pass 2: fill remaining slots up to 8 with next newest arrivals
-    if (picked.length < 8) {
-      for (const p of pool) {
-        if (pickedIds.has(p.id)) continue;
-        picked.push(p);
-        pickedIds.add(p.id);
-        if (picked.length >= 8) break;
+      if (p.stock > 0) {
+        if (!newestInStock.has(cat)) newestInStock.set(cat, p);
+        if (hasPhoto(p) && !newestInStockWithPhoto.has(cat)) {
+          newestInStockWithPhoto.set(cat, p);
+        }
       }
     }
 
-    return picked.map((product) => ({
-      product,
-      categoryCount: categoryCountMap.get((product.category || "").trim()) ?? 1,
-    }));
-  }, [catalog]);
+    // Preserve catalog category order first, then any extra categories found on products — strictly 1 card per category
+    const orderedCats = Array.from(
+      new Set([
+        ...categories.map((c) => c.trim()).filter(Boolean),
+        ...Array.from(newestAny.keys()),
+      ])
+    );
+
+    const items: Array<{ product: PublicShopProduct; categoryCount: number }> =
+      [];
+    for (const cat of orderedCats) {
+      const representative =
+        newestInStockWithPhoto.get(cat) ||
+        newestInStock.get(cat) ||
+        newestWithPhoto.get(cat) ||
+        newestAny.get(cat);
+      if (!representative) continue;
+      items.push({
+        product: representative,
+        categoryCount: categoryCountMap.get(cat) ?? 1,
+      });
+    }
+
+    return items;
+  }, [catalog, categories]);
 
   const handleEnterCategoryFromNewArrivals = (categoryName: string) => {
     const cleanCat = categoryName.trim();
@@ -699,7 +717,9 @@ export function PublicShopOrderView({
         // Reset category filter & text query so matched items from any category appear clearly
         setSelectedCategories([]);
         if (searchQuery.trim()) setSearchQuery("");
-        setVisibleCount(SHOP_INITIAL_BATCH);
+        setVisibleCount(
+          Math.max(SHOP_INITIAL_BATCH, result.matchedProductIds.length)
+        );
       };
 
       const runFallback = () => {
@@ -712,7 +732,7 @@ export function PublicShopOrderView({
       };
 
       try {
-        const compactCatalog = catalog.products.slice(0, 400).map((p) => ({
+        const compactCatalog = catalog.products.slice(0, 2000).map((p) => ({
           id: p.id,
           sku: p.sku,
           name: p.name,
@@ -724,6 +744,10 @@ export function PublicShopOrderView({
             stock: typeof c.stock === "number" ? c.stock : undefined,
           })),
           searchTags: p.searchTags || "",
+          size: p.size || "",
+          material: p.material || "",
+          usageStyle: p.usageStyle || "",
+          targetGender: p.targetGender || "",
         }));
 
         const controller =
@@ -769,11 +793,25 @@ export function PublicShopOrderView({
           return;
         }
 
-        const matched = Array.isArray(data.matchedProductIds)
+        const aiMatched = Array.isArray(data.matchedProductIds)
           ? data.matchedProductIds.filter(
               (id): id is string => typeof id === "string"
             )
           : [];
+        // Merge AI ranking + local exact recall so ALL related products are always shown
+        const localRecall = runLocalShopAssistant({
+          question: q,
+          lang,
+          products: catalog.products,
+        });
+        const mergedIds: string[] = [];
+        const seenMerged = new Set<string>();
+        for (const id of [...aiMatched, ...localRecall.matchedProductIds]) {
+          if (!seenMerged.has(id)) {
+            seenMerged.add(id);
+            mergedIds.push(id);
+          }
+        }
         const followUps = Array.isArray(data.followUpSuggestions)
           ? data.followUpSuggestions
               .filter(
@@ -782,9 +820,10 @@ export function PublicShopOrderView({
               .slice(0, 3)
           : [];
         applyAssistantResult({
-          reply: (data.reply || "").trim(),
-          matchedProductIds: matched,
-          followUpSuggestions: followUps,
+          reply: (data.reply || "").trim() || localRecall.reply,
+          matchedProductIds: mergedIds,
+          followUpSuggestions:
+            followUps.length > 0 ? followUps : localRecall.followUpSuggestions,
         });
       } catch {
         runFallback();
@@ -819,13 +858,13 @@ export function PublicShopOrderView({
     if (!catalog) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
 
-    // When conversational assistant has ranked results, show them in relevance order
+    // When conversational assistant has ranked results, show all matching ready-to-ship items in relevance order
     if (assistantMatchIds !== null) {
       const byId = new Map(catalog.products.map((p) => [p.id, p]));
       const ranked: PublicShopProduct[] = [];
       for (const id of assistantMatchIds) {
         const prod = byId.get(id);
-        if (!prod) continue;
+        if (!prod || prod.stock <= 0) continue;
         if (
           selectedCategories.length > 0 &&
           !selectedCategories.includes(prod.category)
@@ -836,11 +875,21 @@ export function PublicShopOrderView({
           const colorMatch = prod.colors?.some((c) =>
             matchesColorSearchQuery(c.name, q)
           );
+          const specsText = [
+            prod.size,
+            prod.material,
+            prod.usageStyle,
+            prod.targetGender,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
           if (
             !prod.name.toLowerCase().includes(q) &&
             !prod.sku.toLowerCase().includes(q) &&
             !prod.category.toLowerCase().includes(q) &&
             !(prod.searchTags || "").toLowerCase().includes(q) &&
+            !specsText.includes(q) &&
             !colorMatch
           ) {
             continue;
@@ -852,7 +901,7 @@ export function PublicShopOrderView({
     }
 
     return catalog.products.filter((p) => {
-      if (inStockOnly && p.stock <= 0) return false;
+      if (p.stock <= 0) return false;
       if (
         selectedCategories.length > 0 &&
         !selectedCategories.includes(p.category)
@@ -863,11 +912,16 @@ export function PublicShopOrderView({
       const colorMatch = p.colors?.some((c) =>
         matchesColorSearchQuery(c.name, q)
       );
+      const specsText = [p.size, p.material, p.usageStyle, p.targetGender]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
         (p.searchTags || "").toLowerCase().includes(q) ||
+        specsText.includes(q) ||
         Boolean(colorMatch)
       );
     });
@@ -875,13 +929,16 @@ export function PublicShopOrderView({
     catalog,
     deferredSearchQuery,
     selectedCategories,
-    inStockOnly,
     assistantMatchIds,
   ]);
 
   useEffect(() => {
-    setVisibleCount(SHOP_INITIAL_BATCH);
-  }, [deferredSearchQuery, selectedCategories, inStockOnly, assistantMatchIds]);
+    setVisibleCount(
+      assistantMatchIds !== null
+        ? Math.max(SHOP_INITIAL_BATCH, assistantMatchIds.length)
+        : SHOP_INITIAL_BATCH
+    );
+  }, [deferredSearchQuery, selectedCategories, assistantMatchIds]);
 
   const hasMoreShopProducts = visibleCount < filteredProducts.length;
   const visibleProducts = useMemo(
@@ -991,7 +1048,9 @@ export function PublicShopOrderView({
   const openProductPopup = (product: PublicShopProduct) => {
     setActiveProductModal(product);
     setModalQty(1);
+    setModalColorQtys({});
     setCustomColorInput("");
+    setCustomColorQty(1);
   };
 
   const handleUpdateCartQty = (key: string, delta: number) => {
@@ -1687,32 +1746,32 @@ export function PublicShopOrderView({
 
       {/* Main Catalog Area */}
       <main className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-4 flex flex-col gap-4">
-        {/* Top New Arrivals Showcase Window ("สินค้าเข้าใหม่") — tap any item to jump straight into its category */}
+        {/* Top All-Categories Showcase Window ("หมวดหมู่สินค้าทุกหมวด") — 1 newest-arrival photo per category */}
         {newArrivalShowcase.length > 0 && (
           <section
-            aria-label={t("แนะนำสินค้าเข้าใหม่", "新品上新推荐")}
+            aria-label={t("หมวดหมู่สินค้าทุกหมวด", "全部分类商品")}
             className="rounded-2xl border border-primary/35 bg-gradient-to-br from-[#fff5fa] via-white to-[#fff9f2] p-3.5 sm:p-4 shadow-xs flex flex-col gap-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-8 h-8 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 shadow-2xs">
                   <span className="material-symbols-outlined text-[19px]">
-                    fiber_new
+                    category
                   </span>
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <h2 className={`${fontClasses.sectionHeading} font-bold text-on-surface leading-tight`}>
-                      {t("สินค้าเข้าใหม่", "新品上新推荐")}
+                      {t("หมวดหมู่สินค้าทุกหมวด", "全部分类商品")}
                     </h2>
                     <span className="px-1.5 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed text-[10px] font-bold tabular-nums">
-                      {newArrivalShowcase.length} {t("รุ่นแนะนำ", "款上新")}
+                      {newArrivalShowcase.length} {t("หมวด", "个分类")}
                     </span>
                   </div>
                   <p className={`${fontClasses.meta} text-on-surface-variant truncate`}>
                     {t(
-                      "กดที่สินค้าเพื่อเข้าไปดูทั้งหมดในหมวดหมู่นั้นทันที",
-                      "点击任意新品，立即进入对应分类查看全部款式"
+                      "แสดงรูปสินค้าเข้าใหม่หมวดละ 1 รูป · กดที่รูปเพื่อเข้าไปดูทั้งหมดในหมวดนั้นทันที",
+                      "每个分类展示 1 张最新到货款式 · 点击立即进入查看该分类全部商品"
                     )}
                   </p>
                 </div>
@@ -1723,7 +1782,7 @@ export function PublicShopOrderView({
                 className="h-8 px-2.5 rounded-lg bg-white border border-outline-variant/50 text-[11.5px] font-semibold text-on-surface-variant hover:text-primary flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <span>
-                  {showNewArrivals ? t("พับเก็บ", "收起") : t("ดูเข้าใหม่", "展开")}
+                  {showNewArrivals ? t("พับเก็บ", "收起") : t("ดูทุกหมวด", "展开分类")}
                 </span>
                 <span className="material-symbols-outlined text-[16px]">
                   {showNewArrivals ? "expand_less" : "expand_more"}
@@ -1748,7 +1807,7 @@ export function PublicShopOrderView({
 
                   return (
                     <div
-                      key={`new-arrival-${product.id}`}
+                      key={`category-showcase-${cleanCat || product.id}`}
                       role="button"
                       tabIndex={0}
                       onClick={() => {
@@ -1778,13 +1837,10 @@ export function PublicShopOrderView({
                         <div className="relative aspect-square bg-surface-container-low overflow-hidden">
                           <ResilientImage
                             src={thumb}
-                            alt={product.name}
+                            alt={cleanCat || product.name}
                             eager={idx < 4}
                             className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-200"
                           />
-                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-primary text-on-primary text-[9.5px] font-bold shadow-2xs">
-                            {t("เข้าใหม่", "新品")}
-                          </span>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1890,25 +1946,6 @@ export function PublicShopOrderView({
                   {assistantMatchIds.length}
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setInStockOnly((prev) => !prev)}
-              className={`h-11 px-3.5 rounded-xl border text-[12.5px] font-semibold flex items-center justify-center gap-1.5 flex-1 sm:flex-initial shrink-0 cursor-pointer transition-colors ${
-                inStockOnly
-                  ? "bg-[#e8fbf0] border-[#82d9ac] text-[#126642]"
-                  : "bg-white border-outline-variant/50 text-on-surface-variant"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px]">
-                {inStockOnly ? "check_circle" : "inventory_2"}
-              </span>
-              <span>
-                {inStockOnly
-                  ? t("เฉพาะพร้อมส่ง", "仅看现货")
-                  : t("สินค้าทั้งหมด", "全部商品")}
-              </span>
             </button>
           </div>
         </div>
@@ -2095,8 +2132,8 @@ export function PublicShopOrderView({
                 <span className="font-semibold text-on-surface">
                   {assistantMatchIds.length > 0
                     ? t(
-                        `แสดงสินค้าที่ผู้ช่วยคัดให้ด้านล่าง ${filteredProducts.length} รุ่น`,
-                        `下方已为您展示筛选出的 ${filteredProducts.length} 款商品`
+                        `แสดงสินค้าที่เกี่ยวข้องทั้งหมด ${filteredProducts.length} รุ่น`,
+                        `下方已展示全部相关的 ${filteredProducts.length} 款商品`
                       )
                     : t(
                         "ไม่พบรุ่นที่ตรงเป๊ะ กด 'เริ่มใหม่' เพื่อดูสินค้าทั้งหมดในร้าน",
@@ -2124,8 +2161,8 @@ export function PublicShopOrderView({
               </span>
               <span className="truncate">
                 {t(
-                  `กำลังแสดงผลจากผู้ช่วยค้นหา (${filteredProducts.length} รุ่น)`,
-                  `正在展示找款助手推荐（共 ${filteredProducts.length} 款）`
+                  `แสดงสินค้าที่เกี่ยวข้องทั้งหมดจากผู้ช่วยค้นหา (${filteredProducts.length} รุ่น)`,
+                  `正在展示找款助手全部相关款式（共 ${filteredProducts.length} 款）`
                 )}
               </span>
             </div>
@@ -2148,75 +2185,144 @@ export function PublicShopOrderView({
           </div>
         )}
 
-        {/* Multi-Category Filter Strip (Tap multiple categories together, e.g. เป้สีหวาน + เป้ผ้าเกาหลี + เป้นักเรียน) */}
-        {categories.length > 0 && (
-          <div ref={catalogSectionRef} className="flex flex-col gap-2 scroll-mt-20">
-            {selectedCategories.length > 0 && (
-              <div className="rounded-xl bg-[#ebf6ff] border border-[#a8d4ff] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-[12px] text-[#144a8c] font-semibold min-w-0">
-                  <span className="material-symbols-outlined text-[16px] shrink-0">
-                    category
-                  </span>
-                  <span className="truncate">
-                    {t(
-                      `กำลังดู ${selectedCategories.length} หมวดที่เลือก: ${selectedCategories.join(" · ")}`,
-                      `已选 ${selectedCategories.length} 个分类：${selectedCategories.join(" · ")}`
-                    )}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategories([])}
-                  className="text-[11.5px] font-bold text-[#144a8c] underline hover:opacity-80 cursor-pointer shrink-0"
-                >
-                  {t("ดูสินค้าทุกหมวด", "查看全部分类")}
-                </button>
-              </div>
-            )}
+        {/* Collapsible Category List with Arrow Toggle (NO horizontal scrolling so customers see every category clearly) */}
+        {categories.length > 0 && (() => {
+          const visibleCategories = categories.filter((cat) => {
+            const count = catalog.products.filter(
+              (p) => p.category === cat && p.stock > 0
+            ).length;
+            return count > 0 || selectedCategories.includes(cat);
+          });
+          const totalVisibleCount = catalog.products.filter(
+            (p) => p.stock > 0
+          ).length;
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
-              <button
-                type="button"
-                onClick={() => setSelectedCategories([])}
-                className={`h-9 px-3.5 rounded-lg ${fontClasses.body} font-semibold shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
-                  selectedCategories.length === 0
-                    ? "bg-primary text-on-primary shadow-xs"
-                    : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-                }`}
-              >
-                {t("ทั้งหมด", "全部")} ({catalog.products.filter((p) => !inStockOnly || p.stock > 0).length})
-              </button>
-              {categories.map((cat) => {
-                const count = catalog.products.filter(
-                  (p) => p.category === cat && (!inStockOnly || p.stock > 0)
-                ).length;
-                const active = selectedCategories.includes(cat);
-                if (count === 0 && !active) return null;
-                return (
+          return (
+            <div ref={catalogSectionRef} className="flex flex-col gap-2 scroll-mt-20">
+              <div className="rounded-2xl bg-white border border-outline-variant/50 shadow-2xs overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                   <button
-                    key={cat}
                     type="button"
-                    onClick={() => toggleCategoryFilter(cat)}
-                    className={`h-9 px-3.5 rounded-lg ${fontClasses.body} font-semibold shrink-0 cursor-pointer transition-colors flex items-center gap-1 whitespace-nowrap ${
-                      active
-                        ? "bg-primary text-on-primary shadow-xs"
-                        : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
-                    }`}
+                    aria-expanded={categoryListOpen}
+                    onClick={() => setCategoryListOpen((prev) => !prev)}
+                    className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
                   >
-                    {active && (
-                      <span className="material-symbols-outlined text-[15px]">
-                        check
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-primary-fixed/75 text-on-primary-fixed flex items-center justify-center shrink-0">
+                        <span className="material-symbols-outlined text-[18px]">
+                          category
+                        </span>
                       </span>
-                    )}
-                    <span>
-                      {cat} ({count})
+                      <div className="min-w-0">
+                        <p className={`${fontClasses.body} font-bold text-on-surface truncate leading-snug`}>
+                          {selectedCategories.length === 0
+                            ? t(
+                                `เลือกหมวดหมู่สินค้า (ทั้งหมด ${visibleCategories.length} หมวด)`,
+                                `选择商品分类（共 ${visibleCategories.length} 个分类）`
+                              )
+                            : t(
+                                `หมวดที่เลือก (${selectedCategories.length}): ${selectedCategories.join(" · ")}`,
+                                `已选分类 (${selectedCategories.length})：${selectedCategories.join(" · ")}`
+                              )}
+                        </p>
+                        <p className={`${fontClasses.meta} text-on-surface-variant truncate`}>
+                          {categoryListOpen
+                            ? t("แตะหมวดที่ต้องการได้เลย (เลือกหลายหมวดพร้อมกันได้)", "点击下方分类即可筛选（支持多选）")
+                            : t("แตะลูกศรเพื่อเปิดดูรายชื่อหมวดหมู่สินค้าทั้งหมด", "点击右侧箭头展开查看全部分类列表")}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-primary text-[12px] font-bold flex items-center gap-1 shrink-0">
+                      <span>
+                        {categoryListOpen
+                          ? t("ซ่อนหมวด", "收起")
+                          : t("เปิดหมวด", "展开")}
+                      </span>
+                      <span className="material-symbols-outlined text-[18px]">
+                        {categoryListOpen ? "expand_less" : "expand_more"}
+                      </span>
                     </span>
                   </button>
-                );
-              })}
+
+                  {selectedCategories.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategories([])}
+                      className="h-8 px-2.5 rounded-lg bg-[#ebf6ff] border border-[#a8d4ff] text-[#144a8c] text-[11.5px] font-bold hover:opacity-85 cursor-pointer shrink-0"
+                    >
+                      {t("ดูทุกหมวด", "看全部")}
+                    </button>
+                  )}
+                </div>
+
+                {categoryListOpen && (
+                  <div className="px-3.5 pb-3.5 pt-2.5 border-t border-surface-container bg-surface-container-low/35 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategories([]);
+                        setCategoryListOpen(false);
+                      }}
+                      className={`min-h-[40px] px-3 py-2 rounded-xl border ${fontClasses.body} font-semibold text-left cursor-pointer transition-colors flex items-center justify-between gap-1.5 ${
+                        selectedCategories.length === 0
+                          ? "bg-primary text-on-primary border-primary shadow-xs"
+                          : "bg-white text-on-surface border-outline-variant/50 hover:border-primary/50"
+                      }`}
+                    >
+                      <span className="truncate">{t("ทั้งหมด", "全部")}</span>
+                      <span
+                        className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                          selectedCategories.length === 0
+                            ? "text-on-primary/90"
+                            : "text-on-surface-variant"
+                        }`}
+                      >
+                        ({totalVisibleCount})
+                      </span>
+                    </button>
+
+                    {visibleCategories.map((cat) => {
+                      const count = catalog.products.filter(
+                        (p) => p.category === cat && p.stock > 0
+                      ).length;
+                      const active = selectedCategories.includes(cat);
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => toggleCategoryFilter(cat)}
+                          className={`min-h-[40px] px-3 py-2 rounded-xl border ${fontClasses.body} font-semibold text-left cursor-pointer transition-colors flex items-center justify-between gap-1.5 ${
+                            active
+                              ? "bg-primary text-on-primary border-primary shadow-xs"
+                              : "bg-white text-on-surface border-outline-variant/50 hover:border-primary/50"
+                          }`}
+                        >
+                          <span className="flex items-center gap-1 min-w-0">
+                            {active && (
+                              <span className="material-symbols-outlined text-[15px] shrink-0">
+                                check
+                              </span>
+                            )}
+                            <span className="truncate">{cat}</span>
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                              active
+                                ? "text-on-primary/90"
+                                : "text-on-surface-variant"
+                            }`}
+                          >
+                            ({count})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Product Grid */}
         {filteredProducts.length === 0 ? (
@@ -2254,14 +2360,12 @@ export function PublicShopOrderView({
               )}
               {(searchQuery ||
                 selectedCategories.length > 0 ||
-                inStockOnly ||
                 assistantMatchIds !== null) && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery("");
                     setSelectedCategories([]);
-                    setInStockOnly(false);
                     clearAssistantSearch();
                   }}
                   className="h-9 px-4 rounded-xl bg-surface-container text-on-surface text-[12.5px] font-semibold cursor-pointer"
@@ -2464,9 +2568,10 @@ export function PublicShopOrderView({
         )}
       </main>
 
-      {/* Product Detail Popup Modal (opens immediately when customer selects a product) */}
+      {/* Product Detail Popup Modal (with structured specs + direct per-color quantity steppers) */}
       {activeProductModal && (() => {
         const prod = activeProductModal;
+        const hasColors = Boolean(prod.colors && prod.colors.length > 0);
         const activeColor = getSelectedColorForProduct(prod);
         const trimmedCustomColor = customColorInput.trim().slice(0, 40);
         const matchedCustomPreset =
@@ -2478,24 +2583,76 @@ export function PublicShopOrderView({
                     trimmedCustomColor.toLowerCase()
               )
             : undefined;
-        const resolvedModalColor: PublicShopColorOption | undefined =
-          matchedCustomPreset
-            ? matchedCustomPreset
-            : trimmedCustomColor
-              ? { name: trimmedCustomColor, hex: "#94a3b8" }
-              : activeColor;
-        const effectiveStock = getEffectiveStock(
-          prod,
-          matchedCustomPreset || (trimmedCustomColor ? undefined : activeColor)
-        );
-        const existingQtyInCart = getCartQty(prod.id, resolvedModalColor?.name);
-        const remainingAddable = Math.max(0, effectiveStock - existingQtyInCart);
-        const isOut = effectiveStock <= 0;
         const modalImg =
           (activeColor?.imageUrl && isSafePublicImageUrl(activeColor.imageUrl)
             ? activeColor.imageUrl
             : prod.imageUrl || prod.mediumUrl || prod.thumbUrl || prod.image) || "";
-        const safeQty = Math.max(1, Math.min(Math.max(1, remainingAddable), modalQty));
+
+        const productSpecs = [
+          prod.size ? { label: t("ขนาด", "尺寸"), value: prod.size } : null,
+          prod.material ? { label: t("ผ้า / วัสดุ", "材质"), value: prod.material } : null,
+          prod.usageStyle
+            ? { label: t("รูปแบบใช้งาน", "使用方式"), value: prod.usageStyle }
+            : null,
+          prod.targetGender
+            ? { label: t("สำหรับเพศ", "适用性别"), value: prod.targetGender }
+            : null,
+        ].filter((item): item is { label: string; value: string } => Boolean(item));
+
+        // Multi-color batch summary when product has preset colors
+        const selectedColorEntries = hasColors
+          ? (prod.colors || [])
+              .map((c) => {
+                const effStock = getEffectiveStock(prod, c);
+                const inCart = getCartQty(prod.id, c.name);
+                const rem = Math.max(0, effStock - inCart);
+                const qty = Math.max(0, Math.min(rem, modalColorQtys[c.name] || 0));
+                return { color: c, effStock, inCart, rem, qty };
+              })
+              .filter((e) => e.qty > 0)
+          : [];
+
+        const customEffStock = getEffectiveStock(
+          prod,
+          matchedCustomPreset || undefined
+        );
+        const customInCart = trimmedCustomColor
+          ? getCartQty(prod.id, matchedCustomPreset?.name || trimmedCustomColor)
+          : 0;
+        const customRem = Math.max(0, customEffStock - customInCart);
+        const validCustomQty =
+          trimmedCustomColor && !matchedCustomPreset && customRem > 0
+            ? Math.max(0, Math.min(customRem, customColorQty))
+            : 0;
+
+        // Single-mode values for products WITHOUT preset colors
+        const singleColorObj: PublicShopColorOption | undefined = trimmedCustomColor
+          ? { name: trimmedCustomColor, hex: "#94a3b8" }
+          : undefined;
+        const singleEffectiveStock = getEffectiveStock(prod, undefined);
+        const singleExistingQtyInCart = getCartQty(prod.id, singleColorObj?.name);
+        const singleRemainingAddable = Math.max(
+          0,
+          singleEffectiveStock - singleExistingQtyInCart
+        );
+        const singleSafeQty = Math.max(
+          1,
+          Math.min(Math.max(1, singleRemainingAddable), modalQty)
+        );
+
+        const totalSelectedQty = hasColors
+          ? selectedColorEntries.reduce((sum, e) => sum + e.qty, 0) +
+            validCustomQty
+          : singleRemainingAddable > 0
+            ? singleSafeQty
+            : 0;
+        const totalSelectedColorsCount = hasColors
+          ? selectedColorEntries.length + (validCustomQty > 0 ? 1 : 0)
+          : 0;
+        const overallOut = hasColors
+          ? (prod.colors || []).every((c) => getEffectiveStock(prod, c) <= 0) &&
+            prod.stock <= 0
+          : singleEffectiveStock <= 0;
 
         return (
           <div
@@ -2510,7 +2667,7 @@ export function PublicShopOrderView({
               className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-xl border border-outline-variant/50 max-h-[92dvh] flex flex-col overflow-hidden pb-safe"
             >
               {/* Large Product Photo Header */}
-              <div className="relative aspect-square max-h-[50dvh] bg-surface-container-low overflow-hidden shrink-0">
+              <div className="relative aspect-square max-h-[42dvh] bg-surface-container-low overflow-hidden shrink-0">
                 <ResilientImage
                   src={modalImg}
                   alt={prod.name}
@@ -2553,158 +2710,325 @@ export function PublicShopOrderView({
                     </p>
                     <p
                       className={`${fontClasses.meta} font-bold mt-1 tabular-nums ${
-                        isOut
+                        overallOut
                           ? "text-error"
-                          : effectiveStock <= 5
+                          : prod.stock <= 5
                             ? "text-primary"
                             : "text-[#146e48]"
                       }`}
                     >
-                      {isOut
+                      {overallOut
                         ? t("สินค้าหมดชั่วคราว", "暂时缺货")
-                        : effectiveStock <= 5
-                          ? t(`เหลือ ${effectiveStock} ใบ`, `仅剩 ${effectiveStock} 件`)
+                        : prod.stock <= 5
+                          ? t(`เหลือ ${prod.stock} ใบ`, `仅剩 ${prod.stock} 件`)
                           : t("สินค้าพร้อมส่ง", "现货充足")}
                     </p>
                   </div>
                 </div>
 
-                {/* Color Selection + Custom Color Input inside Popup */}
-                <div className="flex flex-col gap-2 pt-2 border-t border-surface-container">
-                  {prod.colors && prod.colors.length > 0 && (
-                    <>
-                      <div className="flex items-center justify-between text-[12px]">
-                        <span className="font-bold text-on-surface">
-                          {t("เลือกสีสินค้า", "选择颜色")}
-                        </span>
-                        <span className="font-semibold text-primary">
-                          {resolvedModalColor?.name
-                            ? translateColorName(resolvedModalColor.name, lang)
-                            : "-"}
-                        </span>
+                {/* Structured Product Specs (Size, Material, Usage Style, Target Gender) */}
+                {productSpecs.length > 0 && (
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-surface-container-low/65 border border-outline-variant/35 px-3 py-2.5">
+                    {productSpecs.map((spec) => (
+                      <div key={spec.label} className="min-w-0">
+                        <p className="text-[10.5px] font-medium text-on-surface-variant leading-tight">
+                          {spec.label}
+                        </p>
+                        <p className="text-[12.5px] font-semibold text-on-surface leading-snug truncate">
+                          {spec.value}
+                        </p>
                       </div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {prod.colors.map((c) => {
-                          const isSelected =
-                            !trimmedCustomColor && activeColor?.name === c.name;
-                          const colorOut =
-                            typeof c.stock === "number" && c.stock <= 0;
-                          const displayColor = translateColorName(c.name, lang);
-                          return (
+                    ))}
+                  </div>
+                )}
+
+                {/* Per-Color Rows with Direct Quantity Steppers Beside Each Color */}
+                {hasColors ? (
+                  <div className="flex flex-col gap-2 pt-2 border-t border-surface-container">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-bold text-on-surface">
+                        {t("เลือกสีและระบุจำนวนได้เลย", "直接选择各颜色数量")}
+                      </span>
+                      <span className="text-[11px] font-semibold text-on-surface-variant">
+                        {t("แตะชื่อสีเพื่อดูรูปสีนั้น", "点击颜色可预览图片")}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      {(prod.colors || []).map((c) => {
+                        const effStock = getEffectiveStock(prod, c);
+                        const inCart = getCartQty(prod.id, c.name);
+                        const rem = Math.max(0, effStock - inCart);
+                        const qty = Math.max(
+                          0,
+                          Math.min(rem, modalColorQtys[c.name] || 0)
+                        );
+                        const colorOut = effStock <= 0;
+                        const isPreviewing = activeColor?.name === c.name;
+                        const displayColor = translateColorName(c.name, lang);
+                        const hasThumb =
+                          Boolean(c.imageUrl) && isSafePublicImageUrl(c.imageUrl);
+
+                        return (
+                          <div
+                            key={c.name}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-colors ${
+                              qty > 0
+                                ? "border-primary bg-primary-fixed/35"
+                                : isPreviewing
+                                  ? "border-primary/50 bg-surface-container-low/50"
+                                  : "border-outline-variant/45 bg-white"
+                            } ${colorOut ? "opacity-55" : ""}`}
+                          >
+                            {/* Left: Color swatch/thumb + name + stock status */}
                             <button
-                              key={c.name}
                               type="button"
-                              onClick={() => {
+                              onClick={() =>
                                 setSelectedColorByProduct((prev) => ({
                                   ...prev,
                                   [prod.id]: c.name,
-                                }));
-                                setCustomColorInput("");
-                                setModalQty(1);
-                              }}
-                              className={`h-9 px-3 rounded-xl border text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-                                isSelected
-                                  ? "border-primary bg-primary-fixed/60 text-on-surface ring-1 ring-primary/40"
-                                  : "border-outline-variant/60 bg-white text-on-surface-variant hover:border-primary/50"
-                              } ${colorOut ? "opacity-45 line-through" : ""}`}
+                                }))
+                              }
+                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                             >
-                              <span
-                                className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
-                                style={{ backgroundColor: c.hex || "#94a3b8" }}
-                              />
-                              <span>{displayColor}</span>
-                              {typeof c.stock === "number" && c.stock <= 5 && (
-                                <span className="text-[10.5px] opacity-80 tabular-nums">
-                                  ({c.stock <= 0 ? t("หมด", "缺货") : c.stock})
-                                </span>
+                              {hasThumb ? (
+                                <img
+                                  src={c.imageUrl}
+                                  alt={displayColor}
+                                  referrerPolicy="no-referrer"
+                                  className="w-9 h-9 rounded-lg object-cover border border-outline-variant/40 shrink-0"
+                                />
+                              ) : (
+                                <span
+                                  className="w-7 h-7 rounded-full border border-black/20 shrink-0"
+                                  style={{ backgroundColor: c.hex || "#94a3b8" }}
+                                />
                               )}
+                              <div className="min-w-0">
+                                <p
+                                  className={`text-[13px] font-bold text-on-surface truncate leading-tight ${
+                                    colorOut ? "line-through" : ""
+                                  }`}
+                                >
+                                  {displayColor}
+                                </p>
+                                <p className="text-[11px] text-on-surface-variant tabular-nums leading-tight mt-0.5">
+                                  {colorOut ? (
+                                    <span className="text-error font-semibold">
+                                      {t("หมดชั่วคราว", "暂时缺货")}
+                                    </span>
+                                  ) : effStock <= 5 ? (
+                                    <span className="text-primary font-semibold">
+                                      {t(`เหลือ ${effStock} ใบ`, `剩 ${effStock} 件`)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[#146e48] font-medium">
+                                      {t("พร้อมส่ง", "现货")}
+                                    </span>
+                                  )}
+                                  {inCart > 0 && (
+                                    <span className="text-primary font-semibold">
+                                      {" "}
+                                      · {t(`ในตะกร้า ${inCart}`, `车内 ${inCart}`)}
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
                             </button>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
 
-                  {/* Custom color input so customers can type their desired color directly */}
-                  <div className="flex flex-col gap-1 pt-0.5">
-                    <label className="text-[11.5px] font-semibold text-on-surface-variant flex items-center gap-1">
-                      <span className="material-symbols-outlined text-[15px] text-primary">
-                        palette
-                      </span>
-                      <span>
-                        {t(
-                          "ระบุสีที่ต้องการ (กรอกเองได้)",
-                          "填写想要的颜色（可自定义）"
+                            {/* Right: Direct − [qty] + Stepper right beside the color */}
+                            <div className="flex items-center gap-1.5 bg-surface-container-low border border-outline-variant/45 rounded-xl p-0.5 shrink-0">
+                              <button
+                                type="button"
+                                aria-label={t(`ลดจำนวนสี ${displayColor}`, `减少 ${displayColor} 数量`)}
+                                disabled={qty <= 0}
+                                onClick={() =>
+                                  setModalColorQtys((prev) => ({
+                                    ...prev,
+                                    [c.name]: Math.max(0, (prev[c.name] || 0) - 1),
+                                  }))
+                                }
+                                className="w-8 h-8 rounded-lg bg-white text-on-surface font-bold text-[16px] flex items-center justify-center shadow-2xs cursor-pointer disabled:opacity-35"
+                              >
+                                −
+                              </button>
+                              <span
+                                className={`w-7 text-center text-[14px] font-extrabold tabular-nums ${
+                                  qty > 0 ? "text-primary" : "text-on-surface-variant"
+                                }`}
+                              >
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={t(`เพิ่มจำนวนสี ${displayColor}`, `增加 ${displayColor} 数量`)}
+                                disabled={colorOut || qty >= rem}
+                                onClick={() => {
+                                  setSelectedColorByProduct((prev) => ({
+                                    ...prev,
+                                    [prod.id]: c.name,
+                                  }));
+                                  setModalColorQtys((prev) => ({
+                                    ...prev,
+                                    [c.name]: Math.min(rem, (prev[c.name] || 0) + 1),
+                                  }));
+                                }}
+                                className="w-8 h-8 rounded-lg bg-primary text-on-primary font-bold text-[16px] flex items-center justify-center shadow-2xs cursor-pointer disabled:opacity-35"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Optional Custom Color Input Row + Quantity Stepper */}
+                    <div className="flex flex-col gap-1.5 pt-1.5 border-t border-surface-container/80">
+                      <label className="text-[11.5px] font-semibold text-on-surface-variant flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[15px] text-primary">
+                          palette
+                        </span>
+                        <span>
+                          {t(
+                            "ระบุสีเพิ่มเติม (กรอกเองได้)",
+                            "填写其他想要的颜色（可选）"
+                          )}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={customColorInput}
+                          onChange={(e) => {
+                            setCustomColorInput(e.target.value);
+                            if (e.target.value.trim() && customColorQty < 1) {
+                              setCustomColorQty(1);
+                            }
+                          }}
+                          placeholder={t(
+                            "เช่น ชมพูอ่อน, ลายสก็อต...",
+                            "如浅粉色、格子纹..."
+                          )}
+                          className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-surface-container-low/70 border border-outline-variant/60 focus:border-primary focus:bg-white text-[12.5px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none"
+                        />
+                        {trimmedCustomColor && !matchedCustomPreset && (
+                          <div className="flex items-center gap-1 bg-surface-container-low border border-outline-variant/45 rounded-xl p-0.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={customColorQty <= 0}
+                              onClick={() =>
+                                setCustomColorQty((q) => Math.max(0, q - 1))
+                              }
+                              className="w-8 h-8 rounded-lg bg-white text-on-surface font-bold text-[15px] flex items-center justify-center cursor-pointer disabled:opacity-35"
+                            >
+                              −
+                            </button>
+                            <span className="w-6 text-center text-[13px] font-extrabold text-primary tabular-nums">
+                              {validCustomQty}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={validCustomQty >= customRem}
+                              onClick={() =>
+                                setCustomColorQty((q) =>
+                                  Math.min(Math.max(1, customRem), q + 1)
+                                )
+                              }
+                              className="w-8 h-8 rounded-lg bg-primary text-on-primary font-bold text-[15px] flex items-center justify-center cursor-pointer disabled:opacity-35"
+                            >
+                              +
+                            </button>
+                          </div>
                         )}
-                      </span>
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        maxLength={40}
-                        value={customColorInput}
-                        onChange={(e) => setCustomColorInput(e.target.value)}
-                        placeholder={t(
-                          "เช่น ชมพูอ่อน, ดำ, ขาว-ฟ้า หรือสีตามรูป...",
-                          "如浅粉色、黑色、蓝白色或按图颜色..."
-                        )}
-                        className="flex-1 h-9 px-3 rounded-xl bg-surface-container-low/70 border border-outline-variant/60 focus:border-primary focus:bg-white text-[13px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none"
-                      />
-                      {customColorInput && (
-                        <button
-                          type="button"
-                          onClick={() => setCustomColorInput("")}
-                          aria-label={t("ล้างสีที่กรอก", "清除输入颜色")}
-                          className="w-9 h-9 rounded-xl bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer shrink-0"
-                        >
-                          <span className="material-symbols-outlined text-[16px]">
-                            close
-                          </span>
-                        </button>
-                      )}
+                      </div>
                     </div>
                   </div>
-                </div>
-
-                {/* Quantity Selector */}
-                {!isOut && (
-                  <div className="flex items-center justify-between pt-2 border-t border-surface-container">
-                    <div>
-                      <p className="text-[12.5px] font-bold text-on-surface">
-                        {t("จำนวนที่ต้องการ", "购买数量")}
-                      </p>
-                      {existingQtyInCart > 0 && (
-                        <p className="text-[11px] text-primary font-semibold tabular-nums">
+                ) : (
+                  /* Single-variant product (no preset colors): optional custom color + quantity stepper */
+                  <div className="flex flex-col gap-3 pt-2 border-t border-surface-container">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11.5px] font-semibold text-on-surface-variant flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[15px] text-primary">
+                          palette
+                        </span>
+                        <span>
                           {t(
-                            `มีในตะกร้าแล้ว ${existingQtyInCart} ชิ้น`,
-                            `购物车已有 ${existingQtyInCart} 件`
+                            "ระบุสีที่ต้องการ (กรอกเองได้)",
+                            "填写想要的颜色（可自定义）"
                           )}
-                        </p>
-                      )}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={customColorInput}
+                          onChange={(e) => setCustomColorInput(e.target.value)}
+                          placeholder={t(
+                            "เช่น ชมพูอ่อน, ดำ, ขาว-ฟ้า หรือสีตามรูป...",
+                            "如浅粉色、黑色、蓝白色或按图颜色..."
+                          )}
+                          className="flex-1 h-9 px-3 rounded-xl bg-surface-container-low/70 border border-outline-variant/60 focus:border-primary focus:bg-white text-[13px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none"
+                        />
+                        {customColorInput && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomColorInput("")}
+                            aria-label={t("ล้างสีที่กรอก", "清除输入颜色")}
+                            className="w-9 h-9 rounded-xl bg-surface-container text-on-surface-variant flex items-center justify-center cursor-pointer shrink-0"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">
+                              close
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 bg-surface-container-low border border-outline-variant/50 rounded-xl p-1">
-                      <button
-                        type="button"
-                        disabled={safeQty <= 1}
-                        onClick={() => setModalQty((q) => Math.max(1, q - 1))}
-                        className="w-9 h-9 rounded-lg bg-white text-on-surface font-bold text-[18px] flex items-center justify-center shadow-2xs cursor-pointer disabled:opacity-40"
-                      >
-                        −
-                      </button>
-                      <span className="w-10 text-center text-[15px] font-extrabold text-on-surface tabular-nums">
-                        {safeQty}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={safeQty >= remainingAddable}
-                        onClick={() =>
-                          setModalQty((q) => Math.min(Math.max(1, remainingAddable), q + 1))
-                        }
-                        className="w-9 h-9 rounded-lg bg-primary text-on-primary font-bold text-[18px] flex items-center justify-center shadow-2xs cursor-pointer disabled:opacity-40"
-                      >
-                        +
-                      </button>
-                    </div>
+
+                    {!overallOut && (
+                      <div className="flex items-center justify-between pt-2 border-t border-surface-container">
+                        <div>
+                          <p className="text-[12.5px] font-bold text-on-surface">
+                            {t("จำนวนที่ต้องการ", "购买数量")}
+                          </p>
+                          {singleExistingQtyInCart > 0 && (
+                            <p className="text-[11px] text-primary font-semibold tabular-nums">
+                              {t(
+                                `มีในตะกร้าแล้ว ${singleExistingQtyInCart} ชิ้น`,
+                                `购物车已有 ${singleExistingQtyInCart} 件`
+                              )}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 bg-surface-container-low border border-outline-variant/50 rounded-xl p-1">
+                          <button
+                            type="button"
+                            disabled={singleSafeQty <= 1}
+                            onClick={() => setModalQty((q) => Math.max(1, q - 1))}
+                            className="w-9 h-9 rounded-lg bg-white text-on-surface font-bold text-[18px] flex items-center justify-center shadow-2xs cursor-pointer disabled:opacity-40"
+                          >
+                            −
+                          </button>
+                          <span className="w-10 text-center text-[15px] font-extrabold text-on-surface tabular-nums">
+                            {singleSafeQty}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={singleSafeQty >= singleRemainingAddable}
+                            onClick={() =>
+                              setModalQty((q) =>
+                                Math.min(Math.max(1, singleRemainingAddable), q + 1)
+                              )
+                            }
+                            className="w-9 h-9 rounded-lg bg-primary text-on-primary font-bold text-[18px] flex items-center justify-center shadow-2xs cursor-pointer disabled:opacity-40"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2713,20 +3037,54 @@ export function PublicShopOrderView({
               <div className="p-4 border-t border-surface-container bg-white flex items-center gap-2.5 shrink-0">
                 <button
                   type="button"
-                  disabled={isOut || remainingAddable <= 0}
+                  disabled={overallOut || totalSelectedQty <= 0}
                   onClick={() => {
-                    handleAddToCart(prod, resolvedModalColor, safeQty);
-                    setActiveProductModal(null);
-                    const colorText = resolvedModalColor?.name
-                      ? ` (${translateColorName(resolvedModalColor.name, lang)})`
-                      : "";
-                    setAddedToast(
-                      t(
-                        `เพิ่ม ${prod.name}${colorText} ×${safeQty} ลงตะกร้าแล้ว`,
-                        `已加入购物车：${prod.name}${colorText} ×${safeQty}`
-                      )
-                    );
-                    window.setTimeout(() => setAddedToast(null), 2200);
+                    if (hasColors) {
+                      selectedColorEntries.forEach(({ color, qty }) => {
+                        handleAddToCart(prod, color, qty);
+                      });
+                      if (validCustomQty > 0 && trimmedCustomColor) {
+                        handleAddToCart(
+                          prod,
+                          { name: trimmedCustomColor, hex: "#94a3b8" },
+                          validCustomQty
+                        );
+                      }
+                      const summaryText =
+                        totalSelectedColorsCount > 1
+                          ? t(
+                              `เพิ่ม ${prod.name} (${totalSelectedColorsCount} สี · ${totalSelectedQty} ชิ้น) ลงตะกร้าแล้ว`,
+                              `已加入购物车：${prod.name}（${totalSelectedColorsCount}色 · ${totalSelectedQty}件）`
+                            )
+                          : (() => {
+                              const firstColorName =
+                                selectedColorEntries[0]?.color.name ||
+                                trimmedCustomColor;
+                              const colorLabel = firstColorName
+                                ? ` (${translateColorName(firstColorName, lang)})`
+                                : "";
+                              return t(
+                                `เพิ่ม ${prod.name}${colorLabel} ×${totalSelectedQty} ลงตะกร้าแล้ว`,
+                                `已加入购物车：${prod.name}${colorLabel} ×${totalSelectedQty}`
+                              );
+                            })();
+                      setActiveProductModal(null);
+                      setAddedToast(summaryText);
+                      window.setTimeout(() => setAddedToast(null), 2400);
+                    } else {
+                      handleAddToCart(prod, singleColorObj, singleSafeQty);
+                      setActiveProductModal(null);
+                      const colorText = singleColorObj?.name
+                        ? ` (${translateColorName(singleColorObj.name, lang)})`
+                        : "";
+                      setAddedToast(
+                        t(
+                          `เพิ่ม ${prod.name}${colorText} ×${singleSafeQty} ลงตะกร้าแล้ว`,
+                          `已加入购物车：${prod.name}${colorText} ×${singleSafeQty}`
+                        )
+                      );
+                      window.setTimeout(() => setAddedToast(null), 2200);
+                    }
                   }}
                   className="flex-1 h-12 px-4 rounded-2xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary text-[14px] font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:cursor-not-allowed active:scale-[0.98] transition-all"
                 >
@@ -2734,14 +3092,29 @@ export function PublicShopOrderView({
                     add_shopping_cart
                   </span>
                   <span className="tabular-nums">
-                    {isOut
+                    {overallOut
                       ? t("สินค้าหมดชั่วคราว", "暂时缺货")
-                      : remainingAddable <= 0
-                        ? t("เลือกครบจำนวนสต็อกแล้ว", "已达库存上限")
-                        : t(
-                            `เพิ่มลงตะกร้า · ฿${(prod.sellPriceThb * safeQty).toLocaleString()}`,
-                            `加入购物车 · ฿${(prod.sellPriceThb * safeQty).toLocaleString()}`
-                          )}
+                      : hasColors && totalSelectedQty <= 0
+                        ? t("กด + เลือกจำนวนสีที่ต้องการ", "请点击 + 选择颜色数量")
+                        : !hasColors && singleRemainingAddable <= 0
+                          ? t("เลือกครบจำนวนสต็อกแล้ว", "已达库存上限")
+                          : hasColors
+                            ? t(
+                                `เพิ่มลงตะกร้า ${totalSelectedQty} ชิ้น${
+                                  totalSelectedColorsCount > 1
+                                    ? ` (${totalSelectedColorsCount} สี)`
+                                    : ""
+                                } · ฿${(prod.sellPriceThb * totalSelectedQty).toLocaleString()}`,
+                                `加入购物车 ${totalSelectedQty} 件${
+                                  totalSelectedColorsCount > 1
+                                    ? `（${totalSelectedColorsCount}色）`
+                                    : ""
+                                } · ฿${(prod.sellPriceThb * totalSelectedQty).toLocaleString()}`
+                              )
+                            : t(
+                                `เพิ่มลงตะกร้า · ฿${(prod.sellPriceThb * singleSafeQty).toLocaleString()}`,
+                                `加入购物车 · ฿${(prod.sellPriceThb * singleSafeQty).toLocaleString()}`
+                              )}
                   </span>
                 </button>
               </div>

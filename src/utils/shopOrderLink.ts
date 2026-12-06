@@ -209,6 +209,18 @@ export function buildPublicShopPayload(params: {
       };
       if (imageUrl) cleanProduct.imageUrl = imageUrl;
       if (safeColors && safeColors.length > 0) cleanProduct.colors = safeColors;
+      if (typeof p.size === "string" && p.size.trim()) {
+        cleanProduct.size = p.size.trim().slice(0, 100);
+      }
+      if (typeof p.material === "string" && p.material.trim()) {
+        cleanProduct.material = p.material.trim().slice(0, 100);
+      }
+      if (typeof p.usageStyle === "string" && p.usageStyle.trim()) {
+        cleanProduct.usageStyle = p.usageStyle.trim().slice(0, 100);
+      }
+      if (typeof p.targetGender === "string" && p.targetGender.trim()) {
+        cleanProduct.targetGender = p.targetGender.trim().slice(0, 60);
+      }
       if (typeof p.searchTags === "string" && p.searchTags.trim()) {
         cleanProduct.searchTags = p.searchTags.trim().slice(0, 300);
       }

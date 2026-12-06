@@ -61,6 +61,10 @@ export const LIMITS = {
   PROMPTPAY_NAME_MAX: 80,
   PRODUCT_NAME_MAX: 160,
   SKU_MAX: 64,
+  PRODUCT_SIZE_MAX: 100,
+  PRODUCT_MATERIAL_MAX: 100,
+  PRODUCT_USAGE_STYLE_MAX: 100,
+  PRODUCT_TARGET_GENDER_MAX: 60,
   SEARCH_TAGS_MAX: 300,
   CATEGORY_MAX: 80,
   CATEGORIES_COUNT_MAX: 100,
@@ -208,8 +212,23 @@ function buildProductPayload(uid: string, prod: Omit<ProductItem, "id" | "update
   if (cleanColors && cleanColors.length > 0) {
     payload.colors = cleanColors;
   }
+  if (typeof prod.size === "string" && prod.size.trim()) {
+    payload.size = prod.size.trim().slice(0, LIMITS.PRODUCT_SIZE_MAX);
+  }
+  if (typeof prod.material === "string" && prod.material.trim()) {
+    payload.material = prod.material.trim().slice(0, LIMITS.PRODUCT_MATERIAL_MAX);
+  }
+  if (typeof prod.usageStyle === "string" && prod.usageStyle.trim()) {
+    payload.usageStyle = prod.usageStyle.trim().slice(0, LIMITS.PRODUCT_USAGE_STYLE_MAX);
+  }
+  if (typeof prod.targetGender === "string" && prod.targetGender.trim()) {
+    payload.targetGender = prod.targetGender.trim().slice(0, LIMITS.PRODUCT_TARGET_GENDER_MAX);
+  }
   if (typeof prod.searchTags === "string" && prod.searchTags.trim()) {
     payload.searchTags = prod.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);
+  }
+  if (prod.restockStatus === "waiting_restock") {
+    payload.restockStatus = "waiting_restock";
   }
   if (typeof prod.addedBy === "string" && prod.addedBy.trim()) {
     payload.addedBy = prod.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
@@ -868,9 +887,20 @@ export function subscribeProducts(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: ProductItem[] = snapshot.docs.map((d) => {
+      const withTime = snapshot.docs.map((d) => {
         const data = d.data();
-        return {
+        const createdMs =
+          data.createdAt && typeof data.createdAt.toMillis === "function"
+            ? data.createdAt.toMillis()
+            : 0;
+        const updatedMs =
+          data.updatedAt && typeof data.updatedAt.toMillis === "function"
+            ? data.updatedAt.toMillis()
+            : 0;
+        const idTsMatch = d.id.match(/(\d{10,13})/);
+        const idMs = idTsMatch ? Number(idTsMatch[1]) : 0;
+        const sortMs = createdMs || updatedMs || idMs;
+        const item: ProductItem = {
           id: d.id,
           name: String(data.name || ""),
           sku: String(data.sku || ""),
@@ -890,9 +920,29 @@ export function subscribeProducts(
           colors: Array.isArray(data.colors)
             ? (data.colors as ProductColorVariant[])
             : undefined,
+          size:
+            typeof data.size === "string" && data.size.trim()
+              ? data.size.trim().slice(0, LIMITS.PRODUCT_SIZE_MAX)
+              : undefined,
+          material:
+            typeof data.material === "string" && data.material.trim()
+              ? data.material.trim().slice(0, LIMITS.PRODUCT_MATERIAL_MAX)
+              : undefined,
+          usageStyle:
+            typeof data.usageStyle === "string" && data.usageStyle.trim()
+              ? data.usageStyle.trim().slice(0, LIMITS.PRODUCT_USAGE_STYLE_MAX)
+              : undefined,
+          targetGender:
+            typeof data.targetGender === "string" && data.targetGender.trim()
+              ? data.targetGender.trim().slice(0, LIMITS.PRODUCT_TARGET_GENDER_MAX)
+              : undefined,
           searchTags:
             typeof data.searchTags === "string" && data.searchTags.trim()
               ? data.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX)
+              : undefined,
+          restockStatus:
+            data.restockStatus === "waiting_restock"
+              ? "waiting_restock"
               : undefined,
           addedBy:
             typeof data.addedBy === "string" && data.addedBy.trim()
@@ -900,8 +950,10 @@ export function subscribeProducts(
               : undefined,
           updatedAt: String(data.updatedAtLabel || "เมื่อสักครู่"),
         };
+        return { item, sortMs };
       });
-      onData(list);
+      withTime.sort((a, b) => b.sortMs - a.sortMs);
+      onData(withTime.map((entry) => entry.item));
     },
     (error) => {
       try {
@@ -1167,7 +1219,12 @@ export async function updateProductDoc(
     sellPriceThb: number;
     imageUrl: string;
     colors: ProductColorVariant[];
+    size: string;
+    material: string;
+    usageStyle: string;
+    targetGender: string;
     searchTags: string;
+    restockStatus: "waiting_restock" | "";
     addedBy: string;
     updatedAtLabel: string;
   }>
@@ -1196,9 +1253,31 @@ export async function updateProductDoc(
     const cleanColors = sanitizeColors(updates.colors);
     clean.colors = cleanColors ?? [];
   }
+  if (updates.size !== undefined) {
+    const trimmedSize = updates.size.trim().slice(0, LIMITS.PRODUCT_SIZE_MAX);
+    clean.size = trimmedSize ? trimmedSize : deleteField();
+  }
+  if (updates.material !== undefined) {
+    const trimmedMaterial = updates.material.trim().slice(0, LIMITS.PRODUCT_MATERIAL_MAX);
+    clean.material = trimmedMaterial ? trimmedMaterial : deleteField();
+  }
+  if (updates.usageStyle !== undefined) {
+    const trimmedStyle = updates.usageStyle.trim().slice(0, LIMITS.PRODUCT_USAGE_STYLE_MAX);
+    clean.usageStyle = trimmedStyle ? trimmedStyle : deleteField();
+  }
+  if (updates.targetGender !== undefined) {
+    const trimmedGender = updates.targetGender.trim().slice(0, LIMITS.PRODUCT_TARGET_GENDER_MAX);
+    clean.targetGender = trimmedGender ? trimmedGender : deleteField();
+  }
   if (updates.searchTags !== undefined) {
     const trimmedTags = updates.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);
     clean.searchTags = trimmedTags ? trimmedTags : deleteField();
+  }
+  if (updates.restockStatus !== undefined) {
+    clean.restockStatus =
+      updates.restockStatus === "waiting_restock"
+        ? "waiting_restock"
+        : deleteField();
   }
   if (updates.addedBy !== undefined && updates.addedBy.trim()) {
     clean.addedBy = updates.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
@@ -2385,6 +2464,18 @@ function sanitizePublicShopProducts(
             return item;
           });
         if (cleanColors.length > 0) clean.colors = cleanColors;
+      }
+      if (typeof p.size === "string" && p.size.trim()) {
+        clean.size = p.size.trim().slice(0, LIMITS.PRODUCT_SIZE_MAX);
+      }
+      if (typeof p.material === "string" && p.material.trim()) {
+        clean.material = p.material.trim().slice(0, LIMITS.PRODUCT_MATERIAL_MAX);
+      }
+      if (typeof p.usageStyle === "string" && p.usageStyle.trim()) {
+        clean.usageStyle = p.usageStyle.trim().slice(0, LIMITS.PRODUCT_USAGE_STYLE_MAX);
+      }
+      if (typeof p.targetGender === "string" && p.targetGender.trim()) {
+        clean.targetGender = p.targetGender.trim().slice(0, LIMITS.PRODUCT_TARGET_GENDER_MAX);
       }
       if (typeof p.searchTags === "string" && p.searchTags.trim()) {
         clean.searchTags = p.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);

@@ -3,7 +3,13 @@ import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
 import { uploadPhoto } from "../../utils/image";
 import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
 import { ResilientImage } from "../ResilientImage";
-import { PRESET_COLORS } from "./modalConstants";
+import {
+  PRESET_COLORS,
+  PRODUCT_GENDER_PRESETS,
+  PRODUCT_MATERIAL_PRESETS,
+  PRODUCT_SIZE_PRESETS,
+  PRODUCT_USAGE_PRESETS,
+} from "./modalConstants";
 
 interface AddProductModalProps {
   role: RoleMode;
@@ -56,6 +62,11 @@ export function AddProductModal({
   const [editingAddColorDraft, setEditingAddColorDraft] = useState("");
   const [customColorName, setCustomColorName] = useState("");
   const [customColorHex, setCustomColorHex] = useState("#d884af");
+  const [size, setSize] = useState("");
+  const [material, setMaterial] = useState("");
+  const [usageStyle, setUsageStyle] = useState("");
+  const [targetGender, setTargetGender] = useState("");
+  const [showOptionalSpecs, setShowOptionalSpecs] = useState(false);
   const [searchTags, setSearchTags] = useState("");
   const [generatingTags, setGeneratingTags] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
@@ -210,6 +221,10 @@ export function AddProductModal({
       ? totalColorStock
       : Math.max(0, parseInt(stock, 10) || 0);
     const cleanTags = searchTags.trim().slice(0, 300);
+    const cleanSize = size.trim().slice(0, 100);
+    const cleanMaterial = material.trim().slice(0, 100);
+    const cleanUsageStyle = usageStyle.trim().slice(0, 100);
+    const cleanTargetGender = targetGender.trim().slice(0, 60);
     onSave({
       name: resolvedName,
       sku: resolvedSku,
@@ -223,6 +238,10 @@ export function AddProductModal({
       imageUrl: imageUrl || fallbackColorImg,
       colors: hasColors ? resolvedSelectedColors : undefined,
       searchTags: cleanTags || undefined,
+      size: cleanSize || undefined,
+      material: cleanMaterial || undefined,
+      usageStyle: cleanUsageStyle || undefined,
+      targetGender: cleanTargetGender || undefined,
       addedBy: cleanAddedBy,
     });
     onClose();
@@ -574,6 +593,152 @@ export function AddProductModal({
                 className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-primary font-semibold tabular-nums focus:outline-none focus:border-primary"
               />
             </div>
+          </div>
+
+          {/* Optional Structured Product Details (can also be filled in later) */}
+          <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowOptionalSpecs((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[15px] text-primary">
+                  tune
+                </span>
+                <span>รายละเอียดสินค้า (ขนาด · ผ้า · รูปแบบ · เพศ)</span>
+              </span>
+              <span className="text-[11px] font-medium text-primary flex items-center gap-0.5 shrink-0">
+                <span>{showOptionalSpecs ? "ซ่อน" : "ระบุเลย / ใส่ทีหลังได้"}</span>
+                <span className="material-symbols-outlined text-[16px]">
+                  {showOptionalSpecs ? "expand_less" : "expand_more"}
+                </span>
+              </span>
+            </button>
+
+            {showOptionalSpecs && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-outline-variant/30">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    ขนาดกระเป๋า
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={size}
+                    onChange={(e) => setSize(e.target.value)}
+                    placeholder="เช่น 8 นิ้ว, 22×15 ซม., กลาง"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_SIZE_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setSize(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          size.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-lowest text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    ผ้า / วัสดุ
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={material}
+                    onChange={(e) => setMaterial(e.target.value)}
+                    placeholder="เช่น ผ้าไนลอนกันน้ำ, หนัง PU"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_MATERIAL_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setMaterial(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          material.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-lowest text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    รูปแบบใช้งาน
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={usageStyle}
+                    onChange={(e) => setUsageStyle(e.target.value)}
+                    placeholder="เช่น ถือได้/สะพายข้าง, ไปทำงาน"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_USAGE_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setUsageStyle(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          usageStyle.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-lowest text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    สำหรับเพศ
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={targetGender}
+                    onChange={(e) => setTargetGender(e.target.value)}
+                    placeholder="เช่น ผู้หญิง, ผู้ชาย, ใช้ได้ทั้งชาย-หญิง"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_GENDER_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTargetGender(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          targetGender.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-lowest text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Optional Search Tags + 1-click Auto-Tag from Product Photo */}

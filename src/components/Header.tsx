@@ -18,6 +18,8 @@ interface HeaderProps {
   onOpenOwnerLogin: () => void;
   lowStockProducts: ProductItem[];
   onSelectLowStockProduct: (product: ProductItem) => void;
+  onMarkProductWaitingRestock?: (productId: string) => void;
+  onDeleteLowStockProduct?: (productId: string) => void;
   notifications: AppNotification[];
   onMarkAllRead: () => void;
   onDeleteNotification: (notiId: string) => void;
@@ -55,6 +57,8 @@ export const Header = memo(function Header({
   onOpenOwnerLogin,
   lowStockProducts,
   onSelectLowStockProduct,
+  onMarkProductWaitingRestock,
+  onDeleteLowStockProduct,
   notifications,
   onMarkAllRead,
   onDeleteNotification,
@@ -82,10 +86,20 @@ export const Header = memo(function Header({
 }: HeaderProps) {
   const [openNoti, setOpenNoti] = useState(false);
   const [openAccount, setOpenAccount] = useState(false);
+  const [confirmDeleteLowId, setConfirmDeleteLowId] = useState<string | null>(
+    null
+  );
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const totalAlertCount = unreadCount + lowStockProducts.length;
+  const undecidedLowStockProducts = lowStockProducts.filter(
+    (p) => p.restockStatus !== "waiting_restock"
+  );
+  const sortedLowStockProducts = [
+    ...undecidedLowStockProducts,
+    ...lowStockProducts.filter((p) => p.restockStatus === "waiting_restock"),
+  ];
+  const totalAlertCount = unreadCount + undecidedLowStockProducts.length;
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
@@ -265,38 +279,48 @@ export const Header = memo(function Header({
             </button>
           )}
 
-          {/* Cloud Sync (visible lg+ and inside Account menu on small screens) */}
+          {/* Subtle Cloud Sync Icon Symbol */}
           <button
             type="button"
             onClick={onCloudSyncClick}
             aria-label={
-              cloudStatus === "connected"
-                ? "รีเฟรชข้อมูลคลาวด์ Firebase"
-                : "กำลังเชื่อมต่อ Firebase"
+              isSyncingCloudAll || cloudStatus === "connecting"
+                ? "กำลังซิงค์ข้อมูล"
+                : cloudStatus === "connected"
+                  ? "ซิงค์ข้อมูลคลาวด์แล้ว — แตะเพื่อรีเฟรช"
+                  : "รีเฟรชการซิงค์ข้อมูล"
             }
             title={
-              cloudStatus === "connected"
-                ? `Firebase (${cloudUserEmail || STORE_BRAND_NAME})`
-                : "รีเฟรชการเชื่อมต่อคลาวด์"
+              isSyncingCloudAll || cloudStatus === "connecting"
+                ? "กำลังซิงค์ข้อมูล..."
+                : cloudStatus === "connected"
+                  ? `ซิงค์ข้อมูลแล้ว (${cloudUserEmail || STORE_BRAND_NAME})`
+                  : "แตะเพื่อซิงค์ข้อมูล"
             }
-            className={`hidden lg:flex relative w-8 h-8 sm:w-9 sm:h-9 rounded-full items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 border ${
-              cloudStatus === "connected"
-                ? "bg-secondary-container/75 text-on-secondary-container border-secondary/35 hover:bg-secondary-container"
-                : cloudStatus === "connecting"
-                  ? "bg-surface-container text-on-surface-variant border-outline-variant/40"
-                  : "bg-surface-container-lowest text-primary border-primary/35 hover:bg-primary-fixed/40"
-            }`}
+            className="flex relative w-8 h-8 sm:w-9 sm:h-9 rounded-full items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container/70 transition-colors shrink-0 cursor-pointer active:scale-95"
           >
-            <span className="material-symbols-outlined text-[18px]">
-              {cloudStatus === "connected" ? "cloud_done" : "cloud_sync"}
+            <span
+              className={`material-symbols-outlined text-[19px] ${
+                isSyncingCloudAll || cloudStatus === "connecting"
+                  ? "animate-spin text-primary"
+                  : cloudStatus === "connected"
+                    ? "text-[#16a34a]"
+                    : "text-on-surface-variant"
+              }`}
+            >
+              {isSyncingCloudAll || cloudStatus === "connecting"
+                ? "sync"
+                : cloudStatus === "connected"
+                  ? "cloud_done"
+                  : "cloud_sync"}
             </span>
             <span
-              className={`absolute top-1 right-1 h-2 w-2 rounded-full ${
-                cloudStatus === "connected"
-                  ? "bg-secondary"
-                  : cloudStatus === "connecting"
-                    ? "bg-amber-500"
-                    : "bg-outline"
+              className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
+                isSyncingCloudAll || cloudStatus === "connecting"
+                  ? "bg-amber-500"
+                  : cloudStatus === "connected"
+                    ? "bg-[#16a34a]"
+                    : "bg-outline-variant"
               }`}
             />
           </button>
@@ -625,8 +649,8 @@ export const Header = memo(function Header({
                 </div>
               )}
 
-              {/* Low-Stock Reorder Alert Section inside Notification Bell */}
-              {lowStockProducts.length > 0 && (
+              {/* Low-Stock Owner Decision Section inside Notification Bell */}
+              {sortedLowStockProducts.length > 0 && (
                 <div className="mt-2 pb-2 border-b border-surface-container flex flex-col gap-1.5">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-[11px] font-bold text-on-secondary-container flex items-center gap-1">
@@ -634,7 +658,9 @@ export const Header = memo(function Header({
                         warning
                       </span>
                       <span>
-                        สินค้าต่ำกว่าเกณฑ์ต้องสั่งเติม ({lowStockProducts.length} รายการ)
+                        {role === "owner"
+                          ? `สินค้าใกล้หมด (${undecidedLowStockProducts.length} รอตัดสินใจ · ทั้งหมด ${sortedLowStockProducts.length})`
+                          : `สินค้าต่ำกว่าเกณฑ์ (${sortedLowStockProducts.length} รายการ)`}
                       </span>
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
@@ -650,30 +676,106 @@ export const Header = memo(function Header({
                       </button>
                     </div>
                   </div>
-                  <div className="flex flex-col gap-1 max-h-40 overflow-y-auto">
-                    {lowStockProducts.map((prod) => (
-                      <button
-                        key={prod.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectLowStockProduct(prod);
-                          setOpenNoti(false);
-                        }}
-                        className="text-left p-2 rounded-lg bg-tertiary-fixed/65 hover:bg-tertiary-fixed transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[12px] font-semibold text-on-tertiary-fixed truncate">
-                            {prod.name}
-                          </p>
-                          <p className="text-[10px] text-on-tertiary-fixed-variant tabular-nums">
-                            {prod.sku} · คงเหลือ {prod.stock} / ขั้นต่ำ {prod.lowThreshold} ชิ้น
-                          </p>
+                  <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto">
+                    {sortedLowStockProducts.map((prod) => {
+                      const isWaiting = prod.restockStatus === "waiting_restock";
+                      const isConfirmDel = confirmDeleteLowId === prod.id;
+                      return (
+                        <div
+                          key={prod.id}
+                          className={`p-2 rounded-lg border flex flex-col gap-1.5 ${
+                            isWaiting
+                              ? "bg-surface-container-low/80 border-outline-variant/40"
+                              : "bg-tertiary-fixed/65 border-secondary/25"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectLowStockProduct(prod);
+                              setOpenNoti(false);
+                            }}
+                            className="text-left flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12px] font-semibold text-on-surface truncate">
+                                {prod.name}
+                              </p>
+                              <p className="text-[10.5px] text-on-surface-variant tabular-nums">
+                                {prod.sku} · เหลือ {prod.stock} / ขั้นต่ำ {prod.lowThreshold} ชิ้น
+                                {isWaiting ? " · รอเติมสต็อก" : ""}
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-bold text-primary shrink-0">
+                              เปิดดู →
+                            </span>
+                          </button>
+
+                          {role === "owner" && (
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-black/5">
+                              {isConfirmDel ? (
+                                <>
+                                  <span className="text-[10.5px] font-semibold text-error flex-1 truncate">
+                                    ยืนยันลบออกจากคลัง?
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteLowId(null);
+                                      onDeleteLowStockProduct?.(prod.id);
+                                    }}
+                                    className="h-7 px-2.5 rounded-md bg-error text-on-error text-[11px] font-bold cursor-pointer shrink-0"
+                                  >
+                                    ยืนยันลบ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteLowId(null)}
+                                    className="h-7 px-2 rounded-md bg-surface-container text-on-surface-variant text-[11px] font-semibold cursor-pointer shrink-0"
+                                  >
+                                    ยกเลิก
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  {isWaiting ? (
+                                    <span className="h-7 px-2.5 rounded-md bg-[#ebf6ff] border border-[#a8d4ff] text-[#144a8c] text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center">
+                                      <span className="material-symbols-outlined text-[14px]">
+                                        schedule
+                                      </span>
+                                      <span>รอเติมแล้ว</span>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onMarkProductWaitingRestock?.(prod.id)
+                                      }
+                                      className="h-7 px-2.5 rounded-md bg-white hover:bg-[#ebf6ff] border border-[#7fbfff] text-[#144a8c] text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center cursor-pointer transition-colors"
+                                    >
+                                      <span className="material-symbols-outlined text-[14px]">
+                                        schedule
+                                      </span>
+                                      <span>รอเติม</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteLowId(prod.id)}
+                                    className="h-7 px-2.5 rounded-md bg-white hover:bg-error hover:text-on-error border border-error/40 text-error text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center cursor-pointer transition-colors"
+                                  >
+                                    <span className="material-symbols-outlined text-[14px]">
+                                      delete_outline
+                                    </span>
+                                    <span>ไม่เติม · ลบออก</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <span className="text-[11px] font-bold text-primary shrink-0">
-                          เติมสต็อก →
-                        </span>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

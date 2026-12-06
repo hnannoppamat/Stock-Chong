@@ -210,6 +210,69 @@ const CONCEPT_GROUPS: ConceptGroup[] = [
     triggers: ["ลาคอส", "ลาคอสต์", "lacoste", "จระเข้", "鳄鱼"],
     catalogTerms: ["ลาคอส", "ลาคอสต์", "lacoste", "จระเข้", "鳄鱼"],
   },
+  {
+    id: "unisex",
+    labelTh: "ใช้ได้ทั้งชายและหญิง",
+    labelZh: "男女通用",
+    triggers: ["ยูนิเซ็กส์", "unisex", "ทั้งชายและหญิง", "ชายหญิง", "ผู้ชายผู้หญิง", "男女通用", "中性"],
+    catalogTerms: ["ยูนิเซ็กส์", "unisex", "ทั้งชายและหญิง", "ชายหญิง", "男女通用"],
+  },
+  {
+    id: "size_small",
+    labelTh: "ไซส์เล็ก / มินิ",
+    labelZh: "小号/迷你",
+    triggers: ["ใบเล็ก", "ไซส์เล็ก", "ขนาดเล็ก", "มินิ", "mini", "ไซส์ s", "ไซส์s", "小号", "迷你"],
+    catalogTerms: ["เล็ก", "มินิ", "mini", "ไซส์ s", "ไซส์s", "(s)", "小号", "迷你"],
+  },
+  {
+    id: "size_medium",
+    labelTh: "ไซส์กลาง",
+    labelZh: "中号",
+    triggers: ["ใบกลาง", "ไซส์กลาง", "ขนาดกลาง", "medium", "ไซส์ m", "ไซส์m", "中号"],
+    catalogTerms: ["กลาง", "medium", "ไซส์ m", "ไซส์m", "(m)", "中号"],
+  },
+  {
+    id: "size_large",
+    labelTh: "ไซส์ใหญ่ / ใส่ A4",
+    labelZh: "大号/可放A4",
+    triggers: [
+      "ใบใหญ่",
+      "ไซส์ใหญ่",
+      "ขนาดใหญ่",
+      "ไซส์ l",
+      "ไซส์l",
+      "ใส่ a4",
+      "ใส่a4",
+      "a4",
+      "โน้ตบุ๊ก",
+      "โน๊ตบุ๊ค",
+      "ไอแพด",
+      "จุของเยอะ",
+      "大号",
+      "大容量",
+      "电脑",
+    ],
+    catalogTerms: [
+      "ใหญ่",
+      "ไซส์ l",
+      "ไซส์l",
+      "(l)",
+      "a4",
+      "โน้ตบุ๊ก",
+      "โน๊ตบุ๊ค",
+      "ไอแพด",
+      "จุของ",
+      "大号",
+      "大容量",
+    ],
+  },
+  {
+    id: "travel",
+    labelTh: "กระเป๋าเดินทาง",
+    labelZh: "旅行包",
+    triggers: ["เดินทาง", "ฟิตเนส", "กีฬา", "travel", "旅行", "出差", "运动"],
+    catalogTerms: ["เดินทาง", "ฟิตเนส", "กีฬา", "travel", "旅行"],
+  },
 ];
 
 const COLOR_KEYWORDS: Array<{ query: string; labelTh: string; labelZh: string }> = [
@@ -446,10 +509,19 @@ export function runLocalShopAssistant(params: {
 
   const scored: ScoredProduct[] = products.map((product) => {
     const skuNorm = product.sku.toLowerCase().replace(/[-_\s#]+/g, "");
+    const specText = [
+      product.size || "",
+      product.material || "",
+      product.usageStyle || "",
+      product.targetGender || "",
+    ]
+      .join(" ")
+      .toLowerCase();
     const haystack = [
       product.name,
       product.sku,
       product.category,
+      specText,
       product.searchTags || "",
     ]
       .join(" ")
@@ -492,10 +564,10 @@ export function runLocalShopAssistant(params: {
       }
     }
 
-    // 4. Residual specific keywords (brands, styles, materials typed by customer)
+    // 4. Residual specific keywords (brands, styles, materials, sizes typed by customer)
     for (const tok of residualTokens) {
       if (haystack.includes(tok)) {
-        score += 42;
+        score += specText.includes(tok) ? 52 : 42;
         exactHits += 1;
       }
     }
@@ -542,29 +614,35 @@ export function runLocalShopAssistant(params: {
     return { product, score, exactHits, withinBudget, colorMatched };
   });
 
-  // Strong matches: genuinely matched customer intent
+  // Strong matches: ALL products genuinely related to customer intent (no artificial cap)
   const strongMatches = scored
     .filter((s) => {
-      if (typeof maxPrice === "number" && matchedConcepts.length === 0 && residualTokens.length === 0 && rawCodeTokens.length === 0 && requestedColors.length === 0) {
-        return s.withinBudget && s.product.stock > 0;
+      if (
+        typeof maxPrice === "number" &&
+        matchedConcepts.length === 0 &&
+        residualTokens.length === 0 &&
+        rawCodeTokens.length === 0 &&
+        requestedColors.length === 0
+      ) {
+        return s.withinBudget;
       }
       if (s.exactHits <= 0) return false;
       if (typeof maxPrice === "number" && !s.withinBudget) return false;
-      return s.score >= 22;
+      return true;
     })
     .sort((a, b) => {
-      // Exact in-stock first
+      // Exact in-stock first, then highest relevance score
       const aStock = a.product.stock > 0 ? 1 : 0;
       const bStock = b.product.stock > 0 ? 1 : 0;
-      if (b.score !== a.score) return b.score - a.score;
       if (bStock !== aStock) return bStock - aStock;
+      if (b.score !== a.score) return b.score - a.score;
       return a.product.sellPriceThb - b.product.sellPriceThb;
     });
 
   const inStockStrong = strongMatches.filter((s) => s.product.stock > 0);
   const outOfStockStrong = strongMatches.filter((s) => s.product.stock <= 0);
 
-  // Close in-stock alternatives if exact matches are few or missing
+  // Close in-stock alternatives if exact matches are missing
   const strongIdSet = new Set(strongMatches.map((s) => s.product.id));
   const fallbackPool = scored
     .filter((s) => s.product.stock > 0 && !strongIdSet.has(s.product.id))
@@ -592,45 +670,50 @@ export function runLocalShopAssistant(params: {
       .join(replyLang === "zh" ? "、" : ", ");
 
   if (inStockStrong.length > 0) {
-    finalIds = [
-      ...inStockStrong.slice(0, 10),
-      ...outOfStockStrong.slice(0, 2),
-    ]
-      .slice(0, 12)
-      .map((s) => s.product.id);
+    // Return ALL matching products related to the search (in-stock first, then out-of-stock matches)
+    finalIds = [...inStockStrong, ...outOfStockStrong].map((s) => s.product.id);
 
     const budgetNoteTh =
       typeof maxPrice === "number" ? ` ในงบไม่เกิน ฿${maxPrice.toLocaleString()}` : "";
     const budgetNoteZh =
       typeof maxPrice === "number" ? `（预算 ฿${maxPrice.toLocaleString()} 以内）` : "";
 
-    reply =
-      replyLang === "zh"
-        ? `找到 ${inStockStrong.length} 款符合条件的现货${budgetNoteZh}，例如：${formatSampleNames(
-            inStockStrong
-          )}。您可以直接点击下方商品查看颜色和实时库存。`
-        : `มีสินค้าพร้อมส่ง ${inStockStrong.length} รุ่นที่ตรงกับที่ถาม${budgetNoteTh}ค่ะ เช่น ${formatSampleNames(
-            inStockStrong
-          )} แตะดูรูปและเลือกสีด้านล่างได้เลยค่ะ`;
-  } else if (outOfStockStrong.length > 0) {
-    const alts = fallbackPool.slice(0, 6);
-    finalIds = [...outOfStockStrong.slice(0, 4), ...alts]
-      .slice(0, 10)
-      .map((s) => s.product.id);
+    const totalMatched = finalIds.length;
+    const stockSummaryTh =
+      outOfStockStrong.length > 0
+        ? `พบสินค้าที่เกี่ยวข้องทั้งหมด ${totalMatched} รุ่น (พร้อมส่ง ${inStockStrong.length} รุ่น)${budgetNoteTh}ค่ะ`
+        : `พบสินค้าพร้อมส่งที่เกี่ยวข้องทั้งหมด ${inStockStrong.length} รุ่น${budgetNoteTh}ค่ะ`;
+    const stockSummaryZh =
+      outOfStockStrong.length > 0
+        ? `共找到 ${totalMatched} 款相关商品（其中现货 ${inStockStrong.length} 款）${budgetNoteZh}`
+        : `共找到 ${inStockStrong.length} 款符合条件的现货${budgetNoteZh}`;
 
     reply =
       replyLang === "zh"
-        ? `您问的款式（${formatSampleNames(
+        ? `${stockSummaryZh}，例如：${formatSampleNames(
+            inStockStrong
+          )}。下方已为您展示全部相关款式，可直接点击查看颜色和库存。`
+        : `${stockSummaryTh} เช่น ${formatSampleNames(
+            inStockStrong
+          )} แสดงครบทุกรุ่นที่เกี่ยวข้องด้านล่างแล้ว แตะดูรูปและเลือกสีได้เลยค่ะ`;
+  } else if (outOfStockStrong.length > 0) {
+    // Return ALL matching out-of-stock items plus closest in-stock alternatives
+    const alts = fallbackPool.slice(0, 8);
+    finalIds = [...outOfStockStrong, ...alts].map((s) => s.product.id);
+
+    reply =
+      replyLang === "zh"
+        ? `找到 ${outOfStockStrong.length} 款相关款式（${formatSampleNames(
             outOfStockStrong,
             2
-          )}）目前暂时缺货。下方也为您推荐了 ${alts.length} 款相近的现货款式供参考，或可联系店员确认补货时间。`
-        : `รุ่นที่ถามถึง (${formatSampleNames(
+          )}）目前暂时缺货。下方已全部列出，并附上 ${alts.length} 款相近现货供参考。`
+        : `พบสินค้าที่เกี่ยวข้อง ${outOfStockStrong.length} รุ่น (${formatSampleNames(
             outOfStockStrong,
             2
-          )}) ตอนนี้หมดชั่วคราวค่ะ แนะนำลองดูรุ่นใกล้เคียงที่พร้อมส่งด้านล่าง หรือทักถามพนักงานเรื่องรอบเข้าใหม่ได้นะคะ`;
+          )}) แต่ตอนนี้หมดชั่วคราวค่ะ แสดงทั้งหมดด้านล่างพร้อมรุ่นใกล้เคียงที่พร้อมส่งอีก ${alts.length} รุ่นนะคะ`;
   } else {
-    // Honest "not found in catalog" + offer up to 6 closest in-stock alternatives
-    const alts = fallbackPool.slice(0, 6);
+    // Honest "not found in catalog" + offer closest in-stock alternatives
+    const alts = fallbackPool.slice(0, 12);
     finalIds = alts.map((s) => s.product.id);
     const shortQ = question.trim().slice(0, 36);
 

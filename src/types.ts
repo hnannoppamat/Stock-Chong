@@ -102,7 +102,12 @@ export interface ProductItem {
   mediumUrl?: string;
   image?: string;
   colors?: ProductColorVariant[];
+  size?: string;
+  material?: string;
+  usageStyle?: string;
+  targetGender?: string;
   searchTags?: string;
+  restockStatus?: "waiting_restock";
   addedBy?: string;
   updatedAt: string;
 }
@@ -198,6 +203,10 @@ export interface PublicShopProduct {
   mediumUrl?: string;
   image?: string;
   colors?: PublicShopColorOption[];
+  size?: string;
+  material?: string;
+  usageStyle?: string;
+  targetGender?: string;
   searchTags?: string;
 }
 

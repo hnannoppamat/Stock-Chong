@@ -356,7 +356,7 @@ async function startServer() {
         {
           method: "POST",
           body: form,
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(3800),
         }
       );
       if (!res.ok) {
@@ -586,9 +586,9 @@ async function startServer() {
     "image/gif",
     "image/avif",
   ]);
-  const IMAGE_PROXY_MAX_ENTRIES = 80;
-  const IMAGE_PROXY_MAX_TOTAL_BYTES = 20 * 1024 * 1024; // 20 MB RAM cap
-  const IMAGE_PROXY_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+  const IMAGE_PROXY_MAX_ENTRIES = 250;
+  const IMAGE_PROXY_MAX_TOTAL_BYTES = 45 * 1024 * 1024; // 45 MB RAM cap
+  const IMAGE_PROXY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
   interface CachedProxyImage {
     buffer: Buffer;
@@ -596,7 +596,12 @@ async function startServer() {
     expiresAtMs: number;
   }
 
+  type ProxyFetchOutcome =
+    | { ok: true; buffer: Buffer; contentType: string }
+    | { ok: false; status: number; error: string };
+
   const imageProxyCache = new Map<string, CachedProxyImage>();
+  const imageProxyInFlight = new Map<string, Promise<ProxyFetchOutcome>>();
   let imageProxyCacheTotalBytes = 0;
 
   function validateAllowedImageProxyUrl(raw: unknown): URL | null {
@@ -651,7 +656,7 @@ async function startServer() {
       imageProxyCache.set(cacheKey, cached);
       res.setHeader("Content-Type", cached.contentType);
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("Cache-Control", "public, max-age=604800, immutable");
       res.send(cached.buffer);
       return;
     }
@@ -663,112 +668,143 @@ async function startServer() {
       );
     }
 
-    try {
-      let currentUrl = initialUrl;
-      let upstream: Response | null = null;
+    let pending = imageProxyInFlight.get(cacheKey);
+    if (!pending) {
+      pending = (async (): Promise<ProxyFetchOutcome> => {
+        try {
+          let currentUrl = initialUrl;
+          let upstream: Response | null = null;
 
-      for (let hop = 0; hop <= 2; hop++) {
-        const resp = await fetch(currentUrl.toString(), {
-          method: "GET",
-          redirect: "manual",
-          headers: {
-            Accept: "image/jpeg,image/png,image/webp,image/gif,image/avif,*/*;q=0.5",
-            "User-Agent": "Mozilla/5.0 (compatible; DenewStockImageProxy/1.0)",
-          },
-          signal: AbortSignal.timeout(8000),
-        });
+          for (let hop = 0; hop <= 2; hop++) {
+            const resp = await fetch(currentUrl.toString(), {
+              method: "GET",
+              redirect: "manual",
+              headers: {
+                Accept:
+                  "image/jpeg,image/png,image/webp,image/gif,image/avif,*/*;q=0.5",
+                "User-Agent": "Mozilla/5.0 (compatible; DenewStockImageProxy/1.0)",
+              },
+              signal: AbortSignal.timeout(5500),
+            });
 
-        if (resp.status >= 300 && resp.status < 400) {
-          const location = resp.headers.get("location");
-          if (!location || hop === 2) {
-            res.setHeader("Cache-Control", "no-store");
-            res.status(502).json({ error: "ไม่สามารถติดตามลิงก์รูปภาพได้" });
-            return;
+            if (resp.status >= 300 && resp.status < 400) {
+              const location = resp.headers.get("location");
+              if (!location || hop === 2) {
+                return {
+                  ok: false,
+                  status: 502,
+                  error: "ไม่สามารถติดตามลิงก์รูปภาพได้",
+                };
+              }
+              let resolvedNext: URL | null = null;
+              try {
+                resolvedNext = validateAllowedImageProxyUrl(
+                  new URL(location, currentUrl).toString()
+                );
+              } catch {
+                resolvedNext = null;
+              }
+              if (!resolvedNext) {
+                return {
+                  ok: false,
+                  status: 403,
+                  error: "ปลายทางรูปภาพไม่ได้รับอนุญาต",
+                };
+              }
+              currentUrl = resolvedNext;
+              continue;
+            }
+
+            upstream = resp;
+            break;
           }
-          let resolvedNext: URL | null = null;
-          try {
-            resolvedNext = validateAllowedImageProxyUrl(
-              new URL(location, currentUrl).toString()
-            );
-          } catch {
-            resolvedNext = null;
+
+          if (!upstream || !upstream.ok) {
+            return {
+              ok: false,
+              status: upstream?.status === 404 ? 404 : 502,
+              error: "ไม่สามารถโหลดรูปภาพจากต้นทางได้",
+            };
           }
-          if (!resolvedNext) {
-            res.setHeader("Cache-Control", "no-store");
-            res.status(403).json({ error: "ปลายทางรูปภาพไม่ได้รับอนุญาต" });
-            return;
+
+          const rawContentType = (upstream.headers.get("content-type") || "")
+            .split(";")[0]
+            .trim()
+            .toLowerCase();
+          const contentLengthHeader = Number(
+            upstream.headers.get("content-length") || "0"
+          );
+          if (
+            Number.isFinite(contentLengthHeader) &&
+            contentLengthHeader > MAX_PHOTO_BYTES
+          ) {
+            return {
+              ok: false,
+              status: 413,
+              error: "ไฟล์รูปภาพมีขนาดใหญ่เกินกำหนด",
+            };
           }
-          currentUrl = resolvedNext;
-          continue;
+
+          const arrayBuf = await upstream.arrayBuffer();
+          const buffer = Buffer.from(arrayBuf);
+          if (buffer.length === 0 || buffer.length > MAX_PHOTO_BYTES) {
+            return {
+              ok: false,
+              status: 502,
+              error: "ข้อมูลรูปภาพไม่ถูกต้อง",
+            };
+          }
+
+          const detectedMagic = detectImageMagicBytes(buffer);
+          const finalMime = ALLOWED_PROXY_IMAGE_MIMES.has(rawContentType)
+            ? rawContentType === "image/jpg"
+              ? "image/jpeg"
+              : rawContentType
+            : detectedMagic?.mimeType || "";
+
+          if (!finalMime) {
+            return {
+              ok: false,
+              status: 415,
+              error: "ไฟล์ต้นทางไม่ใช่รูปภาพที่รองรับ",
+            };
+          }
+
+          if (buffer.length <= 2 * 1024 * 1024) {
+            imageProxyCache.set(cacheKey, {
+              buffer,
+              contentType: finalMime,
+              expiresAtMs: Date.now() + IMAGE_PROXY_TTL_MS,
+            });
+            imageProxyCacheTotalBytes += buffer.length;
+            evictImageProxyCacheIfNeeded();
+          }
+
+          return { ok: true, buffer, contentType: finalMime };
+        } catch {
+          return {
+            ok: false,
+            status: 504,
+            error: "หมดเวลาโหลดรูปภาพจากต้นทาง",
+          };
+        } finally {
+          imageProxyInFlight.delete(cacheKey);
         }
-
-        upstream = resp;
-        break;
-      }
-
-      if (!upstream || !upstream.ok) {
-        res.setHeader("Cache-Control", "no-store");
-        res.status(upstream?.status === 404 ? 404 : 502).json({
-          error: "ไม่สามารถโหลดรูปภาพจากต้นทางได้",
-        });
-        return;
-      }
-
-      const rawContentType = (upstream.headers.get("content-type") || "")
-        .split(";")[0]
-        .trim()
-        .toLowerCase();
-      const contentLengthHeader = Number(
-        upstream.headers.get("content-length") || "0"
-      );
-      if (
-        Number.isFinite(contentLengthHeader) &&
-        contentLengthHeader > MAX_PHOTO_BYTES
-      ) {
-        res.setHeader("Cache-Control", "no-store");
-        res.status(413).json({ error: "ไฟล์รูปภาพมีขนาดใหญ่เกินกำหนด" });
-        return;
-      }
-
-      const arrayBuf = await upstream.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      if (buffer.length === 0 || buffer.length > MAX_PHOTO_BYTES) {
-        res.setHeader("Cache-Control", "no-store");
-        res.status(502).json({ error: "ข้อมูลรูปภาพไม่ถูกต้อง" });
-        return;
-      }
-
-      const detectedMagic = detectImageMagicBytes(buffer);
-      const finalMime = ALLOWED_PROXY_IMAGE_MIMES.has(rawContentType)
-        ? rawContentType === "image/jpg"
-          ? "image/jpeg"
-          : rawContentType
-        : detectedMagic?.mimeType || "";
-
-      if (!finalMime) {
-        res.setHeader("Cache-Control", "no-store");
-        res.status(415).json({ error: "ไฟล์ต้นทางไม่ใช่รูปภาพที่รองรับ" });
-        return;
-      }
-
-      if (buffer.length <= 2 * 1024 * 1024) {
-        imageProxyCache.set(cacheKey, {
-          buffer,
-          contentType: finalMime,
-          expiresAtMs: now + IMAGE_PROXY_TTL_MS,
-        });
-        imageProxyCacheTotalBytes += buffer.length;
-        evictImageProxyCacheIfNeeded();
-      }
-
-      res.setHeader("Content-Type", finalMime);
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Cache-Control", "public, max-age=86400");
-      res.send(buffer);
-    } catch {
-      res.setHeader("Cache-Control", "no-store");
-      res.status(504).json({ error: "หมดเวลาโหลดรูปภาพจากต้นทาง" });
+      })();
+      imageProxyInFlight.set(cacheKey, pending);
     }
+
+    const outcome = await pending;
+    if (!outcome.ok) {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+
+    res.setHeader("Content-Type", outcome.contentType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "public, max-age=604800, immutable");
+    res.send(outcome.buffer);
   });
 
   // --- Public Customer Order Status Shares (Validated fallback alongside Firestore) ---
@@ -1797,6 +1833,10 @@ async function startServer() {
     sellPriceThb: number;
     imageUrl?: string;
     colors?: { name: string; hex: string; stock?: number; imageUrl?: string }[];
+    size?: string;
+    material?: string;
+    usageStyle?: string;
+    targetGender?: string;
     searchTags?: string;
   }
 
@@ -1978,6 +2018,18 @@ async function startServer() {
               return colorObj;
             });
           if (colors.length > 0) clean.colors = colors;
+        }
+        if (typeof p.size === "string" && p.size.trim()) {
+          clean.size = p.size.trim().slice(0, 100);
+        }
+        if (typeof p.material === "string" && p.material.trim()) {
+          clean.material = p.material.trim().slice(0, 100);
+        }
+        if (typeof p.usageStyle === "string" && p.usageStyle.trim()) {
+          clean.usageStyle = p.usageStyle.trim().slice(0, 100);
+        }
+        if (typeof p.targetGender === "string" && p.targetGender.trim()) {
+          clean.targetGender = p.targetGender.trim().slice(0, 60);
         }
         if (typeof p.searchTags === "string" && p.searchTags.trim()) {
           clean.searchTags = p.searchTags.trim().slice(0, 300);
@@ -2189,11 +2241,15 @@ async function startServer() {
         stock: number;
         sellPriceThb: number;
         colors: { name: string; stock?: number }[];
+        size: string;
+        material: string;
+        usageStyle: string;
+        targetGender: string;
         searchTags: string;
       }
 
       const safeCatalog: AssistantCatalogItem[] = rawCatalog
-        .slice(0, 400)
+        .slice(0, 2000)
         .filter((item): item is Record<string, unknown> =>
           Boolean(item && typeof item === "object")
         )
@@ -2228,6 +2284,20 @@ async function startServer() {
                 })
                 .filter((c) => c.name.length > 0)
             : [],
+          size:
+            typeof item.size === "string" ? item.size.trim().slice(0, 100) : "",
+          material:
+            typeof item.material === "string"
+              ? item.material.trim().slice(0, 100)
+              : "",
+          usageStyle:
+            typeof item.usageStyle === "string"
+              ? item.usageStyle.trim().slice(0, 100)
+              : "",
+          targetGender:
+            typeof item.targetGender === "string"
+              ? item.targetGender.trim().slice(0, 60)
+              : "",
           searchTags:
             typeof item.searchTags === "string"
               ? item.searchTags.trim().slice(0, 240)
@@ -2278,6 +2348,10 @@ async function startServer() {
             `Price:฿${item.sellPriceThb}`,
             `Stock:${item.stock}`,
             colorText ? `Colors:${colorText}` : "",
+            item.size ? `Size:${item.size}` : "",
+            item.material ? `Material:${item.material}` : "",
+            item.usageStyle ? `Style:${item.usageStyle}` : "",
+            item.targetGender ? `Gender:${item.targetGender}` : "",
             item.searchTags ? `Tags:${item.searchTags}` : "",
           ]
             .filter(Boolean)
@@ -2298,12 +2372,12 @@ async function startServer() {
 
       const prompt = [
         "You are a warm, helpful, honest shop search assistant for ร้านจง Dénew Bag Store (a Thai-Chinese wholesale & retail bag store).",
-        "Customers ask naturally without knowing SKUs — e.g. brand/style nicknames ('กระเป๋าลาคอสมารึยัง'), bag types ('กระเป๋าสะพายผู้หญิงมีแบบไหนบ้าง', 'เป้ได้สะพายได้'), materials ('หนังลิ้นจี่', 'ผ้าเกาหลี'), audience ('เด็ก', 'ผู้ชาย', 'ผู้หญิง', 'นักเรียน'), colors, price/budget ('ไม่เกิน 250', 'ราคานี้มีมั้ย'), and stock availability ('มีของมั้ย', 'มารึยัง').",
+        "Customers ask naturally without knowing SKUs — e.g. brand/style nicknames ('กระเป๋าลาคอสมารึยัง'), bag types ('กระเป๋าสะพายผู้หญิงมีแบบไหนบ้าง', 'เป้ได้สะพายได้'), sizes ('ไซส์ใหญ่', 'ใส่ A4 ได้'), materials ('หนังลิ้นจี่', 'ผ้าเกาหลี', 'ไนลอนกันน้ำ'), audience ('เด็ก', 'ผู้ชาย', 'ผู้หญิง', 'นักเรียน', 'ยูนิเซ็กส์'), colors, price/budget ('ไม่เกิน 250', 'ราคานี้มีมั้ย'), and stock availability ('มีของมั้ย', 'มารึยัง').",
         "STRICT RULES:",
         "1. ONLY recommend or claim stock for products that ACTUALLY EXIST in STORE CATALOG below. NEVER invent SKUs, colors, prices, or stock.",
         "2. Check Stock carefully: Stock > 0 means ready to ship (พร้อมส่ง / 有现货); Stock == 0 means out of stock (หมดชั่วคราว / 暂时缺货).",
-        "3. If the exact requested item/brand/material is NOT clearly listed in the catalog or is out of stock (Stock:0), tell the customer honestly (e.g. ยังไม่มีรุ่นนี้ในสต็อกตอนนี้ หรือ แนะนำสอบถามพนักงานเพิ่มเติมหากเป็นรุ่นเข้าใหม่) AND offer up to 6 closest in-stock alternatives from related categories.",
-        "4. Rank matchedProductIds with exact in-stock matches FIRST, then close in-stock alternatives, then matching out-of-stock items only if the customer specifically asked if a model has arrived. Return at most 12 IDs, verbatim from the catalog.",
+        "3. If the exact requested item/brand/material is NOT clearly listed in the catalog or is out of stock (Stock:0), tell the customer honestly (e.g. ยังไม่มีรุ่นนี้ในสต็อกตอนนี้ หรือ แนะนำสอบถามพนักงานเพิ่มเติมหากเป็นรุ่นเข้าใหม่) AND offer relevant in-stock alternatives from related categories.",
+        "4. IMPORTANT: Return ALL matching product IDs related to the customer's search from STORE CATALOG verbatim — DO NOT stop at 10 or 12 items when more products match. Order exact in-stock matches FIRST, then related in-stock items, then matching out-of-stock items.",
         `5. Language: Reply in ${
           preferredLang === "zh"
             ? "Simplified Chinese (简体中文)"
@@ -2345,7 +2419,7 @@ async function startServer() {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
                 description:
-                  "Up to 12 best-matching product IDs verbatim from STORE CATALOG, exact in-stock matches first.",
+                  "ALL matching product IDs verbatim from STORE CATALOG related to the search, exact in-stock matches first.",
               },
               followUpSuggestions: {
                 type: Type.ARRAY,
@@ -2372,7 +2446,7 @@ async function startServer() {
             : []
           ).filter((id): id is string => typeof id === "string" && catalogById.has(id))
         )
-      ).slice(0, 12);
+      );
 
       const cleanFollowUps = Array.isArray(parsed.followUpSuggestions)
         ? parsed.followUpSuggestions

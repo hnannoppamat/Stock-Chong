@@ -582,6 +582,8 @@ function DenewStockApp() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authProviderDisabled, setAuthProviderDisabled] = useState(false);
   const [isSyncingCloudAll, setIsSyncingCloudAll] = useState(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const manualSyncTimerRef = useRef<number | null>(null);
   const [lastJsonBackupLabel, setLastJsonBackupLabel] = useState<string | null>(
     () => loadLastJsonBackupLabel()
   );
@@ -753,7 +755,7 @@ function DenewStockApp() {
 
     if (lateInfo.isLate) {
       showToast(
-        `${cleanName} เช็คอินแล้ว (สาย ${lateInfo.lateMinutes} นาที · หัก ฿${lateInfo.deductionThb.toLocaleString()})`,
+        `${cleanName} เช็คอินแล้ว (สายครั้งที่ ${lateInfo.lateOccurrenceNumber} · ${lateInfo.lateMinutes} นาที · หัก ฿${lateInfo.deductionThb.toLocaleString()})`,
         "schedule"
       );
     } else {
@@ -2019,10 +2021,23 @@ function DenewStockApp() {
       const firstItem = newlyTriggered[0];
       showToast(
         newlyTriggered.length === 1
-          ? `สต็อกต่ำกว่าเกณฑ์: ${firstItem.sku} ${firstItem.name} (เหลือ ${firstItem.stock}/${firstItem.lowThreshold} ชิ้น)`
-          : `มีสินค้า ${newlyTriggered.length} รายการลดต่ำกว่าเกณฑ์ ต้องสั่งซื้อเพิ่ม!`,
+          ? `สต็อกใกล้หมด: ${firstItem.sku} ${firstItem.name} (เหลือ ${firstItem.stock}/${firstItem.lowThreshold} ชิ้น)`
+          : `มีสินค้า ${newlyTriggered.length} รายการลดต่ำกว่าเกณฑ์ · แจ้งเตือนเจ้าของร้านแล้ว`,
         "notification_important"
       );
+      // Persist an explicit owner notification asking whether to mark as "รอเติม" or "ไม่เติมและลบออกจากคลัง"
+      const notifTitle =
+        newlyTriggered.length === 1
+          ? `${firstItem.stock <= 0 ? "สินค้าหมดสต็อก" : "สินค้าใกล้หมด"}: ${firstItem.name}`
+          : `สินค้าใกล้หมด ${newlyTriggered.length} รายการ (รอเจ้าของตัดสินใจ)`;
+      const notifDetail =
+        newlyTriggered.length === 1
+          ? `${firstItem.sku} · คงเหลือ ${firstItem.stock}/${firstItem.lowThreshold} ชิ้น — แจ้งเตือนเจ้าของร้าน: เลือก "รอเติม" หรือ "ไม่เติมและลบออกจากคลัง"`
+          : `เช่น ${newlyTriggered
+              .slice(0, 2)
+              .map((item) => `${item.name} (${item.stock}/${item.lowThreshold})`)
+              .join(", ")} — เลือก "รอเติม" หรือ "ไม่เติมและลบออกจากคลัง" ได้ที่กระดิ่งแจ้งเตือน`;
+      pushNotification(notifTitle, notifDetail, "stock");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudUser?.uid, products]);
@@ -2761,6 +2776,10 @@ function DenewStockApp() {
 
   const handleUpdateProductOwner = (updated: ProductItem) => {
     const previous = products.find((p) => p.id === updated.id);
+    const shouldClearRestock = updated.stock >= updated.lowThreshold;
+    const nextRestockStatus = shouldClearRestock
+      ? undefined
+      : updated.restockStatus ?? previous?.restockStatus;
     const updatedItem: ProductItem = {
       ...(previous || updated),
       name: updated.name,
@@ -2772,7 +2791,12 @@ function DenewStockApp() {
       landedCostThb: updated.landedCostThb,
       imageUrl: updated.imageUrl,
       ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
+      size: updated.size?.trim() || undefined,
+      material: updated.material?.trim() || undefined,
+      usageStyle: updated.usageStyle?.trim() || undefined,
+      targetGender: updated.targetGender?.trim() || undefined,
       searchTags: updated.searchTags?.trim() || undefined,
+      restockStatus: nextRestockStatus,
       updatedAt: "เมื่อสักครู่",
     };
 
@@ -2794,7 +2818,12 @@ function DenewStockApp() {
           ...(updatedItem.colors !== undefined
             ? { colors: updatedItem.colors }
             : {}),
+          size: updatedItem.size ?? "",
+          material: updatedItem.material ?? "",
+          usageStyle: updatedItem.usageStyle ?? "",
+          targetGender: updatedItem.targetGender ?? "",
           searchTags: updatedItem.searchTags ?? "",
+          restockStatus: nextRestockStatus === "waiting_restock" ? "waiting_restock" : "",
           updatedAtLabel: "เมื่อสักครู่",
         }),
         "อัปเดตสินค้าบนคลาวด์ไม่สำเร็จ"
@@ -2821,6 +2850,10 @@ function DenewStockApp() {
       | "lowThreshold"
       | "imageUrl"
       | "colors"
+      | "size"
+      | "material"
+      | "usageStyle"
+      | "targetGender"
       | "searchTags"
     >
   ) => {
@@ -2833,6 +2866,10 @@ function DenewStockApp() {
       lowThreshold: updated.lowThreshold,
       imageUrl: updated.imageUrl,
       ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
+      size: updated.size?.trim() || undefined,
+      material: updated.material?.trim() || undefined,
+      usageStyle: updated.usageStyle?.trim() || undefined,
+      targetGender: updated.targetGender?.trim() || undefined,
       searchTags: updated.searchTags?.trim() || undefined,
       updatedAt: "เมื่อสักครู่",
     };
@@ -2860,6 +2897,10 @@ function DenewStockApp() {
           lowThreshold: updated.lowThreshold,
           imageUrl: updated.imageUrl ?? "",
           ...(updated.colors !== undefined ? { colors: updated.colors } : {}),
+          size: patch.size ?? "",
+          material: patch.material ?? "",
+          usageStyle: patch.usageStyle ?? "",
+          targetGender: patch.targetGender ?? "",
           searchTags: patch.searchTags ?? "",
           updatedAtLabel: "เมื่อสักครู่",
         }),
@@ -4144,6 +4185,31 @@ function DenewStockApp() {
     );
   };
 
+  const handleMarkProductWaitingRestock = (productId: string) => {
+    if (role !== "owner") return;
+    const target = products.find((p) => p.id === productId);
+    if (!target) return;
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId
+          ? { ...p, restockStatus: "waiting_restock", updatedAt: "เมื่อสักครู่" }
+          : p
+      )
+    );
+    if (cloudUser) {
+      runCloudWrite(
+        updateProductDoc(cloudUser.uid, productId, {
+          restockStatus: "waiting_restock",
+          updatedAtLabel: "เมื่อสักครู่",
+        })
+      );
+    }
+    showToast(
+      `บันทึกสถานะ "รอเติมสต็อก" ให้ "${target.name}" แล้ว`,
+      "schedule"
+    );
+  };
+
   const handleDeleteCategory = (categoryName: string) => {
     if (role !== "owner") return;
     if (categories.length <= 1) return;
@@ -4288,6 +4354,14 @@ function DenewStockApp() {
   };
 
   const handleSyncNow = () => {
+    setIsManualSyncing(true);
+    if (manualSyncTimerRef.current !== null) {
+      window.clearTimeout(manualSyncTimerRef.current);
+    }
+    manualSyncTimerRef.current = window.setTimeout(() => {
+      setIsManualSyncing(false);
+      manualSyncTimerRef.current = null;
+    }, 850);
     const uid = cloudUserRef.current?.uid;
     if (uid) {
       void refreshSecondaryCloudData(
@@ -4298,7 +4372,6 @@ function DenewStockApp() {
       void checkIncomingOrdersRef.current?.(true);
     }
     stampSynced();
-    showToast("ดึงข้อมูลล่าสุดจาก Firebase แล้ว", "sync");
   };
 
   const liveSyncDisplayLabel =
@@ -4371,6 +4444,8 @@ function DenewStockApp() {
           setActiveTab("inventory");
           setEditingProduct(prod);
         }}
+        onMarkProductWaitingRestock={handleMarkProductWaitingRestock}
+        onDeleteLowStockProduct={handleDeleteProduct}
         notifications={notifications}
         onMarkAllRead={() => {
           const unreadIds = notifications.filter((n) => !n.read).map((n) => n.id);
@@ -4408,7 +4483,7 @@ function DenewStockApp() {
         onDisconnectCloud={() => void handleDisconnectCloud()}
         onSyncAllToCloud={() => void handleSyncAllToCloud()}
         onExportStoreBackupJson={handleExportStoreBackupJson}
-        isSyncingCloudAll={isSyncingCloudAll}
+        isSyncingCloudAll={isSyncingCloudAll || isManualSyncing}
         isStandalone={pwa.isStandalone}
         onInstallApp={() => void handleTriggerInstallApp()}
         pendingOrdersCount={pendingOrdersCount}
@@ -4485,6 +4560,7 @@ function DenewStockApp() {
             onNotify={showToast}
             onDeleteOrder={handleDeleteOrder}
             onDeleteProduct={handleDeleteProduct}
+            onMarkProductWaitingRestock={handleMarkProductWaitingRestock}
           />
         )}
 

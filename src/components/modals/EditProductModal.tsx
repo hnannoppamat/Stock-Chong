@@ -10,7 +10,13 @@ import { uploadPhoto } from "../../utils/image";
 import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
 import { ImageLightboxModal } from "../ImageLightboxModal";
 import { ResilientImage } from "../ResilientImage";
-import { PRESET_COLORS } from "./modalConstants";
+import {
+  PRESET_COLORS,
+  PRODUCT_GENDER_PRESETS,
+  PRODUCT_MATERIAL_PRESETS,
+  PRODUCT_SIZE_PRESETS,
+  PRODUCT_USAGE_PRESETS,
+} from "./modalConstants";
 
 interface EditProductModalProps {
   product: ProductItem;
@@ -32,6 +38,10 @@ interface EditProductModalProps {
       | "imageUrl"
       | "colors"
       | "searchTags"
+      | "size"
+      | "material"
+      | "usageStyle"
+      | "targetGender"
     >
   ) => void;
   onRequestStockChange: (
@@ -81,6 +91,12 @@ export function EditProductModal({
   const [landedCost, setLandedCost] = useState(String(product.landedCostThb));
   const [stock, setStock] = useState(String(product.stock));
   const [imageUrl, setImageUrl] = useState<string | undefined>(product.imageUrl);
+  const [size, setSize] = useState<string>(product.size || "");
+  const [material, setMaterial] = useState<string>(product.material || "");
+  const [usageStyle, setUsageStyle] = useState<string>(product.usageStyle || "");
+  const [targetGender, setTargetGender] = useState<string>(
+    product.targetGender || ""
+  );
   const [searchTags, setSearchTags] = useState<string>(product.searchTags || "");
   const [generatingTags, setGeneratingTags] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
@@ -363,6 +379,10 @@ export function EditProductModal({
         : [];
 
     const cleanTags = searchTags.trim().slice(0, 300);
+    const cleanSize = size.trim().slice(0, 100);
+    const cleanMaterial = material.trim().slice(0, 100);
+    const cleanUsageStyle = usageStyle.trim().slice(0, 100);
+    const cleanTargetGender = targetGender.trim().slice(0, 60);
 
     if (role === "owner") {
       const finalOwnerStock =
@@ -381,6 +401,10 @@ export function EditProductModal({
         imageUrl,
         colors: cleanedColors,
         searchTags: cleanTags || undefined,
+        size: cleanSize || undefined,
+        material: cleanMaterial || undefined,
+        usageStyle: cleanUsageStyle || undefined,
+        targetGender: cleanTargetGender || undefined,
         updatedAt: "เมื่อสักครู่",
       });
       onClose();
@@ -395,6 +419,10 @@ export function EditProductModal({
         imageUrl,
         colors: cleanedColors,
         searchTags: cleanTags || undefined,
+        size: cleanSize || undefined,
+        material: cleanMaterial || undefined,
+        usageStyle: cleanUsageStyle || undefined,
+        targetGender: cleanTargetGender || undefined,
       });
     }
   };
@@ -747,6 +775,144 @@ export function EditProductModal({
                   />
                 </div>
               )}
+            </div>
+
+            {/* Structured Product Details (Editable Anytime Later) */}
+            <div className="p-3 rounded-xl bg-surface-container-lowest border border-outline-variant/40 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[15px] text-primary">
+                    tune
+                  </span>
+                  <span>รายละเอียดสินค้าเพิ่มเติม (เพิ่ม/แก้ไขทีหลังได้)</span>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* Size */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    ขนาดกระเป๋า
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={size}
+                    onChange={(e) => setSize(e.target.value)}
+                    placeholder="เช่น 8 นิ้ว, 22×15 ซม., กลาง"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_SIZE_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setSize(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          size.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-low text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Material */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    ผ้า / วัสดุ
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={material}
+                    onChange={(e) => setMaterial(e.target.value)}
+                    placeholder="เช่น ผ้าไนลอนกันน้ำ, หนัง PU"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_MATERIAL_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setMaterial(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          material.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-low text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Usage Style */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    รูปแบบใช้งาน
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={usageStyle}
+                    onChange={(e) => setUsageStyle(e.target.value)}
+                    placeholder="เช่น ถือได้/สะพายข้าง, ไปทำงาน"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_USAGE_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setUsageStyle(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          usageStyle.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-low text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Target Gender */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11.5px] font-medium text-on-surface-variant">
+                    สำหรับเพศ
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={targetGender}
+                    onChange={(e) => setTargetGender(e.target.value)}
+                    placeholder="เช่น ผู้หญิง, ผู้ชาย, ใช้ได้ทั้งชาย-หญิง"
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {PRODUCT_GENDER_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTargetGender(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                          targetGender.trim() === preset
+                            ? "bg-primary text-on-primary border-primary font-semibold"
+                            : "bg-surface-container-low text-on-surface-variant border-outline-variant/40 hover:border-primary/50"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Optional Search Tags + 1-click Auto-Tag from Product Photo */}
