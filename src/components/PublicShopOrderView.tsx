@@ -38,6 +38,103 @@ import { ResilientImage } from "./ResilientImage";
 const SHOP_INITIAL_BATCH = 24;
 const SHOP_SCROLL_STEP = 24;
 
+type ShopFontSize = "sm" | "md" | "lg" | "xl";
+
+const SHOP_FONT_SIZE_STORAGE_KEY = "denew_public_shop_font_size";
+const SHOP_FONT_ORDER: ShopFontSize[] = ["sm", "md", "lg", "xl"];
+
+const SHOP_FONT_PRESETS: Array<{
+  id: ShopFontSize;
+  labelTh: string;
+  labelZh: string;
+  previewClass: string;
+}> = [
+  { id: "sm", labelTh: "เล็ก", labelZh: "小", previewClass: "text-[12px]" },
+  { id: "md", labelTh: "ปกติ", labelZh: "标准", previewClass: "text-[14px]" },
+  { id: "lg", labelTh: "ใหญ่", labelZh: "大", previewClass: "text-[17px]" },
+  { id: "xl", labelTh: "ใหญ่มาก", labelZh: "特大", previewClass: "text-[20px]" },
+];
+
+const SHOP_FONT_CLASSES: Record<
+  ShopFontSize,
+  {
+    productTitle: string;
+    newArrivalTitle: string;
+    price: string;
+    meta: string;
+    body: string;
+    actionBtn: string;
+    modalTitle: string;
+    modalPrice: string;
+    sectionHeading: string;
+  }
+> = {
+  sm: {
+    productTitle: "text-[10.5px] sm:text-[11px] min-h-[28px]",
+    newArrivalTitle: "text-[10.5px]",
+    price: "text-[15px]",
+    meta: "text-[10px]",
+    body: "text-[11.5px]",
+    actionBtn: "text-[11.5px]",
+    modalTitle: "text-[14.5px] sm:text-[15.5px]",
+    modalPrice: "text-[19px]",
+    sectionHeading: "text-[13px] sm:text-[14px]",
+  },
+  md: {
+    productTitle: "text-[11.5px] sm:text-[12px] min-h-[32px]",
+    newArrivalTitle: "text-[11px]",
+    price: "text-[16.5px]",
+    meta: "text-[10.5px]",
+    body: "text-[12.5px]",
+    actionBtn: "text-[12px]",
+    modalTitle: "text-[15.5px] sm:text-[16.5px]",
+    modalPrice: "text-[21px]",
+    sectionHeading: "text-[14px] sm:text-[15px]",
+  },
+  lg: {
+    productTitle: "text-[13.5px] sm:text-[14px] min-h-[38px]",
+    newArrivalTitle: "text-[12.5px]",
+    price: "text-[18.5px]",
+    meta: "text-[12px]",
+    body: "text-[14px]",
+    actionBtn: "text-[13.5px]",
+    modalTitle: "text-[18px] sm:text-[19px]",
+    modalPrice: "text-[23px]",
+    sectionHeading: "text-[15.5px] sm:text-[16.5px]",
+  },
+  xl: {
+    productTitle: "text-[15.5px] sm:text-[16px] min-h-[44px]",
+    newArrivalTitle: "text-[14px]",
+    price: "text-[20.5px]",
+    meta: "text-[13.5px]",
+    body: "text-[15.5px]",
+    actionBtn: "text-[15px]",
+    modalTitle: "text-[20px] sm:text-[22px]",
+    modalPrice: "text-[25px]",
+    sectionHeading: "text-[17px] sm:text-[18px]",
+  },
+};
+
+function loadSavedShopFontSize(): ShopFontSize {
+  try {
+    const raw = window.localStorage.getItem(SHOP_FONT_SIZE_STORAGE_KEY);
+    if (raw === "sm" || raw === "md" || raw === "lg" || raw === "xl") {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "md";
+}
+
+function saveShopFontSize(size: ShopFontSize) {
+  try {
+    window.localStorage.setItem(SHOP_FONT_SIZE_STORAGE_KEY, size);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface PublicShopOrderViewProps {
   shopToken: string;
   initialCatalog?: PublicShopCatalog | null;
@@ -206,6 +303,57 @@ export function PublicShopOrderView({
   // Top New Arrivals showcase toggle
   const [showNewArrivals, setShowNewArrivals] = useState<boolean>(true);
   const catalogSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // Customer-customizable font size preference (saved in localStorage)
+  const [fontSize, setFontSize] = useState<ShopFontSize>(() =>
+    loadSavedShopFontSize()
+  );
+  const [fontMenuOpen, setFontMenuOpen] = useState<boolean>(false);
+  const fontMenuRef = useRef<HTMLDivElement | null>(null);
+  const fontClasses = SHOP_FONT_CLASSES[fontSize];
+  const fontSizeIndex = SHOP_FONT_ORDER.indexOf(fontSize);
+
+  const handleSelectFontSize = useCallback((next: ShopFontSize) => {
+    setFontSize(next);
+    saveShopFontSize(next);
+  }, []);
+
+  const handleStepFontSize = useCallback(
+    (delta: -1 | 1) => {
+      const nextIdx = Math.max(
+        0,
+        Math.min(SHOP_FONT_ORDER.length - 1, fontSizeIndex + delta)
+      );
+      const nextSize = SHOP_FONT_ORDER[nextIdx];
+      setFontSize(nextSize);
+      saveShopFontSize(nextSize);
+    },
+    [fontSizeIndex]
+  );
+
+  useEffect(() => {
+    if (!fontMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        fontMenuRef.current &&
+        e.target instanceof Node &&
+        !fontMenuRef.current.contains(e.target)
+      ) {
+        setFontMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFontMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("touchstart", handlePointerDown, { passive: true });
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("touchstart", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [fontMenuOpen]);
 
   // Conversational Search Assistant state ("ผู้ช่วยค้นหา")
   const [assistantOpen, setAssistantOpen] = useState<boolean>(false);
@@ -1324,7 +1472,7 @@ export function PublicShopOrderView({
 
       {/* Clean Minimal Storefront Header */}
       <header className="sticky top-0 z-30 bg-white border-b border-outline-variant/40">
-        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <img
               src="/icon.svg"
@@ -1333,7 +1481,7 @@ export function PublicShopOrderView({
               className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shrink-0 shadow-xs object-cover"
             />
             <div className="min-w-0">
-              <h1 className="text-[14px] sm:text-[16.5px] font-bold text-on-surface truncate leading-tight">
+              <h1 className="text-[13.5px] sm:text-[16px] font-bold text-on-surface truncate leading-tight">
                 {t(SHOP_SHARE_TITLE, "สั่งซื้อสินค้า ร้านจง หาดใหญ่ Dénewbagstore")}
               </h1>
               <p className="text-[11px] sm:text-[11.5px] text-on-surface-variant truncate tabular-nums">
@@ -1346,12 +1494,128 @@ export function PublicShopOrderView({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Customer Font Size Customizer ("ขนาดตัวอักษร") */}
+            <div ref={fontMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setFontMenuOpen((prev) => !prev)}
+                aria-expanded={fontMenuOpen}
+                aria-haspopup="dialog"
+                aria-label={t("ตั้งค่าขนาดตัวอักษร", "调整字体大小")}
+                title={t("ตั้งค่าขนาดตัวอักษร", "调整字体大小")}
+                className={`h-9 px-2 sm:px-2.5 rounded-xl border text-[12px] font-bold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-colors whitespace-nowrap ${
+                  fontMenuOpen || fontSize !== "md"
+                    ? "bg-primary-fixed/80 border-primary/50 text-on-primary-fixed"
+                    : "bg-surface-container-low hover:bg-surface-container border-outline-variant/60 text-on-surface"
+                }`}
+              >
+                <span className="leading-none tracking-tight">
+                  <span className="text-[11px]">ก</span>
+                  <span className="text-[14px]">ก</span>
+                </span>
+                <span className="hidden md:inline text-[11.5px]">
+                  {t("อักษร", "字号")}
+                </span>
+              </button>
+
+              {fontMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label={t("ตั้งค่าขนาดตัวอักษร", "调整字体大小")}
+                  className="fixed top-[60px] left-3 right-3 sm:left-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-[296px] rounded-2xl bg-white border border-outline-variant/60 shadow-xl p-3.5 z-50 flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-bold text-on-surface">
+                      {t("ขนาดตัวอักษร", "字体大小")}
+                    </span>
+                    {fontSize !== "md" && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectFontSize("md")}
+                        className="text-[11.5px] font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        {t("ค่าเริ่มต้น", "恢复默认")}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Quick Stepper (− / Current / +) */}
+                  <div className="flex items-center justify-between gap-2 bg-surface-container-low rounded-xl p-1 border border-outline-variant/45">
+                    <button
+                      type="button"
+                      disabled={fontSizeIndex <= 0}
+                      onClick={() => handleStepFontSize(-1)}
+                      aria-label={t("ลดขนาดตัวอักษร", "缩小字体")}
+                      className="h-9 px-3 rounded-lg bg-white hover:bg-surface-container text-on-surface font-bold text-[13px] flex items-center justify-center gap-0.5 shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                    >
+                      <span>ก−</span>
+                    </button>
+                    <span className="text-[12.5px] font-bold text-on-surface text-center px-1 whitespace-nowrap">
+                      {t(
+                        SHOP_FONT_PRESETS[fontSizeIndex].labelTh,
+                        SHOP_FONT_PRESETS[fontSizeIndex].labelZh
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={fontSizeIndex >= SHOP_FONT_ORDER.length - 1}
+                      onClick={() => handleStepFontSize(1)}
+                      aria-label={t("เพิ่มขนาดตัวอักษร", "放大字体")}
+                      className="h-9 px-3 rounded-lg bg-white hover:bg-surface-container text-on-surface font-bold text-[14px] flex items-center justify-center gap-0.5 shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                    >
+                      <span>ก+</span>
+                    </button>
+                  </div>
+
+                  {/* Direct 4-Level Preset Buttons */}
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {SHOP_FONT_PRESETS.map((preset) => {
+                      const active = fontSize === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleSelectFontSize(preset.id)}
+                          className={`min-h-[52px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                            active
+                              ? "bg-primary text-on-primary border-primary shadow-2xs"
+                              : "bg-surface-container-low/70 hover:bg-surface-container border-outline-variant/45 text-on-surface"
+                          }`}
+                        >
+                          <span className={`${preset.previewClass} font-bold leading-none`}>
+                            ก
+                          </span>
+                          <span className="text-[10.5px] font-semibold leading-tight whitespace-nowrap">
+                            {t(preset.labelTh, preset.labelZh)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Live Size Preview */}
+                  <div className="rounded-xl bg-surface-container-low/70 border border-outline-variant/35 px-2.5 py-2 flex items-center justify-between gap-2">
+                    <span
+                      className={`${fontClasses.productTitle} min-h-0 font-semibold text-on-surface truncate`}
+                    >
+                      {t("ตัวอย่างชื่อกระเป๋าสะพาย", "示例：经典百搭斜挎包")}
+                    </span>
+                    <span
+                      className={`${fontClasses.price} font-bold text-primary tabular-nums shrink-0`}
+                    >
+                      ฿290
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Thai / Chinese Language Switcher for Customers */}
             <button
               type="button"
               onClick={toggleLang}
               aria-label={t("สลับภาษาไทย / จีน", "切换泰语 / 中文")}
-              className="h-9 px-2.5 rounded-full bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-[11px] sm:text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-colors"
+              className="h-9 px-2 sm:px-2.5 rounded-full bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-[11px] sm:text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-colors whitespace-nowrap"
             >
               <span
                 className={
@@ -1380,7 +1644,7 @@ export function PublicShopOrderView({
                 onClick={() => void loadCatalog(false)}
                 disabled={refreshing}
                 aria-label={t("อัปเดตสต็อกล่าสุด", "刷新最新库存")}
-                className="h-9 px-2 sm:px-2.5 rounded-xl bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface-variant hover:text-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                className="h-9 px-2 sm:px-2.5 rounded-xl bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface-variant hover:text-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 <span
                   className={`material-symbols-outlined text-[17px] ${
@@ -1389,7 +1653,7 @@ export function PublicShopOrderView({
                 >
                   refresh
                 </span>
-                <span className="hidden sm:inline">
+                <span className="hidden lg:inline">
                   {t("เช็กสต็อกสด", "刷新库存")}
                 </span>
               </button>
@@ -1397,7 +1661,7 @@ export function PublicShopOrderView({
             <button
               type="button"
               onClick={() => setShowCheckout(true)}
-              className="h-9 px-2.5 sm:px-3 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1 sm:gap-1.5 shadow-xs cursor-pointer transition-colors"
+              className="h-9 px-2.5 sm:px-3 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1 sm:gap-1.5 shadow-xs cursor-pointer transition-colors whitespace-nowrap"
             >
               <span className="material-symbols-outlined text-[18px]">
                 shopping_cart
@@ -1422,7 +1686,7 @@ export function PublicShopOrderView({
       )}
 
       {/* Main Catalog Area */}
-      <main className="max-w-6xl mx-auto px-4 pt-4 flex flex-col gap-4">
+      <main className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-4 flex flex-col gap-4">
         {/* Top New Arrivals Showcase Window ("สินค้าเข้าใหม่") — tap any item to jump straight into its category */}
         {newArrivalShowcase.length > 0 && (
           <section
@@ -1438,14 +1702,14 @@ export function PublicShopOrderView({
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <h2 className="text-[14px] sm:text-[15px] font-bold text-on-surface leading-tight">
+                    <h2 className={`${fontClasses.sectionHeading} font-bold text-on-surface leading-tight`}>
                       {t("สินค้าเข้าใหม่", "新品上新推荐")}
                     </h2>
                     <span className="px-1.5 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed text-[10px] font-bold tabular-nums">
                       {newArrivalShowcase.length} {t("รุ่นแนะนำ", "款上新")}
                     </span>
                   </div>
-                  <p className="text-[11.5px] text-on-surface-variant truncate">
+                  <p className={`${fontClasses.meta} text-on-surface-variant truncate`}>
                     {t(
                       "กดที่สินค้าเพื่อเข้าไปดูทั้งหมดในหมวดหมู่นั้นทันที",
                       "点击任意新品，立即进入对应分类查看全部款式"
@@ -1504,14 +1768,14 @@ export function PublicShopOrderView({
                           }
                         }
                       }}
-                      className={`w-[162px] sm:w-[192px] shrink-0 snap-start rounded-xl bg-white border overflow-hidden flex flex-col justify-between transition-all cursor-pointer group ${
+                      className={`w-[196px] sm:w-[232px] shrink-0 snap-start rounded-xl bg-white border overflow-hidden flex flex-col justify-between transition-all cursor-pointer group ${
                         isCurrentCat
                           ? "border-primary ring-2 ring-primary/25 shadow-sm"
                           : "border-outline-variant/45 hover:border-primary/60 hover:shadow-sm"
                       }`}
                     >
                       <div>
-                        <div className="relative aspect-[4/3] bg-surface-container-low overflow-hidden">
+                        <div className="relative aspect-square bg-surface-container-low overflow-hidden">
                           <ResilientImage
                             src={thumb}
                             alt={product.name}
@@ -1538,14 +1802,14 @@ export function PublicShopOrderView({
                         </div>
 
                         <div className="px-2.5 pt-2 pb-1.5 flex flex-col gap-0.5">
-                          <p className="text-[12px] font-bold text-on-surface truncate leading-snug">
+                          <p className={`${fontClasses.newArrivalTitle} font-semibold text-on-surface truncate leading-snug`}>
                             {product.name}
                           </p>
                           <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] font-mono text-on-surface-variant truncate">
+                            <span className={`${fontClasses.meta} font-mono text-on-surface-variant truncate`}>
                               {product.sku}
                             </span>
-                            <span className="text-[12.5px] font-extrabold text-primary tabular-nums shrink-0">
+                            <span className={`${fontClasses.body} font-extrabold text-primary tabular-nums shrink-0`}>
                               ฿{product.sellPriceThb.toLocaleString()}
                             </span>
                           </div>
@@ -1554,7 +1818,7 @@ export function PublicShopOrderView({
 
                       {cleanCat && (
                         <div
-                          className={`px-2.5 py-1.5 border-t flex items-center justify-between gap-1 text-[11px] font-bold transition-colors ${
+                          className={`px-2.5 py-1.5 border-t flex items-center justify-between gap-1 ${fontClasses.meta} font-bold transition-colors ${
                             isCurrentCat
                               ? "bg-primary text-on-primary border-primary"
                               : "bg-primary-fixed/45 group-hover:bg-primary-fixed text-on-primary-fixed border-primary/15"
@@ -1741,7 +2005,7 @@ export function PublicShopOrderView({
                     }`}
                   >
                     <div
-                      className={`max-w-[90%] rounded-2xl px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-line ${
+                      className={`max-w-[90%] rounded-2xl px-3 py-2 ${fontClasses.body} leading-relaxed whitespace-pre-line ${
                         msg.role === "user"
                           ? "bg-primary text-on-primary rounded-br-sm font-medium"
                           : "bg-white border border-outline-variant/50 text-on-surface rounded-bl-sm shadow-2xs"
@@ -1914,7 +2178,7 @@ export function PublicShopOrderView({
               <button
                 type="button"
                 onClick={() => setSelectedCategories([])}
-                className={`h-9 px-3.5 rounded-lg text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors ${
+                className={`h-9 px-3.5 rounded-lg ${fontClasses.body} font-semibold shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
                   selectedCategories.length === 0
                     ? "bg-primary text-on-primary shadow-xs"
                     : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
@@ -1933,7 +2197,7 @@ export function PublicShopOrderView({
                     key={cat}
                     type="button"
                     onClick={() => toggleCategoryFilter(cat)}
-                    className={`h-9 px-3.5 rounded-lg text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors flex items-center gap-1 ${
+                    className={`h-9 px-3.5 rounded-lg ${fontClasses.body} font-semibold shrink-0 cursor-pointer transition-colors flex items-center gap-1 whitespace-nowrap ${
                       active
                         ? "bg-primary text-on-primary shadow-xs"
                         : "bg-surface-container-low text-on-surface-variant hover:text-on-surface"
@@ -2009,7 +2273,7 @@ export function PublicShopOrderView({
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
             {visibleProducts.map((product, productIdx) => {
               const activeColor = getSelectedColorForProduct(product);
               const effectiveStock = getEffectiveStock(product, activeColor);
@@ -2031,8 +2295,8 @@ export function PublicShopOrderView({
                   className="bg-white rounded-2xl border border-outline-variant/40 overflow-hidden flex flex-col justify-between shadow-2xs hover:shadow-md hover:border-primary/40 transition-all cursor-pointer group"
                 >
                   <div>
-                    {/* Product Photo (4:3 clean aspect ratio — tap opens product popup) */}
-                    <div className="relative aspect-[4/3] bg-surface-container-low overflow-hidden">
+                    {/* Large Product Photo (5:6 tall portrait showcase — tap opens product popup) */}
+                    <div className="relative aspect-[5/6] bg-surface-container-low overflow-hidden">
                       <ResilientImage
                         src={displayImage}
                         alt={product.name}
@@ -2069,8 +2333,8 @@ export function PublicShopOrderView({
                     </div>
 
                     {/* Details */}
-                    <div className="p-3 flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between gap-1 text-[10.5px] text-on-surface-variant">
+                    <div className="p-2.5 sm:p-3 flex flex-col gap-1">
+                      <div className={`flex items-center justify-between gap-1 ${fontClasses.meta} text-on-surface-variant`}>
                         <span className="font-mono truncate">{product.sku}</span>
                         <span
                           className={`font-semibold shrink-0 tabular-nums ${
@@ -2089,18 +2353,18 @@ export function PublicShopOrderView({
                         </span>
                       </div>
 
-                      <h2 className="text-[13.5px] font-semibold text-on-surface leading-snug line-clamp-2 min-h-[36px]">
+                      <h2 className={`${fontClasses.productTitle} font-semibold text-on-surface leading-snug line-clamp-2`}>
                         {product.name}
                       </h2>
 
-                      <p className="text-[17px] font-bold text-primary tabular-nums">
+                      <p className={`${fontClasses.price} font-bold text-primary tabular-nums`}>
                         ฿{product.sellPriceThb.toLocaleString()}
                       </p>
                     </div>
                   </div>
 
                   {/* Card Footer Action: Opens Product Popup immediately on tap */}
-                  <div className="px-3 pb-3 pt-1">
+                  <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-0.5">
                     {qtyInCart > 0 ? (
                       <div
                         onClick={(e) => e.stopPropagation()}
@@ -2122,7 +2386,7 @@ export function PublicShopOrderView({
                         <button
                           type="button"
                           onClick={() => openProductPopup(product)}
-                          className="text-[13px] font-bold text-on-primary-fixed tabular-nums cursor-pointer px-2"
+                          className={`${fontClasses.actionBtn} font-bold text-on-primary-fixed tabular-nums cursor-pointer px-2`}
                         >
                           {t(`${qtyInCart} ชิ้น`, `${qtyInCart} 件`)}
                         </button>
@@ -2144,7 +2408,7 @@ export function PublicShopOrderView({
                           e.stopPropagation();
                           openProductPopup(product);
                         }}
-                        className="w-full h-9 rounded-xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary text-[12.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        className={`w-full h-9 rounded-xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary ${fontClasses.actionBtn} font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors`}
                       >
                         <span className="material-symbols-outlined text-[16px]">
                           add_shopping_cart
@@ -2246,7 +2510,7 @@ export function PublicShopOrderView({
               className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-xl border border-outline-variant/50 max-h-[92dvh] flex flex-col overflow-hidden pb-safe"
             >
               {/* Large Product Photo Header */}
-              <div className="relative aspect-[4/3] sm:aspect-square max-h-[42dvh] bg-surface-container-low overflow-hidden shrink-0">
+              <div className="relative aspect-square max-h-[50dvh] bg-surface-container-low overflow-hidden shrink-0">
                 <ResilientImage
                   src={modalImg}
                   alt={prod.name}
@@ -2275,20 +2539,20 @@ export function PublicShopOrderView({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     {prod.category && (
-                      <span className="inline-block px-2 py-0.5 rounded-md bg-surface-container text-on-surface-variant text-[10.5px] font-semibold mb-1">
+                      <span className={`inline-block px-2 py-0.5 rounded-md bg-surface-container text-on-surface-variant ${fontClasses.meta} font-semibold mb-1`}>
                         {prod.category}
                       </span>
                     )}
-                    <h2 className="text-[17px] sm:text-[18px] font-bold text-on-surface leading-snug">
+                    <h2 className={`${fontClasses.modalTitle} font-bold text-on-surface leading-snug`}>
                       {prod.name}
                     </h2>
                   </div>
                   <div className="text-right shrink-0">
-                    <p className="text-[22px] font-extrabold text-primary tabular-nums leading-none">
+                    <p className={`${fontClasses.modalPrice} font-extrabold text-primary tabular-nums leading-none`}>
                       ฿{prod.sellPriceThb.toLocaleString()}
                     </p>
                     <p
-                      className={`text-[11px] font-bold mt-1 tabular-nums ${
+                      className={`${fontClasses.meta} font-bold mt-1 tabular-nums ${
                         isOut
                           ? "text-error"
                           : effectiveStock <= 5
@@ -2489,22 +2753,22 @@ export function PublicShopOrderView({
       {/* Sticky Bottom Cart Bar */}
       {totalCartItems > 0 && !showCheckout && (
         <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-outline-variant/45 px-4 pt-3 pb-safe-3 shadow-md">
-          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[11.5px] text-on-surface-variant tabular-nums">
+              <p className={`${fontClasses.meta} text-on-surface-variant tabular-nums`}>
                 {t(
                   `เลือกแล้ว ${totalCartItems} ชิ้น (${cart.length} รายการ)`,
                   `已选 ${totalCartItems} 件（${cart.length} 款）`
                 )}
               </p>
-              <p className="text-[18px] font-bold text-primary tabular-nums leading-tight">
+              <p className={`${fontClasses.price} font-bold text-primary tabular-nums leading-tight`}>
                 ฿{totalCartThb.toLocaleString()}
               </p>
             </div>
             <button
               type="button"
               onClick={() => setShowCheckout(true)}
-              className="h-11 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13.5px] font-semibold flex items-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] transition-all shrink-0"
+              className={`h-11 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary ${fontClasses.actionBtn} font-semibold flex items-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] transition-all shrink-0`}
             >
               <span>{t("สรุปตะกร้า & สั่งซื้อ", "去结算下单")}</span>
               <span className="material-symbols-outlined text-[18px]">
@@ -2536,10 +2800,10 @@ export function PublicShopOrderView({
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-[15px] font-bold text-on-surface truncate">
+                  <h2 className={`${fontClasses.sectionHeading} font-bold text-on-surface truncate`}>
                     {t("ตะกร้าสินค้า & ยืนยันสั่งซื้อ", "购物车与确认订单")}
                   </h2>
-                  <p className="text-[11.5px] text-on-surface-variant tabular-nums">
+                  <p className={`${fontClasses.meta} text-on-surface-variant tabular-nums`}>
                     {t(
                       `${totalCartItems} ชิ้น · ยอดรวม ฿${totalCartThb.toLocaleString()}`,
                       `共 ${totalCartItems} 件 · 合计 ฿${totalCartThb.toLocaleString()}`

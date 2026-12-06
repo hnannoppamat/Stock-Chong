@@ -2077,7 +2077,7 @@ export const InventoryView = memo(function InventoryView({
                       </span>
                     )}
 
-                    {/* Crisp 56x56px Rounded Thumbnail (always visible on iPhone, tap to open full-screen viewer) */}
+                    {/* Crisp 80x80px Rounded Thumbnail (always visible on iPhone, tap to open full-screen viewer) */}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -2088,7 +2088,7 @@ export const InventoryView = memo(function InventoryView({
                       }}
                       aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
                       title={prodImg.src ? "แตะเพื่อซูมดูรูปชัด" : product.name}
-                      className={`relative w-14 h-14 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/35 shrink-0 focus:outline-none focus:ring-2 focus:ring-primary/50 ${
+                      className={`relative w-20 h-20 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/35 shrink-0 focus:outline-none focus:ring-2 focus:ring-primary/50 ${
                         !moveMode && prodImg.src ? "cursor-zoom-in" : "cursor-pointer"
                       }`}
                     >
@@ -2103,9 +2103,9 @@ export const InventoryView = memo(function InventoryView({
                       {!moveMode && prodImg.src && (
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/60 text-white flex items-center justify-center"
+                          className="pointer-events-none absolute bottom-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center"
                         >
-                          <span className="material-symbols-outlined text-[11px]">
+                          <span className="material-symbols-outlined text-[13px]">
                             zoom_in
                           </span>
                         </span>
@@ -2114,7 +2114,7 @@ export const InventoryView = memo(function InventoryView({
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-[13.5px] font-semibold text-on-surface leading-snug line-clamp-2 min-w-0">
+                        <p className="text-[12px] font-semibold text-on-surface leading-snug line-clamp-2 min-w-0">
                           {renderHighlightedText(product.name, deferredSearchQuery)}
                         </p>
                         <span className="text-[14px] font-bold text-primary tabular-nums shrink-0">
@@ -2293,7 +2293,7 @@ export const InventoryView = memo(function InventoryView({
                                 }}
                                 aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
                                 title="แตะเพื่อซูมดูรูปชัด"
-                                className="relative w-12 h-12 rounded-lg overflow-hidden bg-surface-container border border-outline-variant/30 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-primary/50"
+                                className="relative w-16 h-16 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/30 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-primary/50"
                               >
                                 <ResilientImage
                                   src={prodImg.src}
@@ -2306,7 +2306,7 @@ export const InventoryView = memo(function InventoryView({
                             );
                           })()}
                           <div className="min-w-0">
-                            <p className="font-semibold text-on-surface truncate max-w-[240px]">
+                            <p className="text-[12px] font-semibold text-on-surface truncate max-w-[240px]">
                               {renderHighlightedText(product.name, deferredSearchQuery)}
                             </p>
                             <p className="text-[11px] text-on-surface-variant tabular-nums">
@@ -2456,9 +2456,9 @@ export const InventoryView = memo(function InventoryView({
           )}
         </div>
       ) : (
-        /* Square Product Tile Cards Grid View (Continuous Infinite Scroll) */
+        /* Large Product Tile Cards Grid View (Continuous Infinite Scroll) */
         <div className="flex flex-col gap-3 w-full">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 w-full">
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4 w-full">
           {visibleProducts.map((product, productIdx) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
@@ -2485,9 +2485,9 @@ export const InventoryView = memo(function InventoryView({
                         : "border border-outline-variant/40 hover:border-primary/40 hover:shadow-sm"
                 }`}
               >
-                {/* Square Image Box (tap to zoom 1600px full-screen lightbox) */}
+                {/* Large Portrait Image Box (tap to zoom 1600px full-screen lightbox) */}
                 <div
-                  className={`relative aspect-square w-full bg-surface-container overflow-hidden ${
+                  className={`relative aspect-[5/6] w-full bg-surface-container overflow-hidden ${
                     !moveMode ? "cursor-zoom-in" : ""
                   }`}
                   onClick={(e) => {
@@ -2582,7 +2582,7 @@ export const InventoryView = memo(function InventoryView({
                 {/* Compact Info & Actions */}
                 <div className="p-2.5 flex flex-col gap-1.5 flex-1">
                   <div className="min-w-0">
-                    <h3 className="text-[13px] font-semibold text-on-surface line-clamp-1 leading-snug">
+                    <h3 className="text-[11.5px] sm:text-[12px] font-semibold text-on-surface line-clamp-2 leading-snug">
                       {renderHighlightedText(product.name, deferredSearchQuery)}
                     </h3>
                     <p className="text-[10.5px] text-on-surface-variant tabular-nums truncate mt-0.5">
