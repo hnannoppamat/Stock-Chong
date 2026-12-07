@@ -15,7 +15,12 @@ export type ProductOrigin = "cn" | "th";
 
 export type OrderChannel = "Shopee" | "TikTok Shop" | "Line OA" | "หน้าร้าน";
 
-export type OrderStatus = "pending" | "packing" | "ready_to_ship" | "shipped";
+export type OrderStatus =
+  | "pending"
+  | "packing"
+  | "ready_to_ship"
+  | "shipping"
+  | "shipped";
 
 export type OrdersTab = OrderStatus | "weekly_chart";
 
@@ -107,7 +112,7 @@ export interface ProductItem {
   usageStyle?: string;
   targetGender?: string;
   searchTags?: string;
-  restockStatus?: "waiting_restock";
+  restockStatus?: "waiting_restock" | "no_restock";
   addedBy?: string;
   updatedAt: string;
 }
@@ -120,6 +125,7 @@ export interface OrderItem {
   unitPriceThb: number;
   picked: boolean;
   pickedQuantity?: number;
+  returnedQuantity?: number;
   outOfStock?: boolean;
   imageUrl?: string;
   colorName?: string;
@@ -147,6 +153,11 @@ export interface Order {
   cashReceivedThb?: number;
   deliveryNote?: string;
   deliveryConfirmedAt?: string;
+  createdBy?: string;
+  packedBy?: string;
+  readyBy?: string;
+  shippedBy?: string;
+  deliveryConfirmedBy?: string;
   shareToken?: string;
   items: OrderItem[];
 }
@@ -158,6 +169,7 @@ export interface PublicOrderShareItem {
   unitPriceThb: number;
   picked: boolean;
   pickedQuantity?: number;
+  returnedQuantity?: number;
   outOfStock?: boolean;
   imageUrl?: string;
   colorName?: string;
@@ -287,6 +299,59 @@ export interface StockApprovalRequest {
   status: "pending" | "approved" | "rejected";
 }
 
+export type OrderChangeRequestType =
+  | "exchange_same"
+  | "exchange_different"
+  | "return";
+
+export type OrderChangeRequestStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "completed";
+
+export interface OrderChangeRequestItem {
+  itemIndex: number;
+  productId: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  unitPriceThb: number;
+  colorName?: string;
+  colorHex?: string;
+  imageUrl?: string;
+  replacementProductId?: string;
+  replacementProductName?: string;
+  replacementSku?: string;
+  replacementColorName?: string;
+  replacementColorHex?: string;
+  replacementUnitPriceThb?: number;
+  replacementImageUrl?: string;
+}
+
+export interface OrderChangeRequest {
+  id: string;
+  orderId: string;
+  customerName: string;
+  type: OrderChangeRequestType;
+  status: OrderChangeRequestStatus;
+  reason: string;
+  requestedBy: string;
+  createdAt: string;
+  items: OrderChangeRequestItem[];
+  replacementProductId?: string;
+  replacementProductName?: string;
+  replacementSku?: string;
+  replacementColorName?: string;
+  replacementColorHex?: string;
+  replacementUnitPriceThb?: number;
+  replacementImageUrl?: string;
+  resolvedBy?: string;
+  resolvedAtLabel?: string;
+  exchangeDeliveredBy?: string;
+  exchangeDeliveredAtLabel?: string;
+}
+
 export interface AppNotification {
   id: string;
   title: string;
@@ -379,6 +444,34 @@ export interface AttendanceConfig {
   staffProfiles: AttendanceStaffProfile[];
 }
 
+export type ReceiveCountLevel = "all_day" | "many_over_5_sacks" | "few";
+
+export interface DailyWorkReport {
+  receiveAndCount?: {
+    done: boolean;
+    level: ReceiveCountLevel;
+  };
+  arrangeProducts?: {
+    done: boolean;
+    detail: string;
+  };
+  checkStock?: {
+    done: boolean;
+    detail: string;
+  };
+  repairBags?: {
+    done: boolean;
+    quantity: number;
+  };
+  photoOrVideo?: boolean;
+  attachBarcode?: boolean;
+  specialTasks?: {
+    done: boolean;
+    detail: string;
+  };
+  submittedAtLabel?: string;
+}
+
 export interface AttendanceRecord {
   id: string;
   staffId: string;
@@ -398,5 +491,6 @@ export interface AttendanceRecord {
   ratePerMinuteThb: number;
   deductionThb: number;
   note?: string;
+  dailyReport?: DailyWorkReport;
 }
 

@@ -15,7 +15,12 @@ interface OverdueOrdersWidgetProps {
   onOpenShareOrder: (order: Order) => void;
 }
 
-type OverdueStatusFilter = "all" | "pending" | "packing" | "ready_to_ship";
+type OverdueStatusFilter =
+  | "all"
+  | "pending"
+  | "packing"
+  | "ready_to_ship"
+  | "shipping";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -55,7 +60,7 @@ const STATUS_META: Record<
   }
 > = {
   pending: {
-    label: "ออเดอร์ใหม่",
+    label: "รอยืนยันออเดอร์",
     badgeClass: "bg-[#ffe0c2] text-[#9e4200] border border-[#f5b37a]/70",
     icon: "fiber_new",
   },
@@ -68,6 +73,11 @@ const STATUS_META: Record<
     label: "รอจัดส่ง",
     badgeClass: "bg-[#d6ecff] text-[#1755a3] border border-[#8cc5fc]/70",
     icon: "outbox",
+  },
+  shipping: {
+    label: "กำลังจัดส่ง",
+    badgeClass: "bg-[#e0f2fe] text-[#0369a1] border border-[#7dd3fc]/70",
+    icon: "local_shipping",
   },
 };
 
@@ -199,14 +209,16 @@ export function OverdueOrdersWidget({
     let pending = 0;
     let packing = 0;
     let readyToShip = 0;
+    let shipping = 0;
     let totalThb = 0;
     for (const entry of overdueEntries) {
       totalThb += Number(entry.order.totalThb) || 0;
       if (entry.order.status === "pending") pending += 1;
       else if (entry.order.status === "packing") packing += 1;
       else if (entry.order.status === "ready_to_ship") readyToShip += 1;
+      else if (entry.order.status === "shipping") shipping += 1;
     }
-    return { pending, packing, readyToShip, totalThb };
+    return { pending, packing, readyToShip, shipping, totalThb };
   }, [overdueEntries]);
 
   const filteredEntries = useMemo(() => {
@@ -227,7 +239,9 @@ export function OverdueOrdersWidget({
       ? "pending"
       : counts.packing > 0
         ? "packing"
-        : "ready_to_ship";
+        : counts.readyToShip > 0
+          ? "ready_to_ship"
+          : "shipping";
 
   if (overdueEntries.length === 0) {
     return (
@@ -335,7 +349,7 @@ export function OverdueOrdersWidget({
                 : "bg-[#fff2e5] border border-[#ffc394] text-[#9e4200] hover:bg-[#ffe0c2]"
             }`}
           >
-            ออเดอร์ใหม่ ({counts.pending})
+            รอยืนยัน ({counts.pending})
           </button>
         )}
         {counts.packing > 0 && (
@@ -362,6 +376,19 @@ export function OverdueOrdersWidget({
             }`}
           >
             รอจัดส่ง ({counts.readyToShip})
+          </button>
+        )}
+        {counts.shipping > 0 && (
+          <button
+            type="button"
+            onClick={() => setStatusFilter("shipping")}
+            className={`h-8 px-2.5 rounded-lg text-[11.5px] font-bold tabular-nums cursor-pointer transition-colors ${
+              statusFilter === "shipping"
+                ? "bg-[#0369a1] text-white shadow-2xs"
+                : "bg-[#f0f9ff] border border-[#7dd3fc] text-[#0369a1] hover:bg-[#e0f2fe]"
+            }`}
+          >
+            กำลังจัดส่ง ({counts.shipping})
           </button>
         )}
       </div>
@@ -470,9 +497,9 @@ export function OverdueOrdersWidget({
                     className="h-9 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 transition-all whitespace-nowrap flex-1 sm:flex-none justify-center"
                   >
                     <span className="material-symbols-outlined text-[16px]">
-                      inventory_2
+                      check_circle
                     </span>
-                    <span>แพ็คสินค้า</span>
+                    <span>คอนเฟิร์มออเดอร์</span>
                   </button>
                 )}
 
@@ -485,7 +512,7 @@ export function OverdueOrdersWidget({
                     <span className="material-symbols-outlined text-[16px]">
                       outbox
                     </span>
-                    <span>พร้อมจัดส่ง</span>
+                    <span>แพ็คเสร็จ · รอจัดส่ง</span>
                   </button>
                 )}
 
@@ -499,6 +526,19 @@ export function OverdueOrdersWidget({
                       local_shipping
                     </span>
                     <span>ไปหน้าจัดส่ง</span>
+                  </button>
+                )}
+
+                {order.status === "shipping" && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateOrdersWithTab("shipping")}
+                    className="h-9 px-3 rounded-lg bg-[#0369a1] hover:bg-[#075985] text-white text-[12px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 transition-all whitespace-nowrap flex-1 sm:flex-none justify-center"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      photo_camera
+                    </span>
+                    <span>ถ่ายรูปยืนยันส่ง</span>
                   </button>
                 )}
 

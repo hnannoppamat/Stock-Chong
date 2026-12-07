@@ -9,6 +9,11 @@ import {
   clearChunkReloadGuard,
   lazyWithRetry,
 } from "./utils/lazyWithRetry.ts";
+import {
+  cleanUpdateQueryParam,
+  notifyAppUpdateAvailable,
+  registerAppUpdater,
+} from "./utils/appUpdate.ts";
 import { getTrackTokenFromLocation } from "./utils/orderShare";
 import { getShopTokenFromLocation } from "./utils/shopOrderLink";
 import "./index.css";
@@ -121,13 +126,19 @@ if (typeof window !== "undefined") {
     // ignore restricted cache environments
   }
 
+  cleanUpdateQueryParam();
+
   // Only register the Service Worker in production builds so dev/preview Safari sessions
   // never get stuck behind a stale dev SW cache or broken WebSocket interception.
   if (import.meta.env.PROD) {
     try {
-      registerSW({
+      const updateSW = registerSW({
         immediate: true,
+        onNeedRefresh() {
+          notifyAppUpdateAvailable();
+        },
         onRegisteredSW(_swUrl, registration) {
+          registerAppUpdater(registration, updateSW);
           if (registration) {
             void registration.update().catch(() => {});
           }

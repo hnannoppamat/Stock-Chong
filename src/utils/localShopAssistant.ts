@@ -710,7 +710,7 @@ export function runLocalShopAssistant(params: {
         : `พบสินค้าที่เกี่ยวข้อง ${outOfStockStrong.length} รุ่น (${formatSampleNames(
             outOfStockStrong,
             2
-          )}) แต่ตอนนี้หมดชั่วคราวค่ะ แสดงทั้งหมดด้านล่างพร้อมรุ่นใกล้เคียงที่พร้อมส่งอีก ${alts.length} รุ่นนะคะ`;
+          )}) แต่ตอนนี้สินค้าหมดแล้วค่ะ แสดงทั้งหมดด้านล่างพร้อมรุ่นใกล้เคียงที่พร้อมส่งอีก ${alts.length} รุ่นนะคะ`;
   } else {
     // Honest "not found in catalog" + offer closest in-stock alternatives
     const alts = fallbackPool.slice(0, 12);

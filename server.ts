@@ -334,71 +334,10 @@ async function startServer() {
     }
   }
 
-  let imgbbDownUntilMs = 0;
-
-  async function tryUploadToImgbb(
-    buf: Buffer,
-    name: string,
-    mimeType = "image/jpeg"
-  ): Promise<{ url: string; thumbUrl: string } | null> {
-    const apiKey = process.env.IMGBB_API_KEY?.trim();
-    if (!apiKey) return null;
-    if (Date.now() < imgbbDownUntilMs) {
-      return null;
-    }
-    try {
-      const form = new FormData();
-      const blob = new Blob([new Uint8Array(buf)], { type: mimeType });
-      form.append("image", blob, `${name}.jpg`);
-      form.append("name", name);
-      const res = await fetch(
-        `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          body: form,
-          signal: AbortSignal.timeout(3800),
-        }
-      );
-      if (!res.ok) {
-        if (res.status >= 500 || res.status === 429) {
-          imgbbDownUntilMs = Date.now() + 2 * 60_000;
-        }
-        return null;
-      }
-      const json = (await res.json()) as {
-        success?: boolean;
-        data?: {
-          url?: string;
-          display_url?: string;
-          medium?: { url?: string };
-          thumb?: { url?: string };
-        };
-      };
-      const fullUrl = json.data?.url || json.data?.display_url;
-      if (typeof fullUrl === "string" && fullUrl.startsWith("https://")) {
-        imgbbDownUntilMs = 0;
-        const candidateThumb =
-          json.data?.medium?.url || json.data?.thumb?.url || fullUrl;
-        const thumbUrl =
-          typeof candidateThumb === "string" &&
-          candidateThumb.startsWith("https://")
-            ? candidateThumb
-            : fullUrl;
-        return { url: fullUrl, thumbUrl };
-      }
-      return null;
-    } catch {
-      // ImgBB timed out or unreachable — skip ImgBB for 2 minutes so uploads fall back instantly
-      imgbbDownUntilMs = Date.now() + 2 * 60_000;
-      return null;
-    }
-  }
-
   app.get("/api/photos/status", (_req, res) => {
-    const hasImgbb = Boolean(process.env.IMGBB_API_KEY?.trim());
     res.json({
       ready: true,
-      provider: hasImgbb ? "imgbb_cdn" : "server_storage",
+      provider: "cloudinary",
       maxSizeMb: 5,
       acceptedFormats: ["image/jpeg", "image/png", "image/webp", "image/gif"],
     });
@@ -465,22 +404,6 @@ async function startServer() {
 
       const id = `${folder}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
       const filename = `${id}.${detected.ext}`;
-
-      // Try optional permanent CDN first if IMGBB_API_KEY is configured
-      const cdnResult = await tryUploadToImgbb(rawBuffer, id, detected.mimeType);
-      if (cdnResult) {
-        res.status(201).json({
-          ok: true,
-          id,
-          filename,
-          url: cdnResult.url,
-          thumbUrl: cdnResult.thumbUrl,
-          mimeType: detected.mimeType,
-          size: rawBuffer.length,
-          storage: "imgbb_cdn",
-        });
-        return;
-      }
 
       const targetPath = resolveSafePhotoPath(filename);
       if (!targetPath) {
@@ -571,6 +494,7 @@ async function startServer() {
 
   // --- Same-Origin Image Proxy (Hardened allowlist + LRU cache for reliable iPad/iOS Safari loading) ---
   const ALLOWED_PROXY_IMAGE_HOSTS = new Set([
+    "res.cloudinary.com",
     "i.ibb.co",
     "ibb.co",
     "image.ibb.co",
@@ -813,6 +737,7 @@ async function startServer() {
     "pending",
     "packing",
     "ready_to_ship",
+    "shipping",
     "shipped",
   ]);
   const PUBLIC_SHARE_SHIPPING_OPTIONS = new Set([
@@ -849,7 +774,7 @@ async function startServer() {
     storeName: string;
     customerName: string;
     orderType?: "walk_in" | "delivery";
-    status: "pending" | "packing" | "ready_to_ship" | "shipped";
+    status: "pending" | "packing" | "ready_to_ship" | "shipping" | "shipped";
     totalThb: number;
     createdAtLabel: string;
     updatedAtLabel: string;

@@ -72,31 +72,38 @@ export const PUBLIC_STATUS_META: Record<
 > = {
   pending: {
     stepIndex: 0,
-    label: "รับออเดอร์แล้ว (รอดำเนินการ)",
-    shortLabel: "รับออเดอร์",
-    description: "ทางร้านได้รับรายการสั่งซื้อเรียบร้อยแล้ว กำลังรอจัดเตรียมสินค้า",
+    label: "รอยืนยันออเดอร์",
+    shortLabel: "รอยืนยัน",
+    description: "ทางร้านได้รับรายการสั่งซื้อแล้ว กำลังรอพนักงานยืนยันออเดอร์",
     icon: "receipt_long",
   },
   packing: {
     stepIndex: 1,
     label: "กำลังจัดเตรียมและแพ็คสินค้า",
     shortLabel: "กำลังแพ็ค",
-    description: "พนักงานกำลังตรวจเช็กสีและแพ็คสินค้าตามรายการสั่งซื้อ",
+    description: "พนักงานกำลังหยิบสินค้า ตรวจเช็กสี และแพ็คตามรายการสั่งซื้อ",
     icon: "inventory_2",
   },
   ready_to_ship: {
     stepIndex: 2,
     label: "แพ็คเสร็จแล้ว (รอจัดส่ง)",
     shortLabel: "รอจัดส่ง",
-    description: "แพ็คสินค้าเรียบร้อยแล้ว อยู่ระหว่างรอส่งมอบให้ขนส่งหรือรับสินค้า",
+    description: "แพ็คสินค้าเรียบร้อยแล้ว รอเริ่มนำส่งสินค้า",
     icon: "outbox",
   },
-  shipped: {
+  shipping: {
     stepIndex: 3,
+    label: "กำลังจัดส่งสินค้า",
+    shortLabel: "กำลังจัดส่ง",
+    description: "พนักงานอยู่ระหว่างดำเนินการจัดส่งสินค้าให้ลูกค้า",
+    icon: "local_shipping",
+  },
+  shipped: {
+    stepIndex: 4,
     label: "จัดส่งสินค้าเรียบร้อยแล้ว",
     shortLabel: "จัดส่งแล้ว",
-    description: "ทางร้านดำเนินการจัดส่งสินค้าตามช่องทางที่เลือกเรียบร้อยแล้ว",
-    icon: "local_shipping",
+    description: "ทางร้านดำเนินการจัดส่งและถ่ายรูปยืนยันเรียบร้อยแล้ว",
+    icon: "task_alt",
   },
 };
 
@@ -239,7 +246,7 @@ export function buildQuickShareText(
   const statusInfo = PUBLIC_STATUS_META[order.status];
   const stepNum = statusInfo.stepIndex + 1;
   return [
-    `ออเดอร์ของ${ownerLabel} (#${order.id}) · ขั้นตอน ${stepNum}/4 ${statusInfo.shortLabel} · ฿${order.totalThb.toLocaleString()}`,
+    `ออเดอร์ของ${ownerLabel} (#${order.id}) · ขั้นตอน ${stepNum}/5 ${statusInfo.shortLabel} · ฿${order.totalThb.toLocaleString()}`,
     shareUrl,
   ].join("\n");
 }
@@ -280,7 +287,7 @@ export function buildOrderSummaryText(
     const colorPart = item.colorName ? ` (สี${item.colorName})` : "";
     const lineTotal = item.quantity * item.unitPriceThb;
     let pickTag = "";
-    if (order.status === "pending" || order.status === "packing") {
+    if (order.status === "packing") {
       const pickedQty = getItemPickedQty(item);
       if (item.outOfStock) {
         pickTag = " [สินค้าหมด]";
@@ -289,7 +296,7 @@ export function buildOrderSummaryText(
       } else if (pickedQty > 0) {
         pickTag = ` [หยิบแล้ว ${pickedQty}/${item.quantity}]`;
       } else {
-        pickTag = " [ยังไม่หยิบ]";
+        pickTag = " [รอหยิบ]";
       }
     }
     return `${idx + 1}. ${item.name}${colorPart} x${item.quantity} = ฿${lineTotal.toLocaleString()}${pickTag}`;
@@ -298,13 +305,13 @@ export function buildOrderSummaryText(
   const lines: string[] = [
     `ออเดอร์ของ${ownerLabel} (#${order.id})`,
     `ร้าน: ${cleanStore}`,
-    `ขั้นตอนปัจจุบัน (${stepNum}/4): ${statusInfo.label}`,
+    `ขั้นตอนปัจจุบัน (${stepNum}/5): ${statusInfo.label}`,
   ];
 
-  if (order.status === "pending" || order.status === "packing") {
+  if (order.status === "packing") {
     lines.push(
       `ความคืบหน้าการจัดของ: หยิบแล้ว ${pickedItemsCount}/${order.items.length} รายการ${
-        unpickedItemsCount > 0 ? ` (ยังไม่หยิบ ${unpickedItemsCount} รายการ)` : " (ครบแล้ว)"
+        unpickedItemsCount > 0 ? ` (รอหยิบ ${unpickedItemsCount} รายการ)` : " (ครบแล้ว)"
       }`
     );
   }

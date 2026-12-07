@@ -31,16 +31,20 @@ const STATUS_META: Record<
   { label: string; className: string }
 > = {
   pending: {
-    label: "รอแพ็ค",
+    label: "รอยืนยัน",
     className: "bg-secondary-container text-on-secondary-container",
   },
   packing: {
     label: "กำลังแพ็ค",
-    className: "bg-primary-fixed text-on-primary-fixed",
+    className: "bg-amber-100 text-amber-900",
   },
   ready_to_ship: {
     label: "รอจัดส่ง",
-    className: "bg-tertiary-fixed text-on-tertiary-fixed",
+    className: "bg-primary-fixed text-on-primary-fixed",
+  },
+  shipping: {
+    label: "กำลังจัดส่ง",
+    className: "bg-sky-100 text-sky-900",
   },
   shipped: {
     label: "จัดส่งแล้ว",

@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Customer,
   OrderFulfillmentType,
@@ -19,6 +19,7 @@ import { CREATE_ORDER_PRODUCTS_PER_PAGE, PRESET_COLORS } from "./modalConstants"
 interface CreateOrderModalProps {
   products: ProductItem[];
   customers: Customer[];
+  staffNames?: string[];
   initialCustomer?: Customer | null;
   initialProduct?: ProductItem | null;
   onClose: () => void;
@@ -26,18 +27,23 @@ interface CreateOrderModalProps {
     customerName: string,
     items: OrderItem[],
     orderType: OrderFulfillmentType,
-    customerId?: string
+    customerId?: string,
+    createdBy?: string
   ) => void;
 }
 
 export function CreateOrderModal({
   products,
   customers,
+  staffNames = [],
   initialCustomer,
   initialProduct,
   onClose,
   onCreateOrder,
 }: CreateOrderModalProps) {
+  const createdByInputRef = useRef<HTMLInputElement>(null);
+  const [createdBy, setCreatedBy] = useState("");
+  const [createdByError, setCreatedByError] = useState("");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
     initialCustomer?.id || null
   );
@@ -233,6 +239,16 @@ export function CreateOrderModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (draftItems.length === 0) return;
+    const cleanCreatedBy = createdBy.trim().slice(0, 80);
+    if (!cleanCreatedBy) {
+      setCreatedByError("กรุณากรอกชื่อพนักงานผู้สร้างออเดอร์ทุกครั้ง");
+      createdByInputRef.current?.focus();
+      createdByInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      return;
+    }
     const cleanName =
       customerName.trim() ||
       (orderType === "walk_in" ? "ลูกค้า Walk-in" : "ลูกค้าจัดส่ง");
@@ -241,7 +257,13 @@ export function CreateOrderModal({
       selectedCustomer.name.trim().toLowerCase() === cleanName.toLowerCase()
         ? selectedCustomer.id
         : undefined;
-    onCreateOrder(cleanName, draftItems, orderType, verifiedCustomerId);
+    onCreateOrder(
+      cleanName,
+      draftItems,
+      orderType,
+      verifiedCustomerId,
+      cleanCreatedBy
+    );
     onClose();
   };
 
@@ -292,6 +314,77 @@ export function CreateOrderModal({
           onSubmit={handleSubmit}
           className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-4"
         >
+          {/* Required Staff Name (must be entered on every order creation) */}
+          <div
+            className={`rounded-xl p-3 border flex flex-col gap-2 ${
+              createdByError
+                ? "bg-error-container/25 border-error/60"
+                : "bg-primary-fixed/25 border-primary/30"
+            }`}
+          >
+            <label
+              htmlFor="create-order-staff-name"
+              className="text-[12px] font-semibold text-on-surface flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px] text-primary">
+                badge
+              </span>
+              <span>
+                ชื่อพนักงานผู้สร้างออเดอร์ <span className="text-error">*</span>
+              </span>
+            </label>
+            {staffNames.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {staffNames.map((sName) => {
+                  const active =
+                    createdBy.trim().toLowerCase() === sName.toLowerCase();
+                  return (
+                    <button
+                      key={sName}
+                      type="button"
+                      onClick={() => {
+                        setCreatedBy(sName);
+                        if (createdByError) setCreatedByError("");
+                      }}
+                      className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-primary text-on-primary border-primary"
+                          : "bg-surface-container-lowest text-on-surface border-outline-variant/50 hover:border-primary/50"
+                      }`}
+                    >
+                      {sName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <input
+              id="create-order-staff-name"
+              ref={createdByInputRef}
+              type="text"
+              maxLength={80}
+              value={createdBy}
+              onChange={(e) => {
+                setCreatedBy(e.target.value);
+                if (createdByError) setCreatedByError("");
+              }}
+              placeholder="กรอกชื่อพนักงานทุกครั้ง เช่น น้องแพร, พี่แอน"
+              className={`w-full h-10 px-3 rounded-lg bg-surface-container-lowest border text-[13.5px] text-on-surface placeholder:text-on-surface-variant/65 focus:outline-none ${
+                createdByError
+                  ? "border-error focus:border-error"
+                  : "border-outline-variant/50 focus:border-primary"
+              }`}
+            />
+            {createdByError && (
+              <p className="text-[11.5px] font-medium text-error flex items-center gap-1">
+                <span className="material-symbols-outlined text-[15px]">
+                  error
+                </span>
+                <span>{createdByError}</span>
+              </p>
+            )}
+          </div>
+
           {/* Order Type Selector: Walk-in vs ส่งของ */}
           <div>
             <span className="block text-[12px] font-semibold text-on-surface mb-1.5">

@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
-import { RoleMode, StockApprovalRequest } from "../types";
+import { OrderChangeRequest, RoleMode, StockApprovalRequest } from "../types";
 import { getThumbnailImageUrl, uploadPhoto } from "../utils/image";
 
 interface SettingsViewProps {
@@ -27,6 +27,9 @@ interface SettingsViewProps {
   onApproveStockRequest: (reqId: string, approved: boolean) => void;
   onDeleteApprovalRequest: (reqId: string) => void;
   onClearAllApprovals: () => void;
+  orderChangeRequests?: OrderChangeRequest[];
+  onApproveOrderChangeRequest?: (reqId: string, approved: boolean) => void;
+  onDeleteOrderChangeRequest?: (reqId: string) => void;
   cloudStatus: "connected" | "connecting" | "local";
   cloudUserEmail?: string | null;
   cloudUserName?: string | null;
@@ -35,6 +38,10 @@ interface SettingsViewProps {
   onRefreshCloudData: () => void;
   onSyncAllToCloud: () => void;
   onClearCache: () => Promise<void>;
+  updateAvailable?: boolean;
+  isCheckingUpdate?: boolean;
+  isUpdatingApp?: boolean;
+  onCheckAndUpdateApp?: () => Promise<void>;
   onChangeLoginPassword: (
     currentPassword: string,
     newPassword: string
@@ -88,6 +95,9 @@ export function SettingsView({
   onApproveStockRequest,
   onDeleteApprovalRequest,
   onClearAllApprovals,
+  orderChangeRequests = [],
+  onApproveOrderChangeRequest,
+  onDeleteOrderChangeRequest,
   cloudStatus,
   cloudUserEmail,
   cloudUserName,
@@ -96,6 +106,10 @@ export function SettingsView({
   onRefreshCloudData,
   onSyncAllToCloud,
   onClearCache,
+  updateAvailable = false,
+  isCheckingUpdate = false,
+  isUpdatingApp = false,
+  onCheckAndUpdateApp,
   onChangeLoginPassword,
   onDisconnectCloud,
   onSwitchToStaff,
@@ -399,6 +413,182 @@ export function SettingsView({
                 </div>
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* Order Exchange & Return Approval Requests */}
+      {orderChangeRequests.length > 0 && (
+        <section className="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[18px]">
+                  autorenew
+                </span>
+              </span>
+              <div>
+                <h2 className="text-[15px] font-bold text-on-surface">
+                  คำขออนุมัติเปลี่ยน / คืนสินค้า (
+                  {orderChangeRequests.filter((r) => r.status === "pending").length}{" "}
+                  รอตรวจ)
+                </h2>
+                <p className="text-[11.5px] text-on-surface-variant">
+                  {isOwner
+                    ? "ตรวจสอบเหตุผลและกดอนุมัติหรือปฏิเสธคำขอเปลี่ยน/คืนสินค้าได้ที่นี่"
+                    : "สลับเป็นโหมดเจ้าของร้านด้านบนเพื่ออนุมัติคำขอ"}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="divide-y divide-outline-variant/30">
+            {orderChangeRequests.slice(0, 30).map((req) => {
+              const typeLabel =
+                req.type === "return"
+                  ? "คืนสินค้าเข้าคลัง"
+                  : req.type === "exchange_different"
+                    ? "เปลี่ยนรหัสสินค้าในบิล"
+                    : "เปลี่ยนสินค้ารหัสเดิม (ใบเดิม)";
+              return (
+                <div
+                  key={req.id}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                          req.type === "return"
+                            ? "bg-error-container text-error"
+                            : req.type === "exchange_different"
+                              ? "bg-primary-fixed text-on-primary-fixed"
+                              : "bg-amber-100 text-amber-900"
+                        }`}
+                      >
+                        {typeLabel}
+                      </span>
+                      <span className="text-[13px] font-bold text-on-surface">
+                        #{req.orderId} · {req.customerName}
+                      </span>
+                      {req.items.length > 1 && (
+                        <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums">
+                          · {req.items.length} รายการ
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[12px] text-on-surface space-y-0.5">
+                      {req.items.map((it, itemIdx) => {
+                        const repSku =
+                          it.replacementSku ||
+                          (req.items.length === 1
+                            ? req.replacementSku
+                            : undefined);
+                        const repName =
+                          it.replacementProductName ||
+                          (req.items.length === 1
+                            ? req.replacementProductName
+                            : undefined);
+                        const repColor = it.replacementSku
+                          ? it.replacementColorName
+                          : req.items.length === 1
+                            ? req.replacementColorName
+                            : undefined;
+                        return (
+                          <p key={`${it.productId}-${it.itemIndex}-${itemIdx}`}>
+                            {itemIdx === 0 && req.items.length === 1
+                              ? "สินค้า: "
+                              : `${itemIdx + 1}. `}
+                            <strong>
+                              {it.name} ({it.sku}
+                              {it.colorName ? ` · ${it.colorName}` : ""}) ×
+                              {it.quantity}
+                            </strong>
+                            {req.type === "exchange_different" && repSku && (
+                              <>
+                                {" → "}
+                                <strong className="text-primary">
+                                  {repName} ({repSku}
+                                  {repColor ? ` · ${repColor}` : ""})
+                                </strong>
+                              </>
+                            )}
+                          </p>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[12px] text-on-surface-variant">
+                      เหตุผล: <span className="text-on-surface">{req.reason}</span>
+                    </p>
+                    <p className="text-[11px] text-on-surface-variant/85">
+                      แจ้งโดย {req.requestedBy} · {req.createdAt}
+                      {req.resolvedBy ? ` · ตรวจโดย ${req.resolvedBy}` : ""}
+                      {req.exchangeDeliveredBy
+                        ? ` · ส่งเปลี่ยนโดย ${req.exchangeDeliveredBy}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {req.status === "pending" &&
+                    isOwner &&
+                    onApproveOrderChangeRequest ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onApproveOrderChangeRequest(req.id, true)}
+                          className="h-9 px-3 rounded-lg bg-secondary text-on-secondary text-[12px] font-bold cursor-pointer"
+                        >
+                          อนุมัติ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onApproveOrderChangeRequest(req.id, false)}
+                          className="h-9 px-3 rounded-lg bg-error-container text-error text-[12px] font-bold cursor-pointer"
+                        >
+                          ปฏิเสธ
+                        </button>
+                      </>
+                    ) : (
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                          req.status === "completed" ||
+                          (req.status === "approved" && req.type === "return")
+                            ? "bg-secondary-container text-on-secondary-container"
+                            : req.status === "approved"
+                              ? "bg-sky-100 text-sky-900"
+                              : req.status === "rejected"
+                                ? "bg-error-container text-error"
+                                : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {req.status === "completed"
+                          ? "ส่งเปลี่ยนเสร็จแล้ว"
+                          : req.status === "approved" && req.type === "return"
+                            ? "อนุมัติแล้ว (คืนเข้าคลัง)"
+                            : req.status === "approved"
+                              ? "อนุมัติแล้ว (รอส่งเปลี่ยน)"
+                              : req.status === "rejected"
+                                ? "ปฏิเสธแล้ว"
+                                : "รอเจ้าของร้าน"}
+                      </span>
+                    )}
+                    {isOwner && onDeleteOrderChangeRequest && (
+                      <button
+                        type="button"
+                        aria-label="ลบคำขอเปลี่ยน/คืนสินค้า"
+                        onClick={() => onDeleteOrderChangeRequest(req.id)}
+                        className="w-9 h-9 rounded-lg bg-surface-container-low hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">
+                          delete
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -994,6 +1184,42 @@ export function SettingsView({
               </span>
               <span>
                 {isImportingJson ? "กำลังนำเข้า..." : "นำเข้าข้อมูลจากไฟล์ JSON"}
+              </span>
+            </button>
+          )}
+
+          {onCheckAndUpdateApp && (
+            <button
+              type="button"
+              disabled={isCheckingUpdate || isUpdatingApp}
+              onClick={() => void onCheckAndUpdateApp()}
+              className={`h-11 px-4 rounded-xl font-bold text-[13px] flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60 ${
+                updateAvailable
+                  ? "bg-primary text-on-primary hover:bg-primary/90"
+                  : "bg-surface-container-low hover:bg-surface-container border border-outline-variant/60 text-on-surface"
+              }`}
+            >
+              <span
+                className={`material-symbols-outlined text-[18px] ${
+                  isCheckingUpdate || isUpdatingApp
+                    ? "animate-spin"
+                    : updateAvailable
+                      ? ""
+                      : "text-primary"
+                }`}
+              >
+                {isCheckingUpdate || isUpdatingApp
+                  ? "progress_activity"
+                  : "refresh"}
+              </span>
+              <span>
+                {isUpdatingApp
+                  ? "กำลังอัปเดตแอพ..."
+                  : isCheckingUpdate
+                    ? "กำลังตรวจสอบเวอร์ชัน..."
+                    : updateAvailable
+                      ? "พบเวอร์ชันใหม่ · แตะเพื่ออัปเดต"
+                      : "ตรวจสอบและอัปเดตแอพ"}
               </span>
             </button>
           )}

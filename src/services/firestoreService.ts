@@ -35,10 +35,15 @@ import {
   AttendanceStaffProfile,
   CourierName,
   Customer,
+  DailyWorkReport,
   DeliveryConfirmationMethod,
   IncomingShopOrder,
   IncomingShopOrderItem,
   Order,
+  OrderChangeRequest,
+  OrderChangeRequestItem,
+  OrderChangeRequestStatus,
+  OrderChangeRequestType,
   OrderFulfillmentType,
   OrderItem,
   OrderStatus,
@@ -233,8 +238,11 @@ function buildProductPayload(uid: string, prod: Omit<ProductItem, "id" | "update
   if (typeof prod.searchTags === "string" && prod.searchTags.trim()) {
     payload.searchTags = prod.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX);
   }
-  if (prod.restockStatus === "waiting_restock") {
-    payload.restockStatus = "waiting_restock";
+  if (
+    prod.restockStatus === "waiting_restock" ||
+    prod.restockStatus === "no_restock"
+  ) {
+    payload.restockStatus = prod.restockStatus;
   }
   if (typeof prod.addedBy === "string" && prod.addedBy.trim()) {
     payload.addedBy = prod.addedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
@@ -254,6 +262,17 @@ function sanitizeOrderItems(items: OrderItem[]): OrderItem[] {
     };
     if (typeof item.pickedQuantity === "number" && Number.isFinite(item.pickedQuantity)) {
       clean.pickedQuantity = clampNumber(Math.round(item.pickedQuantity), 0, clean.quantity);
+    }
+    if (
+      typeof item.returnedQuantity === "number" &&
+      Number.isFinite(item.returnedQuantity) &&
+      item.returnedQuantity > 0
+    ) {
+      clean.returnedQuantity = clampNumber(
+        Math.round(item.returnedQuantity),
+        0,
+        clean.quantity
+      );
     }
     if (item.outOfStock === true) {
       clean.outOfStock = true;
@@ -797,6 +816,238 @@ export async function fetchApprovalsOnce(
   }
 }
 
+function sanitizeOrderChangeItems(
+  items: OrderChangeRequestItem[]
+): OrderChangeRequestItem[] {
+  return items.slice(0, LIMITS.ORDER_ITEMS_MAX).map((item) => {
+    const clean: OrderChangeRequestItem = {
+      itemIndex: Math.max(0, Math.round(Number(item.itemIndex) || 0)),
+      productId: sanitizeDocId(item.productId),
+      name: clampString(item.name, LIMITS.PRODUCT_NAME_MAX),
+      sku: clampString(item.sku, LIMITS.SKU_MAX),
+      quantity: clampNumber(Math.round(Number(item.quantity) || 1), 1, 100000),
+      unitPriceThb: clampNumber(Number(item.unitPriceThb) || 0, 0, 10000000),
+    };
+    if (typeof item.colorName === "string" && item.colorName.trim()) {
+      clean.colorName = item.colorName.trim().slice(0, 40);
+    }
+    if (typeof item.colorHex === "string" && item.colorHex.trim()) {
+      clean.colorHex = item.colorHex.trim().slice(0, 16);
+    }
+    const safeImg = sanitizeFirestoreImageUrl(item.imageUrl);
+    if (safeImg && safeImg.length <= 4000) {
+      clean.imageUrl = safeImg;
+    }
+    if (
+      typeof item.replacementProductId === "string" &&
+      item.replacementProductId.trim()
+    ) {
+      clean.replacementProductId = sanitizeDocId(item.replacementProductId);
+    }
+    if (
+      typeof item.replacementProductName === "string" &&
+      item.replacementProductName.trim()
+    ) {
+      clean.replacementProductName = clampString(
+        item.replacementProductName,
+        LIMITS.PRODUCT_NAME_MAX
+      );
+    }
+    if (typeof item.replacementSku === "string" && item.replacementSku.trim()) {
+      clean.replacementSku = clampString(item.replacementSku, LIMITS.SKU_MAX);
+    }
+    if (
+      typeof item.replacementColorName === "string" &&
+      item.replacementColorName.trim()
+    ) {
+      clean.replacementColorName = item.replacementColorName.trim().slice(0, 40);
+    }
+    if (
+      typeof item.replacementColorHex === "string" &&
+      item.replacementColorHex.trim()
+    ) {
+      clean.replacementColorHex = item.replacementColorHex.trim().slice(0, 16);
+    }
+    if (
+      typeof item.replacementUnitPriceThb === "number" &&
+      Number.isFinite(item.replacementUnitPriceThb)
+    ) {
+      clean.replacementUnitPriceThb = clampNumber(
+        item.replacementUnitPriceThb,
+        0,
+        10000000
+      );
+    }
+    const safeRepImg = sanitizeFirestoreImageUrl(item.replacementImageUrl);
+    if (safeRepImg && safeRepImg.length <= 4000) {
+      clean.replacementImageUrl = safeRepImg;
+    }
+    return clean;
+  });
+}
+
+export async function fetchOrderChangeRequestsOnce(
+  uid: string,
+  maxItems = 150
+): Promise<OrderChangeRequest[]> {
+  const path = `users/${uid}/orderChangeRequests`;
+  const q = query(
+    collection(db, "users", uid, "orderChangeRequests"),
+    where("ownerUid", "==", uid),
+    limit(maxItems)
+  );
+  try {
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const data = d.data();
+        const createdMillis =
+          data.createdAt && typeof data.createdAt.toMillis === "function"
+            ? data.createdAt.toMillis()
+            : 0;
+        const rawType = String(data.type || "exchange_same");
+        const safeType: OrderChangeRequestType =
+          rawType === "exchange_different" || rawType === "return"
+            ? rawType
+            : "exchange_same";
+        const rawStatus = String(data.status || "pending");
+        const safeStatus: OrderChangeRequestStatus =
+          rawStatus === "approved" ||
+          rawStatus === "rejected" ||
+          rawStatus === "completed"
+            ? rawStatus
+            : "pending";
+        const parsedItems: OrderChangeRequestItem[] = Array.isArray(data.items)
+          ? (data.items as Array<Record<string, unknown>>)
+              .slice(0, LIMITS.ORDER_ITEMS_MAX)
+              .map((it) => ({
+                itemIndex: Math.max(0, Math.round(Number(it.itemIndex ?? 0))),
+                productId: String(it.productId || ""),
+                name: String(it.name || ""),
+                sku: String(it.sku || ""),
+                quantity: Math.max(1, Math.round(Number(it.quantity ?? 1))),
+                unitPriceThb: Number(it.unitPriceThb ?? 0),
+                colorName:
+                  typeof it.colorName === "string" && it.colorName.trim()
+                    ? it.colorName.trim()
+                    : undefined,
+                colorHex:
+                  typeof it.colorHex === "string" && it.colorHex.trim()
+                    ? it.colorHex.trim()
+                    : undefined,
+                imageUrl:
+                  typeof it.imageUrl === "string" && it.imageUrl.trim()
+                    ? it.imageUrl.trim()
+                    : undefined,
+                replacementProductId:
+                  typeof it.replacementProductId === "string" &&
+                  it.replacementProductId.trim()
+                    ? it.replacementProductId.trim()
+                    : undefined,
+                replacementProductName:
+                  typeof it.replacementProductName === "string" &&
+                  it.replacementProductName.trim()
+                    ? it.replacementProductName.trim()
+                    : undefined,
+                replacementSku:
+                  typeof it.replacementSku === "string" &&
+                  it.replacementSku.trim()
+                    ? it.replacementSku.trim()
+                    : undefined,
+                replacementColorName:
+                  typeof it.replacementColorName === "string" &&
+                  it.replacementColorName.trim()
+                    ? it.replacementColorName.trim()
+                    : undefined,
+                replacementColorHex:
+                  typeof it.replacementColorHex === "string" &&
+                  it.replacementColorHex.trim()
+                    ? it.replacementColorHex.trim()
+                    : undefined,
+                replacementUnitPriceThb:
+                  typeof it.replacementUnitPriceThb === "number"
+                    ? it.replacementUnitPriceThb
+                    : undefined,
+                replacementImageUrl:
+                  typeof it.replacementImageUrl === "string" &&
+                  it.replacementImageUrl.trim()
+                    ? it.replacementImageUrl.trim()
+                    : undefined,
+              }))
+          : [];
+        const req: OrderChangeRequest = {
+          id: d.id,
+          orderId: String(data.orderId || ""),
+          customerName: String(data.customerName || "ลูกค้า"),
+          type: safeType,
+          status: safeStatus,
+          reason: String(data.reason || ""),
+          requestedBy: String(data.requestedBy || "พนักงานหน้าร้าน"),
+          createdAt: String(data.createdAtLabel || "วันนี้"),
+          items: parsedItems,
+          replacementProductId:
+            typeof data.replacementProductId === "string" &&
+            data.replacementProductId.trim()
+              ? data.replacementProductId
+              : undefined,
+          replacementProductName:
+            typeof data.replacementProductName === "string" &&
+            data.replacementProductName.trim()
+              ? data.replacementProductName
+              : undefined,
+          replacementSku:
+            typeof data.replacementSku === "string" && data.replacementSku.trim()
+              ? data.replacementSku
+              : undefined,
+          replacementColorName:
+            typeof data.replacementColorName === "string" &&
+            data.replacementColorName.trim()
+              ? data.replacementColorName
+              : undefined,
+          replacementColorHex:
+            typeof data.replacementColorHex === "string" &&
+            data.replacementColorHex.trim()
+              ? data.replacementColorHex
+              : undefined,
+          replacementUnitPriceThb:
+            typeof data.replacementUnitPriceThb === "number"
+              ? data.replacementUnitPriceThb
+              : undefined,
+          replacementImageUrl:
+            typeof data.replacementImageUrl === "string" &&
+            data.replacementImageUrl.trim()
+              ? data.replacementImageUrl
+              : undefined,
+          resolvedBy:
+            typeof data.resolvedBy === "string" && data.resolvedBy.trim()
+              ? data.resolvedBy
+              : undefined,
+          resolvedAtLabel:
+            typeof data.resolvedAtLabel === "string" &&
+            data.resolvedAtLabel.trim()
+              ? data.resolvedAtLabel
+              : undefined,
+          exchangeDeliveredBy:
+            typeof data.exchangeDeliveredBy === "string" &&
+            data.exchangeDeliveredBy.trim()
+              ? data.exchangeDeliveredBy
+              : undefined,
+          exchangeDeliveredAtLabel:
+            typeof data.exchangeDeliveredAtLabel === "string" &&
+            data.exchangeDeliveredAtLabel.trim()
+              ? data.exchangeDeliveredAtLabel
+              : undefined,
+        };
+        return { _sort: createdMillis, req };
+      })
+      .sort((a, b) => b._sort - a._sort)
+      .map((entry) => entry.req);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
 export async function fetchNotificationsOnce(
   uid: string,
   maxItems = 50
@@ -968,8 +1219,9 @@ export function subscribeProducts(
               ? data.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX)
               : undefined,
           restockStatus:
-            data.restockStatus === "waiting_restock"
-              ? "waiting_restock"
+            data.restockStatus === "waiting_restock" ||
+            data.restockStatus === "no_restock"
+              ? data.restockStatus
               : undefined,
           addedBy:
             typeof data.addedBy === "string" && data.addedBy.trim()
@@ -1045,6 +1297,27 @@ export function subscribeOrders(
             deliveryConfirmedAt:
               typeof data.deliveryConfirmedAt === "string"
                 ? data.deliveryConfirmedAt
+                : undefined,
+            createdBy:
+              typeof data.createdBy === "string" && data.createdBy.trim()
+                ? data.createdBy.trim()
+                : undefined,
+            packedBy:
+              typeof data.packedBy === "string" && data.packedBy.trim()
+                ? data.packedBy.trim()
+                : undefined,
+            readyBy:
+              typeof data.readyBy === "string" && data.readyBy.trim()
+                ? data.readyBy.trim()
+                : undefined,
+            shippedBy:
+              typeof data.shippedBy === "string" && data.shippedBy.trim()
+                ? data.shippedBy.trim()
+                : undefined,
+            deliveryConfirmedBy:
+              typeof data.deliveryConfirmedBy === "string" &&
+              data.deliveryConfirmedBy.trim()
+                ? data.deliveryConfirmedBy.trim()
                 : undefined,
             shareToken: isValidShareToken(data.shareToken)
               ? data.shareToken
@@ -1251,7 +1524,7 @@ export async function updateProductDoc(
     usageStyle: string;
     targetGender: string;
     searchTags: string;
-    restockStatus: "waiting_restock" | "";
+    restockStatus: "waiting_restock" | "no_restock" | "";
     addedBy: string;
     updatedAtLabel: string;
   }>
@@ -1302,8 +1575,9 @@ export async function updateProductDoc(
   }
   if (updates.restockStatus !== undefined) {
     clean.restockStatus =
-      updates.restockStatus === "waiting_restock"
-        ? "waiting_restock"
+      updates.restockStatus === "waiting_restock" ||
+      updates.restockStatus === "no_restock"
+        ? updates.restockStatus
         : deleteField();
   }
   if (updates.addedBy !== undefined && updates.addedBy.trim()) {
@@ -1347,6 +1621,10 @@ export async function createOrderDoc(uid: string, order: Order) {
     status: order.status,
     totalThb: clampNumber(order.totalThb, 0, 10000000),
     createdAtLabel: clampString(order.createdAt, LIMITS.LABEL_MAX),
+    createdBy:
+      typeof order.createdBy === "string" && order.createdBy.trim()
+        ? order.createdBy.trim().slice(0, LIMITS.OWNER_NAME_MAX)
+        : undefined,
     shareToken: isValidShareToken(order.shareToken) ? order.shareToken : undefined,
     items: sanitizeOrderItems(order.items),
     createdAt: serverTimestamp(),
@@ -1384,29 +1662,98 @@ export async function updateOrderItemsDoc(
 export async function packOrderDoc(
   uid: string,
   orderId: string,
-  items: OrderItem[]
+  items?: OrderItem[],
+  packedBy?: string
 ) {
   const id = sanitizeDocId(orderId);
   const path = `users/${uid}/orders/${id}`;
+  const patch: Record<string, unknown> = {
+    status: "packing",
+    updatedAt: serverTimestamp(),
+  };
+  if (Array.isArray(items) && items.length > 0) {
+    patch.items = sanitizeOrderItems(items);
+  }
+  if (typeof packedBy === "string" && packedBy.trim()) {
+    patch.packedBy = packedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
+  }
   try {
-    await updateDoc(doc(db, "users", uid, "orders", id), {
-      status: "packing",
-      items: sanitizeOrderItems(items),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, "users", uid, "orders", id), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function markOrderReadyToShipDoc(uid: string, orderId: string) {
+export async function markOrderReadyToShipDoc(
+  uid: string,
+  orderId: string,
+  items?: OrderItem[],
+  readyBy?: string
+) {
   const id = sanitizeDocId(orderId);
   const path = `users/${uid}/orders/${id}`;
+  const patch: Record<string, unknown> = {
+    status: "ready_to_ship",
+    updatedAt: serverTimestamp(),
+  };
+  if (Array.isArray(items) && items.length > 0) {
+    patch.items = sanitizeOrderItems(items);
+  }
+  if (typeof readyBy === "string" && readyBy.trim()) {
+    patch.readyBy = readyBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
+  }
   try {
-    await updateDoc(doc(db, "users", uid, "orders", id), {
-      status: "ready_to_ship",
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, "users", uid, "orders", id), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function startOrderShippingDoc(
+  uid: string,
+  orderId: string,
+  options: {
+    shippingOption: ShippingOption;
+    carrierName?: string;
+    courier?: CourierName;
+    trackingCode?: string;
+  }
+) {
+  const id = sanitizeDocId(orderId);
+  const path = `users/${uid}/orders/${id}`;
+  const payload: Record<string, unknown> = {
+    status: "shipping",
+    shippingOption: options.shippingOption,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (options.shippingOption === "carrier") {
+    const cleanCarrier = clampString(
+      options.carrierName || options.courier || "Flash Express",
+      LIMITS.CARRIER_NAME_MAX,
+      "Flash Express"
+    );
+    payload.carrierName = cleanCarrier;
+    if (STANDARD_COURIERS.includes(cleanCarrier as CourierName)) {
+      payload.courier = cleanCarrier as CourierName;
+    } else if (options.courier && STANDARD_COURIERS.includes(options.courier)) {
+      payload.courier = options.courier;
+    }
+    if (options.trackingCode && options.trackingCode.trim()) {
+      payload.trackingCode = clampString(
+        options.trackingCode,
+        LIMITS.TRACKING_CODE_MAX
+      );
+    }
+  } else if (options.trackingCode && options.trackingCode.trim()) {
+    payload.trackingCode = clampString(
+      options.trackingCode,
+      LIMITS.TRACKING_CODE_MAX
+    );
+  }
+
+  try {
+    await updateDoc(doc(db, "users", uid, "orders", id), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1420,6 +1767,7 @@ export async function confirmOrderShipDoc(
     carrierName?: string;
     courier?: CourierName;
     trackingCode?: string;
+    shippedBy?: string;
   }
 ) {
   const id = sanitizeDocId(orderId);
@@ -1429,6 +1777,9 @@ export async function confirmOrderShipDoc(
     shippingOption: options.shippingOption,
     updatedAt: serverTimestamp(),
   };
+  if (typeof options.shippedBy === "string" && options.shippedBy.trim()) {
+    payload.shippedBy = options.shippedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
+  }
 
   if (options.shippingOption === "carrier") {
     const cleanCarrier = clampString(
@@ -1471,6 +1822,9 @@ export async function confirmOrderDeliveryDoc(
     cashReceivedThb?: number;
     note?: string;
     confirmedAt: string;
+    deliveryConfirmedBy?: string;
+    markShipped?: boolean;
+    shippedBy?: string;
   }
 ) {
   const id = sanitizeDocId(payload.orderId);
@@ -1480,6 +1834,22 @@ export async function confirmOrderDeliveryDoc(
     deliveryConfirmedAt: clampString(payload.confirmedAt, LIMITS.LABEL_MAX),
     updatedAt: serverTimestamp(),
   };
+  if (payload.markShipped) {
+    updatePayload.status = "shipped";
+  }
+  if (typeof payload.shippedBy === "string" && payload.shippedBy.trim()) {
+    updatePayload.shippedBy = payload.shippedBy
+      .trim()
+      .slice(0, LIMITS.OWNER_NAME_MAX);
+  }
+  if (
+    typeof payload.deliveryConfirmedBy === "string" &&
+    payload.deliveryConfirmedBy.trim()
+  ) {
+    updatePayload.deliveryConfirmedBy = payload.deliveryConfirmedBy
+      .trim()
+      .slice(0, LIMITS.OWNER_NAME_MAX);
+  }
   const safeProofImage = sanitizeFirestoreImageUrl(payload.proofImage);
   if (safeProofImage) {
     updatePayload.deliveryProofImage = safeProofImage;
@@ -1633,6 +2003,121 @@ export async function deleteApprovalDoc(uid: string, approvalId: string) {
   const path = `users/${uid}/approvals/${id}`;
   try {
     await deleteDoc(doc(db, "users", uid, "approvals", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createOrderChangeRequestDoc(
+  uid: string,
+  req: OrderChangeRequest
+) {
+  const id = sanitizeDocId(req.id);
+  const path = `users/${uid}/orderChangeRequests/${id}`;
+  const cleanItems = sanitizeOrderChangeItems(req.items);
+  if (cleanItems.length === 0) return;
+
+  const safeRepImg = sanitizeFirestoreImageUrl(req.replacementImageUrl);
+  try {
+    await setDoc(
+      doc(db, "users", uid, "orderChangeRequests", id),
+      stripUndefined({
+        ownerUid: uid,
+        orderId: sanitizeDocId(req.orderId),
+        customerName: clampString(req.customerName, LIMITS.CUSTOMER_NAME_MAX, "ลูกค้า"),
+        type: req.type,
+        status: "pending",
+        reason: clampString(req.reason, 500, "ขอเปลี่ยน/คืนสินค้า"),
+        requestedBy: clampString(req.requestedBy, LIMITS.OWNER_NAME_MAX, "พนักงาน"),
+        createdAtLabel: clampString(req.createdAt, LIMITS.LABEL_MAX, "วันนี้"),
+        items: cleanItems,
+        replacementProductId: req.replacementProductId
+          ? sanitizeDocId(req.replacementProductId)
+          : undefined,
+        replacementProductName: req.replacementProductName
+          ? clampString(req.replacementProductName, LIMITS.PRODUCT_NAME_MAX)
+          : undefined,
+        replacementSku: req.replacementSku
+          ? clampString(req.replacementSku, LIMITS.SKU_MAX)
+          : undefined,
+        replacementColorName: req.replacementColorName
+          ? clampString(req.replacementColorName, 40)
+          : undefined,
+        replacementColorHex: req.replacementColorHex
+          ? clampString(req.replacementColorHex, 16)
+          : undefined,
+        replacementUnitPriceThb:
+          typeof req.replacementUnitPriceThb === "number"
+            ? clampNumber(req.replacementUnitPriceThb, 0, 10000000)
+            : undefined,
+        replacementImageUrl:
+          safeRepImg && safeRepImg.length <= 4000 ? safeRepImg : undefined,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function resolveOrderChangeRequestDoc(
+  uid: string,
+  requestId: string,
+  status: "approved" | "rejected",
+  resolvedBy: string,
+  resolvedAtLabel: string
+) {
+  const id = sanitizeDocId(requestId);
+  const path = `users/${uid}/orderChangeRequests/${id}`;
+  try {
+    await updateDoc(doc(db, "users", uid, "orderChangeRequests", id), {
+      status,
+      resolvedBy: clampString(resolvedBy, LIMITS.OWNER_NAME_MAX, "เจ้าของร้าน"),
+      resolvedAtLabel: clampString(resolvedAtLabel, LIMITS.LABEL_MAX, "วันนี้"),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function completeOrderExchangeDeliveryDoc(
+  uid: string,
+  requestId: string,
+  exchangeDeliveredBy: string,
+  exchangeDeliveredAtLabel: string
+) {
+  const id = sanitizeDocId(requestId);
+  const path = `users/${uid}/orderChangeRequests/${id}`;
+  try {
+    await updateDoc(doc(db, "users", uid, "orderChangeRequests", id), {
+      status: "completed",
+      exchangeDeliveredBy: clampString(
+        exchangeDeliveredBy,
+        LIMITS.OWNER_NAME_MAX,
+        "พนักงาน"
+      ),
+      exchangeDeliveredAtLabel: clampString(
+        exchangeDeliveredAtLabel,
+        LIMITS.LABEL_MAX,
+        "วันนี้"
+      ),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOrderChangeRequestDoc(
+  uid: string,
+  requestId: string
+) {
+  const id = sanitizeDocId(requestId);
+  const path = `users/${uid}/orderChangeRequests/${id}`;
+  try {
+    await deleteDoc(doc(db, "users", uid, "orderChangeRequests", id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2294,6 +2779,7 @@ const VALID_ORDER_STATUSES: OrderStatus[] = [
   "pending",
   "packing",
   "ready_to_ship",
+  "shipping",
   "shipped",
 ];
 
@@ -2810,12 +3296,127 @@ export async function fetchAttendanceRecordsOnce(
           ratePerMinuteThb: Math.max(0, Number(data.ratePerMinuteThb || 1)),
           deductionThb: Math.max(0, Number(data.deductionThb || 0)),
           note: typeof data.note === "string" ? data.note : undefined,
+          dailyReport: parseDailyWorkReport(data.dailyReport),
         } as AttendanceRecord;
       })
       .sort((a, b) => b.checkInMillis - a.checkInMillis);
   } catch {
     return [];
   }
+}
+
+function parseDailyWorkReport(raw: unknown): DailyWorkReport | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const report: DailyWorkReport = {};
+  if (r.receiveAndCount && typeof r.receiveAndCount === "object") {
+    const rc = r.receiveAndCount as Record<string, unknown>;
+    const level =
+      rc.level === "all_day" ||
+      rc.level === "many_over_5_sacks" ||
+      rc.level === "few"
+        ? rc.level
+        : "few";
+    if (rc.done === true) {
+      report.receiveAndCount = { done: true, level };
+    }
+  }
+  if (r.arrangeProducts && typeof r.arrangeProducts === "object") {
+    const ap = r.arrangeProducts as Record<string, unknown>;
+    if (ap.done === true) {
+      report.arrangeProducts = {
+        done: true,
+        detail: typeof ap.detail === "string" ? ap.detail.trim().slice(0, 300) : "",
+      };
+    }
+  }
+  if (r.checkStock && typeof r.checkStock === "object") {
+    const cs = r.checkStock as Record<string, unknown>;
+    if (cs.done === true) {
+      report.checkStock = {
+        done: true,
+        detail: typeof cs.detail === "string" ? cs.detail.trim().slice(0, 300) : "",
+      };
+    }
+  }
+  if (r.repairBags && typeof r.repairBags === "object") {
+    const rb = r.repairBags as Record<string, unknown>;
+    if (rb.done === true) {
+      report.repairBags = {
+        done: true,
+        quantity: Math.round(clampNumber(Number(rb.quantity || 0), 0, 10000)),
+      };
+    }
+  }
+  if (r.photoOrVideo === true) {
+    report.photoOrVideo = true;
+  }
+  if (r.attachBarcode === true) {
+    report.attachBarcode = true;
+  }
+  if (r.specialTasks && typeof r.specialTasks === "object") {
+    const st = r.specialTasks as Record<string, unknown>;
+    if (st.done === true) {
+      report.specialTasks = {
+        done: true,
+        detail: typeof st.detail === "string" ? st.detail.trim().slice(0, 500) : "",
+      };
+    }
+  }
+  if (typeof r.submittedAtLabel === "string" && r.submittedAtLabel.trim()) {
+    report.submittedAtLabel = r.submittedAtLabel.trim().slice(0, 60);
+  }
+  return Object.keys(report).length > 0 ? report : undefined;
+}
+
+function sanitizeDailyWorkReport(
+  report?: DailyWorkReport
+): Record<string, unknown> | undefined {
+  if (!report) return undefined;
+  const clean: Record<string, unknown> = {};
+  if (report.receiveAndCount?.done) {
+    const level =
+      report.receiveAndCount.level === "all_day" ||
+      report.receiveAndCount.level === "many_over_5_sacks" ||
+      report.receiveAndCount.level === "few"
+        ? report.receiveAndCount.level
+        : "few";
+    clean.receiveAndCount = { done: true, level };
+  }
+  if (report.arrangeProducts?.done) {
+    clean.arrangeProducts = {
+      done: true,
+      detail: (report.arrangeProducts.detail || "").trim().slice(0, 300),
+    };
+  }
+  if (report.checkStock?.done) {
+    clean.checkStock = {
+      done: true,
+      detail: (report.checkStock.detail || "").trim().slice(0, 300),
+    };
+  }
+  if (report.repairBags?.done) {
+    clean.repairBags = {
+      done: true,
+      quantity: Math.round(clampNumber(report.repairBags.quantity || 0, 0, 10000)),
+    };
+  }
+  if (report.photoOrVideo === true) {
+    clean.photoOrVideo = true;
+  }
+  if (report.attachBarcode === true) {
+    clean.attachBarcode = true;
+  }
+  if (report.specialTasks?.done) {
+    clean.specialTasks = {
+      done: true,
+      detail: (report.specialTasks.detail || "").trim().slice(0, 500),
+    };
+  }
+  if (report.submittedAtLabel && report.submittedAtLabel.trim()) {
+    clean.submittedAtLabel = report.submittedAtLabel.trim().slice(0, 60);
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
 export async function createAttendanceRecordDoc(
@@ -2858,16 +3459,22 @@ export async function checkOutAttendanceRecordDoc(
   recordId: string,
   checkOutMillis: number,
   checkOutAtLabel: string,
-  durationMinutes: number
+  durationMinutes: number,
+  dailyReport?: DailyWorkReport
 ): Promise<boolean> {
   const id = sanitizeDocId(recordId);
+  const safeReport = sanitizeDailyWorkReport(dailyReport);
+  const payload: Record<string, unknown> = {
+    checkOutMillis: clampNumber(checkOutMillis, 0, 9999999999999),
+    checkOutAtLabel: clampString(checkOutAtLabel, 60, "--:--"),
+    durationMinutes: Math.round(clampNumber(durationMinutes, 0, 100000)),
+    updatedAt: serverTimestamp(),
+  };
+  if (safeReport) {
+    payload.dailyReport = safeReport;
+  }
   try {
-    await updateDoc(doc(db, "users", uid, "attendanceRecords", id), {
-      checkOutMillis: clampNumber(checkOutMillis, 0, 9999999999999),
-      checkOutAtLabel: clampString(checkOutAtLabel, 60, "--:--"),
-      durationMinutes: Math.round(clampNumber(durationMinutes, 0, 100000)),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, "users", uid, "attendanceRecords", id), payload);
     return true;
   } catch {
     return false;

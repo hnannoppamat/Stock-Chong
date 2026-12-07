@@ -28,6 +28,7 @@ interface StockInModalProps {
   initialMode?: "single" | "quick_paste";
   products: ProductItem[];
   categories: string[];
+  staffNames?: string[];
   onSubmitBatch: (payload: StockInBatchPayload) => void;
   onNotify?: (msg: string, icon?: string) => void;
   onClose: () => void;
@@ -305,6 +306,7 @@ export function StockInModal({
   initialMode = "single",
   products,
   categories,
+  staffNames = [],
   onSubmitBatch,
   onNotify,
   onClose,
@@ -1254,7 +1256,8 @@ export function StockInModal({
     try {
       const uploaded = await uploadPhoto(file, {
         folder: "receipts",
-        maxDimension: 900,
+        maxDimension: 800,
+        quality: 0.7,
       });
       setReceiptImageUrl(uploaded.url);
       onNotify?.("แนบรูปภาพหลักฐานเรียบร้อยแล้ว", "photo_camera");
@@ -1527,6 +1530,33 @@ export function StockInModal({
                 บังคับระบุ
               </span>
             </div>
+            {staffNames.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {staffNames.map((sName) => {
+                  const active =
+                    addedByInput.trim().toLowerCase() === sName.toLowerCase();
+                  return (
+                    <button
+                      key={sName}
+                      type="button"
+                      onClick={() => {
+                        setAddedByInput(sName);
+                        if (addedByError) setAddedByError(null);
+                        if (singleError) setSingleError(null);
+                        if (pasteError) setPasteError(null);
+                      }}
+                      className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-primary text-on-primary border-primary"
+                          : "bg-surface-container-lowest text-on-surface border-outline-variant/50 hover:border-primary/50"
+                      }`}
+                    >
+                      {sName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <input
               ref={addedByInputRef}
               id="stockin-added-by"

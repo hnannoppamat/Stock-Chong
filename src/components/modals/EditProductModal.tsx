@@ -6,7 +6,7 @@ import {
   StockApprovalColorChange,
   StockApprovalRequest,
 } from "../../types";
-import { uploadPhoto } from "../../utils/image";
+import { uploadPhoto, type PhotoUploadStage } from "../../utils/image";
 import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
 import { ImageLightboxModal } from "../ImageLightboxModal";
 import { ResilientImage } from "../ResilientImage";
@@ -22,9 +22,10 @@ interface EditProductModalProps {
   product: ProductItem;
   role: RoleMode;
   categories: string[];
+  staffNames?: string[];
   pendingRequest: StockApprovalRequest | null;
   onClose: () => void;
-  onUpdateOwner: (updated: ProductItem) => void;
+  onUpdateOwner: (updated: ProductItem, staffName?: string) => void;
   onDeleteProduct: (productId: string) => void;
   onUpdateProductDetails: (
     updated: Pick<
@@ -42,13 +43,15 @@ interface EditProductModalProps {
       | "material"
       | "usageStyle"
       | "targetGender"
-    >
+    >,
+    staffName?: string
   ) => void;
   onRequestStockChange: (
     product: ProductItem,
     requestedStock: number,
     reason: string,
-    requestedColors?: StockApprovalColorChange[]
+    requestedColors?: StockApprovalColorChange[],
+    requestedBy?: string
   ) => StockApprovalRequest;
   onSwitchToOwnerAuth: () => void;
   onMoveProductCategory?: (productId: string, targetCategory: string) => void;
@@ -63,6 +66,7 @@ export function EditProductModal({
   product,
   role,
   categories,
+  staffNames = [],
   pendingRequest,
   onClose,
   onUpdateOwner,
@@ -72,6 +76,9 @@ export function EditProductModal({
   onSwitchToOwnerAuth,
   onMoveProductCategory,
 }: EditProductModalProps) {
+  const staffNameInputRef = useRef<HTMLInputElement>(null);
+  const [staffName, setStaffName] = useState("");
+  const [staffNameError, setStaffNameError] = useState("");
   const editCameraInputRef = useRef<HTMLInputElement>(null);
   const editGalleryInputRef = useRef<HTMLInputElement>(null);
   const editColorCameraInputRef = useRef<HTMLInputElement>(null);
@@ -124,6 +131,7 @@ export function EditProductModal({
   const [editingColorNameDraft, setEditingColorNameDraft] = useState("");
   const [uploadingColorIdx, setUploadingColorIdx] = useState<number | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [uploadStage, setUploadStage] = useState<PhotoUploadStage | null>(null);
   const [photoAlert, setPhotoAlert] = useState<{
     type: "warning" | "error";
     message: string;
@@ -215,17 +223,27 @@ export function EditProductModal({
     ? categories
     : [category, ...categories].filter(Boolean);
 
+  const uploadStageLabel =
+    uploadStage === "compressing"
+      ? "กำลังย่อขนาดรูปภาพ (≤800px)..."
+      : uploadStage === "uploading"
+        ? "กำลังอัปโหลดขึ้น Cloudinary..."
+        : "กำลังย่อและอัปโหลดรูป...";
+
   const handleEditPhotoUpload = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingPhoto(true);
+    setUploadStage("compressing");
     setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 900,
+        maxDimension: 800,
+        quality: 0.7,
+        onStageChange: setUploadStage,
       });
       setImageUrl(result.url);
       if (result.warningMessage) {
@@ -237,10 +255,11 @@ export function EditProductModal({
         message:
           err instanceof Error && err.message
             ? err.message
-            : "อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+            : "อัปโหลดรูปขึ้น Cloudinary ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
       });
     } finally {
       setIsUploadingPhoto(false);
+      setUploadStage(null);
       if (editCameraInputRef.current) editCameraInputRef.current.value = "";
       if (editGalleryInputRef.current) editGalleryInputRef.current.value = "";
     }
@@ -253,11 +272,14 @@ export function EditProductModal({
     const targetIdx = activeEditColorIdxRef.current;
     if (!file || targetIdx === null) return;
     setUploadingColorIdx(targetIdx);
+    setUploadStage("compressing");
     setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 900,
+        maxDimension: 800,
+        quality: 0.7,
+        onStageChange: setUploadStage,
       });
       setEditableColors((prev) =>
         prev.map((c, idx) =>
@@ -276,10 +298,11 @@ export function EditProductModal({
         message:
           err instanceof Error && err.message
             ? err.message
-            : "อัปโหลดรูปสีไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+            : "อัปโหลดรูปสีขึ้น Cloudinary ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
       });
     } finally {
       setUploadingColorIdx(null);
+      setUploadStage(null);
       activeEditColorIdxRef.current = null;
       if (editColorCameraInputRef.current) editColorCameraInputRef.current.value = "";
       if (editColorGalleryInputRef.current) editColorGalleryInputRef.current.value = "";
@@ -350,9 +373,25 @@ export function EditProductModal({
     if (submittedRequest) setSubmittedRequest(null);
   };
 
+  const ensureStaffName = (): string | null => {
+    const clean = staffName.trim().slice(0, 80);
+    if (!clean) {
+      setStaffNameError("กรุณากรอกชื่อพนักงานผู้ทำรายการทุกครั้ง");
+      staffNameInputRef.current?.focus();
+      staffNameInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      return null;
+    }
+    return clean;
+  };
+
   const handleSaveDetailsOrOwner = (e: React.FormEvent) => {
     e.preventDefault();
     if (isUploadingPhoto || uploadingColorIdx !== null) return;
+    const cleanStaffName = ensureStaffName();
+    if (!cleanStaffName) return;
     const cleanedName = name.trim() || product.name;
     const cleanedSku = sku.trim() || product.sku;
     const parsedPrice = Math.max(0, parseFloat(sellPrice) || 0);
@@ -389,46 +428,54 @@ export function EditProductModal({
         cleanedColors.length > 0
           ? cleanedColors.reduce((sum, c) => sum + Math.max(0, c.stock ?? 0), 0)
           : parsedManualStock;
-      onUpdateOwner({
-        ...product,
-        name: cleanedName,
-        sku: cleanedSku,
-        category: category || product.category,
-        sellPriceThb: parsedPrice,
-        lowThreshold: parsedThreshold,
-        landedCostThb: Math.max(0, parseFloat(landedCost) || 0),
-        stock: finalOwnerStock,
-        imageUrl,
-        colors: cleanedColors,
-        searchTags: cleanTags || undefined,
-        size: cleanSize || undefined,
-        material: cleanMaterial || undefined,
-        usageStyle: cleanUsageStyle || undefined,
-        targetGender: cleanTargetGender || undefined,
-        updatedAt: "เมื่อสักครู่",
-      });
+      onUpdateOwner(
+        {
+          ...product,
+          name: cleanedName,
+          sku: cleanedSku,
+          category: category || product.category,
+          sellPriceThb: parsedPrice,
+          lowThreshold: parsedThreshold,
+          landedCostThb: Math.max(0, parseFloat(landedCost) || 0),
+          stock: finalOwnerStock,
+          imageUrl,
+          colors: cleanedColors,
+          searchTags: cleanTags || undefined,
+          size: cleanSize || undefined,
+          material: cleanMaterial || undefined,
+          usageStyle: cleanUsageStyle || undefined,
+          targetGender: cleanTargetGender || undefined,
+          updatedAt: "เมื่อสักครู่",
+        },
+        cleanStaffName
+      );
       onClose();
     } else {
-      onUpdateProductDetails({
-        id: product.id,
-        name: cleanedName,
-        sku: cleanedSku,
-        category: category || product.category,
-        sellPriceThb: parsedPrice,
-        lowThreshold: parsedThreshold,
-        imageUrl,
-        colors: cleanedColors,
-        searchTags: cleanTags || undefined,
-        size: cleanSize || undefined,
-        material: cleanMaterial || undefined,
-        usageStyle: cleanUsageStyle || undefined,
-        targetGender: cleanTargetGender || undefined,
-      });
+      onUpdateProductDetails(
+        {
+          id: product.id,
+          name: cleanedName,
+          sku: cleanedSku,
+          category: category || product.category,
+          sellPriceThb: parsedPrice,
+          lowThreshold: parsedThreshold,
+          imageUrl,
+          colors: cleanedColors,
+          searchTags: cleanTags || undefined,
+          size: cleanSize || undefined,
+          material: cleanMaterial || undefined,
+          usageStyle: cleanUsageStyle || undefined,
+          targetGender: cleanTargetGender || undefined,
+        },
+        cleanStaffName
+      );
     }
   };
 
   const handleSendStockPermissionRequest = () => {
     if (!hasStockChange) return;
+    const cleanStaffName = ensureStaffName();
+    if (!cleanStaffName) return;
     const requestedColorChanges: StockApprovalColorChange[] | undefined =
       hasColors
         ? editableColors.map((c, i) => {
@@ -456,7 +503,8 @@ export function EditProductModal({
       },
       computedRequestedTotal,
       reason.trim() || "ขออนุญาตปรับยอดสต็อก",
-      requestedColorChanges
+      requestedColorChanges,
+      cleanStaffName
     );
     setSubmittedRequest(created);
   };
@@ -500,6 +548,77 @@ export function EditProductModal({
 
         {/* Section 1: Editable Product Details (Available for BOTH Staff and Owner) */}
         <form onSubmit={handleSaveDetailsOrOwner} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
+          {/* Required Staff Name */}
+          <div
+            className={`rounded-xl p-3 border flex flex-col gap-2 ${
+              staffNameError
+                ? "bg-error-container/25 border-error/60"
+                : "bg-primary-fixed/25 border-primary/30"
+            }`}
+          >
+            <label
+              htmlFor="edit-product-staff-name"
+              className="text-[12px] font-semibold text-on-surface flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px] text-primary">
+                badge
+              </span>
+              <span>
+                ชื่อพนักงานผู้ทำรายการ <span className="text-error">*</span>
+              </span>
+            </label>
+            {staffNames.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {staffNames.map((sName) => {
+                  const active =
+                    staffName.trim().toLowerCase() === sName.toLowerCase();
+                  return (
+                    <button
+                      key={sName}
+                      type="button"
+                      onClick={() => {
+                        setStaffName(sName);
+                        if (staffNameError) setStaffNameError("");
+                      }}
+                      className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-primary text-on-primary border-primary"
+                          : "bg-surface-container-lowest text-on-surface border-outline-variant/50 hover:border-primary/50"
+                      }`}
+                    >
+                      {sName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <input
+              id="edit-product-staff-name"
+              ref={staffNameInputRef}
+              type="text"
+              maxLength={80}
+              value={staffName}
+              onChange={(e) => {
+                setStaffName(e.target.value);
+                if (staffNameError) setStaffNameError("");
+              }}
+              placeholder="กรอกชื่อพนักงานทุกครั้ง เช่น น้องแพร, พี่แอน"
+              className={`w-full h-10 px-3 rounded-lg bg-surface-container-lowest border text-[13.5px] text-on-surface placeholder:text-on-surface-variant/65 focus:outline-none ${
+                staffNameError
+                  ? "border-error focus:border-error"
+                  : "border-outline-variant/50 focus:border-primary"
+              }`}
+            />
+            {staffNameError && (
+              <p className="text-[11.5px] font-medium text-error flex items-center gap-1">
+                <span className="material-symbols-outlined text-[15px]">
+                  error
+                </span>
+                <span>{staffNameError}</span>
+              </p>
+            )}
+          </div>
+
           <div className="bg-surface-container-low/70 border border-outline-variant/30 rounded-xl p-3.5 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-semibold text-on-surface flex items-center gap-1.5">
@@ -528,26 +647,48 @@ export function EditProductModal({
                     alt={name}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                   />
-                  <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center pointer-events-none">
-                    <span className="material-symbols-outlined text-[13px]">
-                      open_in_full
+                  {isUploadingPhoto ? (
+                    <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                      <span className="material-symbols-outlined text-[22px] text-white animate-spin">
+                        progress_activity
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center pointer-events-none">
+                      <span className="material-symbols-outlined text-[13px]">
+                        open_in_full
+                      </span>
                     </span>
-                  </span>
+                  )}
                 </button>
               ) : (
-                <div className="w-16 h-16 rounded-lg bg-surface-container overflow-hidden flex items-center justify-center shrink-0 border border-outline-variant/30">
+                <div className="relative w-16 h-16 rounded-lg bg-surface-container overflow-hidden flex items-center justify-center shrink-0 border border-outline-variant/30">
                   <span className="material-symbols-outlined text-[24px] text-on-surface-variant">
                     image
                   </span>
+                  {isUploadingPhoto && (
+                    <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                      <span className="material-symbols-outlined text-[22px] text-white animate-spin">
+                        progress_activity
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
               <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-                <span className="text-[11.5px] font-semibold text-on-surface">
-                  {isUploadingPhoto
-                    ? "กำลังย่อและอัปโหลดรูป..."
-                    : imageUrl
-                      ? "รูปภาพสินค้า (แตะที่รูปเพื่อขยายเต็มจอ)"
-                      : "รูปภาพสินค้า"}
+                <span className="text-[11.5px] font-semibold text-on-surface flex items-center gap-1.5">
+                  {isUploadingPhoto && (
+                    <span className="material-symbols-outlined text-[14px] text-primary animate-spin shrink-0">
+                      progress_activity
+                    </span>
+                  )}
+                  <span className="truncate">
+                    {isUploadingPhoto
+                      ? uploadStageLabel
+                      : imageUrl
+                        ? "รูปภาพสินค้า (แตะที่รูปเพื่อขยายเต็มจอ)"
+                        : "รูปภาพสินค้า"}
+                  </span>
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
@@ -1094,18 +1235,33 @@ export function EditProductModal({
                                   alt={`สี${col.name}`}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                                 />
-                                <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/60 text-white flex items-center justify-center pointer-events-none">
-                                  <span className="material-symbols-outlined text-[11px]">
-                                    open_in_full
+                                {isUploadingThisColor ? (
+                                  <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                                    <span className="material-symbols-outlined text-[16px] text-white animate-spin">
+                                      progress_activity
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/60 text-white flex items-center justify-center pointer-events-none">
+                                    <span className="material-symbols-outlined text-[11px]">
+                                      open_in_full
+                                    </span>
                                   </span>
-                                </span>
+                                )}
                               </button>
                             ) : (
-                              <div className="w-11 h-11 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
+                              <div className="relative w-11 h-11 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
                                 <span
                                   className="w-5 h-5 rounded-full border border-black/15"
                                   style={{ backgroundColor: col.hex || "#94A3B8" }}
                                 />
+                                {isUploadingThisColor && (
+                                  <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                                    <span className="material-symbols-outlined text-[16px] text-white animate-spin">
+                                      progress_activity
+                                    </span>
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -1215,12 +1371,21 @@ export function EditProductModal({
                                   )}
                                 </div>
                               )}
-                              <p className="text-[10px] text-on-surface-variant mt-0.5">
-                                {isUploadingThisColor
-                                  ? "กำลังย่อและอัปโหลดรูป..."
-                                  : col.imageUrl
-                                    ? "แนบรูปสีแล้ว"
-                                    : "ยังไม่มีรูปสี"}
+                              <p className="text-[10px] text-on-surface-variant mt-0.5 flex items-center gap-1">
+                                {isUploadingThisColor ? (
+                                  <>
+                                    <span className="material-symbols-outlined text-[12px] text-primary animate-spin shrink-0">
+                                      progress_activity
+                                    </span>
+                                    <span className="text-primary font-medium truncate">
+                                      {uploadStageLabel}
+                                    </span>
+                                  </>
+                                ) : col.imageUrl ? (
+                                  "แนบรูปสีแล้ว"
+                                ) : (
+                                  "ยังไม่มีรูปสี"
+                                )}
                               </p>
                             </div>
                           </div>
@@ -1341,12 +1506,20 @@ export function EditProductModal({
                 disabled={isUploadingPhoto || uploadingColorIdx !== null}
                 className="w-full h-10 rounded-xl bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm hover:bg-primary-dim active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <span className="material-symbols-outlined text-[18px]">
-                  save
+                <span
+                  className={`material-symbols-outlined text-[18px] ${
+                    isUploadingPhoto || uploadingColorIdx !== null
+                      ? "animate-spin"
+                      : ""
+                  }`}
+                >
+                  {isUploadingPhoto || uploadingColorIdx !== null
+                    ? "progress_activity"
+                    : "save"}
                 </span>
                 <span>
                   {isUploadingPhoto || uploadingColorIdx !== null
-                    ? "กำลังอัปโหลดรูป..."
+                    ? uploadStageLabel
                     : "บันทึกข้อมูลสินค้า (ไม่เปลี่ยนสต็อก)"}
                 </span>
               </button>
@@ -1701,11 +1874,18 @@ export function EditProductModal({
                 <button
                   type="submit"
                   disabled={isUploadingPhoto || uploadingColorIdx !== null}
-                  className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md cursor-pointer hover:bg-primary-dim disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md cursor-pointer hover:bg-primary-dim disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                 >
-                  {isUploadingPhoto || uploadingColorIdx !== null
-                    ? "กำลังอัปโหลดรูป..."
-                    : "บันทึกการแก้ไขทั้งหมด"}
+                  {(isUploadingPhoto || uploadingColorIdx !== null) && (
+                    <span className="material-symbols-outlined text-[18px] animate-spin">
+                      progress_activity
+                    </span>
+                  )}
+                  <span>
+                    {isUploadingPhoto || uploadingColorIdx !== null
+                      ? uploadStageLabel
+                      : "บันทึกการแก้ไขทั้งหมด"}
+                  </span>
                 </button>
               </div>
               {confirmDelete ? (

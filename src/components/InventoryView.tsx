@@ -2402,11 +2402,13 @@ export const InventoryView = memo(function InventoryView({
                                 : "text-error"
                             }`}
                           >
-                            {product.restockStatus === "waiting_restock"
-                              ? "รอเติมสต็อก"
-                              : isOut
-                                ? "หมดสต็อก"
-                                : `ขาด +${product.lowThreshold - product.stock}`}
+                            {product.restockStatus === "no_restock"
+                              ? "ไม่เติม · แนะนำลบออก"
+                              : product.restockStatus === "waiting_restock"
+                                ? "รอเติมสต็อก"
+                                : isOut
+                                  ? "หมดสต็อก"
+                                  : `ขาด +${product.lowThreshold - product.stock}`}
                           </span>
                         )}
                       </td>
@@ -2601,21 +2603,29 @@ export const InventoryView = memo(function InventoryView({
                     </span>
                   ) : isOut ||
                     showLowStockNumber ||
-                    (isLow && product.restockStatus === "waiting_restock") ? (
+                    (isLow &&
+                      (product.restockStatus === "waiting_restock" ||
+                        product.restockStatus === "no_restock")) ? (
                     <span
                       className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs tabular-nums ${
-                        product.restockStatus === "waiting_restock"
-                          ? "bg-[#144a8c] text-white"
-                          : isOut
-                            ? "bg-error text-on-error"
-                            : "bg-primary text-on-primary"
+                        product.restockStatus === "no_restock"
+                          ? "bg-error text-on-error"
+                          : product.restockStatus === "waiting_restock"
+                            ? "bg-[#144a8c] text-white"
+                            : isOut
+                              ? "bg-error text-on-error"
+                              : "bg-primary text-on-primary"
                       }`}
                     >
-                      {product.restockStatus === "waiting_restock"
-                        ? `รอเติม · เหลือ ${product.stock}`
-                        : isOut
-                          ? "หมดสต็อก"
-                          : `เหลือ ${product.stock} ใบ`}
+                      {product.restockStatus === "no_restock"
+                        ? isOut
+                          ? "ไม่เติม · แนะนำลบออก"
+                          : `ไม่เติม · เหลือ ${product.stock}`
+                        : product.restockStatus === "waiting_restock"
+                          ? `รอเติม · เหลือ ${product.stock}`
+                          : isOut
+                            ? "หมดสต็อก"
+                            : `เหลือ ${product.stock} ใบ`}
                     </span>
                   ) : null}
 

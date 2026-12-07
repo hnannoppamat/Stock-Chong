@@ -10,6 +10,7 @@ import {
 import {
   CourierName,
   Order,
+  OrderChangeRequest,
   OrderFulfillmentType,
   OrderItem,
   OrdersTab,
@@ -20,10 +21,7 @@ import {
 } from "../types";
 import { uploadPhoto } from "../utils/image";
 import { useIosScrollLock } from "../utils/iosScrollLock";
-import {
-  getOrdersPreviewImages,
-  resolveOrderItemImage,
-} from "../utils/orderItemImage";
+import { resolveOrderItemImage } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
@@ -69,6 +67,11 @@ interface OrdersViewProps {
   hasMoreCloudOrders?: boolean;
   isLoadingMoreOrders?: boolean;
   onLoadMoreOrders?: () => void;
+  orderChangeRequests?: OrderChangeRequest[];
+  onOpenExchangeOrder?: (order: Order) => void;
+  onOpenReturnOrder?: (order: Order) => void;
+  onApproveOrderChangeRequest?: (reqId: string, approved: boolean) => void;
+  onCompleteExchangeDelivery?: (req: OrderChangeRequest) => void;
 }
 
 const COURIERS: CourierName[] = [
@@ -170,16 +173,20 @@ const ORDER_STATUS_META: Record<
   { label: string; badgeClass: string }
 > = {
   pending: {
-    label: "รอดำเนินการ",
-    badgeClass: "bg-tertiary-fixed/80 text-on-tertiary-fixed",
+    label: "รอยืนยันออเดอร์",
+    badgeClass: "bg-tertiary-fixed/85 text-on-tertiary-fixed",
   },
   packing: {
     label: "กำลังแพ็ค",
-    badgeClass: "bg-surface-container text-on-surface-variant",
+    badgeClass: "bg-amber-100 text-amber-900",
   },
   ready_to_ship: {
     label: "รอจัดส่ง",
-    badgeClass: "bg-primary-fixed/80 text-on-primary-fixed",
+    badgeClass: "bg-primary-fixed/85 text-on-primary-fixed",
+  },
+  shipping: {
+    label: "กำลังจัดส่ง",
+    badgeClass: "bg-sky-100 text-sky-900",
   },
   shipped: {
     label: "จัดส่งแล้ว",
@@ -209,6 +216,11 @@ export const OrdersView = memo(function OrdersView({
   hasMoreCloudOrders = false,
   isLoadingMoreOrders = false,
   onLoadMoreOrders,
+  orderChangeRequests = [],
+  onOpenExchangeOrder,
+  onOpenReturnOrder,
+  onApproveOrderChangeRequest,
+  onCompleteExchangeDelivery,
 }: OrdersViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -249,6 +261,21 @@ export const OrdersView = memo(function OrdersView({
   const [editItems, setEditItems] = useState<OrderItem[]>([]);
 
   useIosScrollLock(Boolean(editingOrder));
+
+  const pendingOrderChangeRequests = useMemo(
+    () => orderChangeRequests.filter((r) => r.status === "pending"),
+    [orderChangeRequests]
+  );
+
+  const changeRequestsByOrderId = useMemo(() => {
+    const map = new Map<string, OrderChangeRequest[]>();
+    for (const req of orderChangeRequests) {
+      const list = map.get(req.orderId) ?? [];
+      list.push(req);
+      map.set(req.orderId, list);
+    }
+    return map;
+  }, [orderChangeRequests]);
 
   const openEditOrder = (order: Order) => {
     setEditingOrder(order);
@@ -357,42 +384,33 @@ export const OrdersView = memo(function OrdersView({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const { pendingOrders, packingOrders, readyToShipOrders, shippedOrders } =
-    useMemo(() => {
-      const pending: Order[] = [];
-      const packing: Order[] = [];
-      const readyToShip: Order[] = [];
-      const shipped: Order[] = [];
-      for (const o of orders) {
-        if (o.status === "pending") pending.push(o);
-        else if (o.status === "packing") packing.push(o);
-        else if (o.status === "ready_to_ship") readyToShip.push(o);
-        else if (o.status === "shipped") shipped.push(o);
-      }
-      return {
-        pendingOrders: pending,
-        packingOrders: packing,
-        readyToShipOrders: readyToShip,
-        shippedOrders: shipped,
-      };
-    }, [orders]);
-
-  const pendingPreviewImgs = useMemo(
-    () => getOrdersPreviewImages(pendingOrders, products, 3),
-    [pendingOrders, products]
-  );
-  const packingPreviewImgs = useMemo(
-    () => getOrdersPreviewImages(packingOrders, products, 3),
-    [packingOrders, products]
-  );
-  const readyToShipPreviewImgs = useMemo(
-    () => getOrdersPreviewImages(readyToShipOrders, products, 3),
-    [readyToShipOrders, products]
-  );
-  const shippedPreviewImgs = useMemo(
-    () => getOrdersPreviewImages(shippedOrders, products, 3),
-    [shippedOrders, products]
-  );
+  const {
+    pendingOrders,
+    packingOrders,
+    readyToShipOrders,
+    shippingOrders,
+    shippedOrders,
+  } = useMemo(() => {
+    const pending: Order[] = [];
+    const packing: Order[] = [];
+    const readyToShip: Order[] = [];
+    const shipping: Order[] = [];
+    const shipped: Order[] = [];
+    for (const o of orders) {
+      if (o.status === "pending") pending.push(o);
+      else if (o.status === "packing") packing.push(o);
+      else if (o.status === "ready_to_ship") readyToShip.push(o);
+      else if (o.status === "shipping") shipping.push(o);
+      else if (o.status === "shipped") shipped.push(o);
+    }
+    return {
+      pendingOrders: pending,
+      packingOrders: packing,
+      readyToShipOrders: readyToShip,
+      shippingOrders: shipping,
+      shippedOrders: shipped,
+    };
+  }, [orders]);
 
   const uniqueCustomerNames = useMemo(() => {
     const seen = new Set<string>();
@@ -466,6 +484,7 @@ export const OrdersView = memo(function OrdersView({
     if (activeOrderTab === "pending") return pendingOrders;
     if (activeOrderTab === "packing") return packingOrders;
     if (activeOrderTab === "ready_to_ship") return readyToShipOrders;
+    if (activeOrderTab === "shipping") return shippingOrders;
     if (activeOrderTab === "shipped") return shippedOrders;
     return pendingOrders;
   }, [
@@ -475,6 +494,7 @@ export const OrdersView = memo(function OrdersView({
     pendingOrders,
     packingOrders,
     readyToShipOrders,
+    shippingOrders,
     shippedOrders,
   ]);
 
@@ -540,7 +560,7 @@ export const OrdersView = memo(function OrdersView({
   }[] = [
     {
       id: "pending",
-      label: "รอดำเนินการ",
+      label: "รอยืนยัน",
       count: statusSource.filter((o) => o.status === "pending").length,
     },
     {
@@ -552,6 +572,11 @@ export const OrdersView = memo(function OrdersView({
       id: "ready_to_ship",
       label: "รอจัดส่ง",
       count: statusSource.filter((o) => o.status === "ready_to_ship").length,
+    },
+    {
+      id: "shipping",
+      label: "กำลังจัดส่ง",
+      count: statusSource.filter((o) => o.status === "shipping").length,
     },
     {
       id: "shipped",
@@ -722,209 +747,132 @@ export const OrdersView = memo(function OrdersView({
         <span>+ สร้างออเดอร์ใหม่</span>
       </button>
 
-      {/* Top Grid: Live Orders + Today Summary */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-        <div className="lg:col-span-8 flex flex-col">
-          {/* Live Orders 4-Col Summary */}
-          <div className="bg-surface-container-lowest rounded-xl p-3 shadow-sm flex flex-col gap-2 border border-outline-variant/40">
-            <div className="flex items-center justify-between px-1">
-              <div className="flex items-center gap-1.5">
-                <span className="material-symbols-outlined text-[16px] text-secondary">
-                  bolt
-                </span>
-                <span className="text-[12px] text-on-surface font-semibold">
-                  สถานะออเดอร์สด (Live Orders)
-                </span>
-              </div>
-              <span className="text-[11px] text-primary flex items-center gap-0.5 font-medium">
-                <span className="material-symbols-outlined text-[15px]">
-                  sync
-                </span>
-                อัปเดตอัตโนมัติ
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <button
-                type="button"
-                onClick={() => handleSelectStatusCard("pending")}
-                className="bg-tertiary-fixed/55 rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-tertiary-fixed/85 transition-colors"
-              >
-                <div className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-tertiary text-[15px]">
-                    notifications_active
+      {/* Owner Pending Exchange / Return Approval Banner */}
+      {role === "owner" &&
+        pendingOrderChangeRequests.length > 0 &&
+        onApproveOrderChangeRequest && (
+          <div className="bg-amber-50 border border-amber-300/80 rounded-xl p-3.5 space-y-2.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[18px]">
+                    approval
                   </span>
-                  <span className="text-[11px] text-tertiary font-semibold">
-                    ออเดอร์ใหม่
-                  </span>
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-bold text-amber-950 truncate">
+                    คำขออนุมัติเปลี่ยน / คืนสินค้า ({pendingOrderChangeRequests.length} รายการ)
+                  </p>
+                  <p className="text-[11px] text-amber-900/80">
+                    ตรวจสอบเหตุผลและกดอนุมัติเพื่อให้ระบบอัปเดตบิลและสต็อกอัตโนมัติ
+                  </p>
                 </div>
-                <span className="text-[20px] text-tertiary font-bold tabular-nums">
-                  +{pendingOrders.length}
-                </span>
-                {pendingPreviewImgs.length > 0 ? (
-                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
-                    {pendingPreviewImgs.map((img, i) => (
-                      <ResilientImage
-                        key={`pending-prev-${i}-${img.src}`}
-                        src={img.src}
-                        fallbackSrc={img.fallbackSrc}
-                        fallbackUrls={img.fallbackUrls}
-                        alt={img.alt}
-                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-[10px] text-on-tertiary-fixed/80">
-                    เข้าใหม่ล่าสุด
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectStatusCard("packing")}
-                className="bg-surface-container-low rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-surface-container transition-colors"
-              >
-                <div className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-on-surface-variant text-[15px]">
-                    package_2
-                  </span>
-                  <span className="text-[11px] text-on-surface-variant font-semibold">
-                    กำลังแพ็ค
-                  </span>
-                </div>
-                <span className="text-[20px] text-on-surface font-bold tabular-nums">
-                  {packingOrders.length}
-                </span>
-                {packingPreviewImgs.length > 0 ? (
-                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
-                    {packingPreviewImgs.map((img, i) => (
-                      <ResilientImage
-                        key={`packing-prev-${i}-${img.src}`}
-                        src={img.src}
-                        fallbackSrc={img.fallbackSrc}
-                        fallbackUrls={img.fallbackUrls}
-                        alt={img.alt}
-                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-[10px] text-on-surface-variant">
-                    กำลังจัดของ
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectStatusCard("ready_to_ship")}
-                className="bg-primary-fixed/55 rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-primary-fixed/85 transition-colors"
-              >
-                <div className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-primary text-[15px]">
-                    outbox
-                  </span>
-                  <span className="text-[11px] text-primary font-semibold">
-                    รอจัดส่ง
-                  </span>
-                </div>
-                <span className="text-[20px] text-primary font-bold tabular-nums">
-                  {readyToShipOrders.length}
-                </span>
-                {readyToShipPreviewImgs.length > 0 ? (
-                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
-                    {readyToShipPreviewImgs.map((img, i) => (
-                      <ResilientImage
-                        key={`rts-prev-${i}-${img.src}`}
-                        src={img.src}
-                        fallbackSrc={img.fallbackSrc}
-                        fallbackUrls={img.fallbackUrls}
-                        alt={img.alt}
-                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-[10px] text-on-primary-fixed/80">
-                    เลือกวิธีจัดส่ง
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectStatusCard("shipped")}
-                className="bg-secondary-container/55 rounded-lg p-2 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-secondary-container/85 transition-colors"
-              >
-                <div className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-secondary text-[15px]">
-                    local_shipping
-                  </span>
-                  <span className="text-[11px] text-secondary font-semibold">
-                    ส่งของแล้ว
-                  </span>
-                </div>
-                <span className="text-[20px] text-secondary font-bold tabular-nums">
-                  {shippedOrders.length}
-                </span>
-                {shippedPreviewImgs.length > 0 ? (
-                  <div className="flex items-center justify-center -space-x-1.5 mt-1">
-                    {shippedPreviewImgs.map((img, i) => (
-                      <ResilientImage
-                        key={`shipped-prev-${i}-${img.src}`}
-                        src={img.src}
-                        fallbackSrc={img.fallbackSrc}
-                        fallbackUrls={img.fallbackUrls}
-                        alt={img.alt}
-                        className="w-6 h-6 rounded-full object-cover ring-2 ring-white bg-surface-container shrink-0"
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-[10px] text-on-secondary-container/80">
-                    รายการวันนี้
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Today Total & Weekly Chart Quick Link */}
-        <div className="lg:col-span-4 bg-surface-container-lowest rounded-xl p-3.5 shadow-sm border border-outline-variant/40 flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-10 h-10 rounded-lg bg-primary-fixed flex items-center justify-center shrink-0">
-                <span className="material-symbols-outlined text-on-primary-fixed text-[22px]">
-                  shopping_bag
-                </span>
-              </div>
-              <div className="min-w-0">
-                <p className="text-[11px] text-on-surface-variant truncate">
-                  ยอดออเดอร์ทั้งหมด
-                </p>
-                <p className="text-[18px] font-bold text-on-surface truncate tabular-nums">
-                  {orders.length} ออเดอร์
-                </p>
               </div>
             </div>
+            <div className="space-y-2">
+              {pendingOrderChangeRequests.slice(0, 6).map((req) => {
+                const reqTypeLabel =
+                  req.type === "return"
+                    ? "คืนสินค้าเข้าคลัง"
+                    : req.type === "exchange_different"
+                      ? "เปลี่ยนรหัสสินค้าในบิล"
+                      : "เปลี่ยนรหัสเดิม (ใบเดิม)";
+                return (
+                  <div
+                    key={req.id}
+                    className="bg-surface-container-lowest rounded-lg p-2.5 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
+                            req.type === "return"
+                              ? "bg-error-container text-error"
+                              : req.type === "exchange_different"
+                                ? "bg-primary-fixed text-on-primary-fixed"
+                                : "bg-amber-100 text-amber-900"
+                          }`}
+                        >
+                          {reqTypeLabel}
+                        </span>
+                        <span className="text-[12.5px] font-bold text-on-surface">
+                          #{req.orderId} · {req.customerName}
+                        </span>
+                        {req.items.length > 1 && (
+                          <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums">
+                            · {req.items.length} รายการ
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11.5px] text-on-surface space-y-0.5">
+                        {req.items.map((it, itemIdx) => {
+                          const repSku =
+                            it.replacementSku ||
+                            (req.items.length === 1
+                              ? req.replacementSku
+                              : undefined);
+                          const repName =
+                            it.replacementProductName ||
+                            (req.items.length === 1
+                              ? req.replacementProductName
+                              : undefined);
+                          const repColor = it.replacementSku
+                            ? it.replacementColorName
+                            : req.items.length === 1
+                              ? req.replacementColorName
+                              : undefined;
+                          return (
+                            <p
+                              key={`${it.productId}-${it.itemIndex}-${itemIdx}`}
+                              className="leading-snug"
+                            >
+                              {req.items.length > 1 ? `${itemIdx + 1}. ` : ""}
+                              {it.name} ({it.sku}
+                              {it.colorName ? ` · ${it.colorName}` : ""}) ×
+                              {it.quantity}
+                              {req.type === "exchange_different" && repSku && (
+                                <>
+                                  {" → "}
+                                  <strong className="text-primary">
+                                    {repName} ({repSku}
+                                    {repColor ? ` · ${repColor}` : ""})
+                                  </strong>
+                                </>
+                              )}
+                            </p>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-on-surface-variant">
+                        เหตุผล: <span className="text-on-surface font-medium">{req.reason}</span> · โดย {req.requestedBy} ({req.createdAt})
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onApproveOrderChangeRequest(req.id, true)}
+                        className="h-9 px-3 rounded-lg bg-secondary text-on-secondary text-[12px] font-bold cursor-pointer"
+                      >
+                        อนุมัติ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApproveOrderChangeRequest(req.id, false)}
+                        className="h-9 px-3 rounded-lg bg-error-container text-error text-[12px] font-bold cursor-pointer"
+                      >
+                        ปฏิเสธ
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 bg-secondary-container/70 text-on-secondary-container px-2.5 py-1.5 rounded-lg w-fit">
-            <span className="material-symbols-outlined text-[15px]">
-              check_circle
-            </span>
-            <span className="text-[11px] font-medium">
-              ตัดสต็อกอัตโนมัติ: เปิดใช้งาน
-            </span>
-          </div>
-        </div>
-      </div>
+        )}
 
       {/* Status Tabs */}
       <div
-        className="bg-surface-container rounded-xl p-1 grid grid-cols-2 sm:grid-cols-4 gap-1"
+        className="bg-surface-container rounded-xl p-1 grid grid-cols-2 sm:grid-cols-5 gap-1"
         role="tablist"
       >
         {tabs.map((tab) => {
@@ -1029,20 +977,22 @@ export const OrdersView = memo(function OrdersView({
               }
               return item.picked ? item.quantity : 0;
             };
-            const pickedCount = order.items.filter(
-              (i) => !i.outOfStock && getItemPickedQty(i) >= i.quantity
+            const unpickedCount = order.items.filter(
+              (i) => !i.outOfStock && getItemPickedQty(i) === 0
             ).length;
-            const unpickedCount = Math.max(0, order.items.length - pickedCount);
+            const checkedCount = Math.max(
+              0,
+              order.items.length - unpickedCount
+            );
             const shortOrOutCount = order.items.filter((i) => {
               const qty = getItemPickedQty(i);
               return Boolean(i.outOfStock) || (qty > 0 && qty < i.quantity);
             }).length;
-            const canPickItems =
-              order.status === "pending" || order.status === "packing";
+            const canPickItems = order.status === "packing";
             const activePickFilter = pickFilterByOrder[order.id] ?? "all";
             const pickPercent =
               order.items.length > 0
-                ? Math.round((pickedCount / order.items.length) * 100)
+                ? Math.round((checkedCount / order.items.length) * 100)
                 : 0;
             const statusMeta = ORDER_STATUS_META[order.status];
             const orderTypeLabel =
@@ -1051,6 +1001,36 @@ export const OrdersView = memo(function OrdersView({
                 : order.orderType === "delivery"
                   ? "ส่งของ"
                   : order.channel;
+            const sameDeliveryStaff =
+              Boolean(order.shippedBy) &&
+              Boolean(order.deliveryConfirmedBy) &&
+              order.shippedBy?.trim().toLowerCase() ===
+                order.deliveryConfirmedBy?.trim().toLowerCase();
+            const samePackStaff =
+              Boolean(order.packedBy) &&
+              Boolean(order.readyBy) &&
+              order.packedBy?.trim().toLowerCase() ===
+                order.readyBy?.trim().toLowerCase();
+            const staffSteps = [
+              order.createdBy
+                ? { label: "สร้าง", name: order.createdBy }
+                : null,
+              order.packedBy
+                ? { label: "ยืนยัน/แพ็ค", name: order.packedBy }
+                : null,
+              order.readyBy && !samePackStaff
+                ? { label: "แพ็คเสร็จ", name: order.readyBy }
+                : null,
+              sameDeliveryStaff && order.deliveryConfirmedBy
+                ? { label: "จัดส่ง", name: order.deliveryConfirmedBy }
+                : null,
+              !sameDeliveryStaff && order.shippedBy
+                ? { label: "จัดส่ง", name: order.shippedBy }
+                : null,
+              !sameDeliveryStaff && order.deliveryConfirmedBy
+                ? { label: "ส่งมอบ", name: order.deliveryConfirmedBy }
+                : null,
+            ].filter(Boolean) as { label: string; name: string }[];
 
             return (
               <div
@@ -1063,13 +1043,11 @@ export const OrdersView = memo(function OrdersView({
                       <span className="text-[15.5px] sm:text-[16px] font-semibold text-on-surface">
                         #{renderHighlightedText(order.id, searchQuery)}
                       </span>
-                      {hasActiveSearch && (
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusMeta.badgeClass}`}
-                        >
-                          {statusMeta.label}
-                        </span>
-                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusMeta.badgeClass}`}
+                      >
+                        {statusMeta.label}
+                      </span>
                       {orderTypeLabel && (
                         <span
                           className={`text-[12px] font-semibold inline-flex items-center gap-1 ${
@@ -1095,8 +1073,10 @@ export const OrdersView = memo(function OrdersView({
                           }`}
                         >
                           {unpickedCount === 0
-                            ? `หยิบครบ ${pickedCount}/${order.items.length}`
-                            : `ยังไม่หยิบ ${unpickedCount}/${order.items.length}`}
+                            ? shortOrOutCount > 0
+                              ? `เช็กครบ ${checkedCount}/${order.items.length}`
+                              : `หยิบครบ ${checkedCount}/${order.items.length}`
+                            : `รอหยิบ ${unpickedCount}/${order.items.length}`}
                         </span>
                       )}
                       {shortOrOutCount > 0 && (
@@ -1117,6 +1097,25 @@ export const OrdersView = memo(function OrdersView({
                         · {order.createdAt}
                       </span>
                     </div>
+
+                    {staffSteps.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                        {staffSteps.map((step) => (
+                          <span
+                            key={`${step.label}-${step.name}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40 text-[10.5px] text-on-surface-variant"
+                          >
+                            <span className="material-symbols-outlined text-[12px] text-primary">
+                              badge
+                            </span>
+                            <span className="font-semibold text-on-surface">
+                              {step.label}:
+                            </span>
+                            <span>{step.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center sm:items-start gap-2 shrink-0 ml-auto">
@@ -1191,11 +1190,11 @@ export const OrdersView = memo(function OrdersView({
                             {unpickedCount === 0 ? "task_alt" : "checklist"}
                           </span>
                           <span className="text-on-surface tabular-nums">
-                            หยิบแล้ว {pickedCount}/{order.items.length} รายการ
+                            เช็กแล้ว {checkedCount}/{order.items.length} รายการ
                           </span>
                           {unpickedCount > 0 && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10.5px] font-bold tabular-nums">
-                              ยังไม่หยิบ {unpickedCount}
+                              รอหยิบ {unpickedCount}
                             </span>
                           )}
                         </div>
@@ -1230,11 +1229,11 @@ export const OrdersView = memo(function OrdersView({
                               },
                               {
                                 id: "unpicked",
-                                label: `ยังไม่หยิบ (${unpickedCount})`,
+                                label: `รอหยิบ (${unpickedCount})`,
                               },
                               {
                                 id: "picked",
-                                label: `หยิบแล้ว (${pickedCount})`,
+                                label: `เช็กแล้ว (${checkedCount})`,
                               },
                             ] as const
                           ).map((tabOpt) => {
@@ -1290,11 +1289,13 @@ export const OrdersView = memo(function OrdersView({
                     const missingQty = Math.max(0, item.quantity - itemPickedQty);
                     const isEditingPick = editingPickKey === itemPhotoKey;
 
+                    const isItemUnpicked = !isOutOfStock && itemPickedQty === 0;
+
                     if (canPickItems) {
-                      if (activePickFilter === "unpicked" && isFullyPicked) {
+                      if (activePickFilter === "unpicked" && !isItemUnpicked) {
                         return null;
                       }
-                      if (activePickFilter === "picked" && !isFullyPicked) {
+                      if (activePickFilter === "picked" && isItemUnpicked) {
                         return null;
                       }
                     }
@@ -1319,7 +1320,7 @@ export const OrdersView = memo(function OrdersView({
 
                     return (
                       <div
-                        key={`${order.id}-${item.sku}-${item.colorName || itemIdx}`}
+                        key={`${order.id}-${itemIdx}-${item.sku}`}
                         className={`flex flex-col gap-2 bg-surface-container-lowest/95 p-2.5 rounded-xl border transition-colors ${
                           isOutOfStock
                             ? "border-error/55 bg-error-container/15"
@@ -1463,6 +1464,12 @@ export const OrdersView = memo(function OrdersView({
                                   <span>สี{item.colorName}</span>
                                 </span>
                               )}
+                              {typeof item.returnedQuantity === "number" &&
+                                item.returnedQuantity > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-error-container text-error text-[10.5px] font-bold tabular-nums">
+                                    คืนแล้ว x{item.returnedQuantity}
+                                  </span>
+                                )}
                             </div>
                             {canPickItems ? (
                               <div className="flex items-center gap-1.5 flex-wrap shrink-0">
@@ -1483,15 +1490,17 @@ export const OrdersView = memo(function OrdersView({
                                           : "bg-amber-50 text-amber-900 border border-amber-300/80 hover:bg-amber-100"
                                   }`}
                                 >
-                                  <span className="material-symbols-outlined text-[15px]">
-                                    {isOutOfStock
-                                      ? "block"
-                                      : isPartialPicked
-                                        ? "warning"
-                                        : isFullyPicked
-                                          ? "check_circle"
-                                          : "radio_button_unchecked"}
-                                  </span>
+                                  {(isOutOfStock ||
+                                    isPartialPicked ||
+                                    isFullyPicked) && (
+                                    <span className="material-symbols-outlined text-[15px]">
+                                      {isOutOfStock
+                                        ? "block"
+                                        : isPartialPicked
+                                          ? "warning"
+                                          : "check_circle"}
+                                    </span>
+                                  )}
                                   <span>
                                     {isOutOfStock
                                       ? `สินค้าหมด (0/${item.quantity})`
@@ -1499,7 +1508,7 @@ export const OrdersView = memo(function OrdersView({
                                         ? `หยิบไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`
                                         : isFullyPicked
                                           ? `หยิบแล้ว (${item.quantity}/${item.quantity})`
-                                          : `ยังไม่หยิบ (0/${item.quantity})`}
+                                          : `รอหยิบ (0/${item.quantity})`}
                                   </span>
                                 </button>
                                 {onUpdateItemPick && (
@@ -1535,26 +1544,32 @@ export const OrdersView = memo(function OrdersView({
                                   </button>
                                 )}
                               </div>
-                            ) : (
-                              (isOutOfStock || isPartialPicked) && (
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums shrink-0 ${
-                                    isOutOfStock
-                                      ? "bg-error-container text-error"
-                                      : "bg-amber-100 text-amber-900"
-                                  }`}
-                                >
-                                  <span className="material-symbols-outlined text-[14px]">
-                                    {isOutOfStock ? "block" : "warning"}
-                                  </span>
-                                  <span>
-                                    {isOutOfStock
-                                      ? `สินค้าหมด (0/${item.quantity})`
-                                      : `ได้ไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`}
-                                  </span>
+                            ) : order.status !== "pending" ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums shrink-0 ${
+                                  isOutOfStock
+                                    ? "bg-error-container text-error"
+                                    : isPartialPicked
+                                      ? "bg-amber-100 text-amber-900"
+                                      : "bg-secondary-container/75 text-on-secondary-container"
+                                }`}
+                              >
+                                <span className="material-symbols-outlined text-[14px]">
+                                  {isOutOfStock
+                                    ? "block"
+                                    : isPartialPicked
+                                      ? "warning"
+                                      : "check_circle"}
                                 </span>
-                              )
-                            )}
+                                <span>
+                                  {isOutOfStock
+                                    ? `สินค้าหมด (0/${item.quantity})`
+                                    : isPartialPicked
+                                      ? `ได้ไม่ครบ (${itemPickedQty}/${item.quantity} · ขาด ${missingQty})`
+                                      : `หยิบแล้ว (${item.quantity}/${item.quantity})`}
+                                </span>
+                              </span>
+                            ) : null}
                           </div>
                         </div>
                         </div>
@@ -1702,9 +1717,9 @@ export const OrdersView = memo(function OrdersView({
                     )}
                   {canPickItems &&
                     activePickFilter === "picked" &&
-                    pickedCount === 0 && (
+                    checkedCount === 0 && (
                       <div className="py-3 px-2 text-center text-[12px] text-on-surface-variant">
-                        ยังไม่มีรายการที่หยิบครบ
+                        ยังไม่มีรายการที่ตรวจเช็กแล้ว
                       </div>
                     )}
                 </div>
@@ -1880,6 +1895,44 @@ export const OrdersView = memo(function OrdersView({
                     );
                   })()}
 
+                {/* Active Shipping Status Info Banner */}
+                {order.status === "shipping" && (
+                  <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-sky-100 text-sky-800 flex items-center justify-center shrink-0">
+                        <span className="material-symbols-outlined text-[20px]">
+                          local_shipping
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-bold text-sky-950 truncate">
+                          กำลังจัดส่งสินค้า ·{" "}
+                          {getShippingOptionLabel(
+                            order.shippingOption,
+                            order.carrierName,
+                            order.courier
+                          )}
+                        </p>
+                        <p className="text-[11px] text-sky-800/85 truncate">
+                          {order.trackingCode ? (
+                            <>
+                              เลขพัสดุ:{" "}
+                              <span className="font-mono font-semibold">
+                                {renderHighlightedText(
+                                  order.trackingCode,
+                                  searchQuery
+                                )}
+                              </span>
+                              {" · "}
+                            </>
+                          ) : null}
+                          เมื่อส่งเสร็จแล้ว กรอกชื่อพนักงานและถ่ายรูปยืนยัน 1 ครั้ง
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Delivery Confirmation Proof / Cash Summary for Shipped Orders */}
                 {order.status === "shipped" && (
                   <div className="bg-secondary-container/35 border border-secondary/25 rounded-lg p-2.5 flex items-center justify-between gap-2.5">
@@ -1905,9 +1958,7 @@ export const OrdersView = memo(function OrdersView({
                           <span className="material-symbols-outlined text-[19px]">
                             {order.deliveryMethod === "cash"
                               ? "payments"
-                              : order.deliveryMethod === "photo_proof"
-                                ? "photo_camera"
-                                : "pending_actions"}
+                              : "photo_camera"}
                           </span>
                         </div>
                       )}
@@ -1917,7 +1968,7 @@ export const OrdersView = memo(function OrdersView({
                             ? `ชำระเงินสดแล้ว (รับ ฿${(order.cashReceivedThb ?? order.totalThb).toLocaleString()})`
                             : order.deliveryMethod === "photo_proof"
                               ? "ถ่ายรูปยืนยันการจัดส่งแล้ว"
-                              : "ยังไม่ยืนยันรูปจัดส่ง / รับเงินสด"}
+                              : "จัดส่งสินค้าแล้ว (รอแนบหลักฐาน)"}
                         </p>
                         <p className="text-[11px] text-on-surface-variant truncate">
                           {getShippingOptionLabel(
@@ -1951,98 +2002,291 @@ export const OrdersView = memo(function OrdersView({
                     <button
                       type="button"
                       onClick={() => onOpenDeliveryConfirm(order)}
-                      className={`shrink-0 h-9 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      className={`shrink-0 h-9 px-3 rounded-lg text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                         order.deliveryMethod
                           ? "bg-surface-container-lowest text-primary border border-outline-variant/50 hover:bg-primary-fixed/30"
                           : "bg-secondary text-on-secondary shadow-sm"
                       }`}
                     >
-                      <span className="material-symbols-outlined text-[15px]">
-                        {order.deliveryMethod ? "visibility" : "photo_camera"}
-                      </span>
                       <span>
                         {order.deliveryMethod
                           ? "ดูหลักฐาน"
-                          : "ยืนยันส่ง/เงินสด"}
+                          : "ถ่ายรูปยืนยัน"}
                       </span>
                     </button>
                   </div>
                 )}
 
+                {/* Exchange / Return Requests Status Trail for This Order */}
+                {(() => {
+                  const orderReqs = changeRequestsByOrderId.get(order.id);
+                  if (!orderReqs || orderReqs.length === 0) return null;
+                  return (
+                    <div className="space-y-2">
+                      {orderReqs.map((req) => {
+                        const isReturn = req.type === "return";
+                        const isDiffSku = req.type === "exchange_different";
+                        const isPending = req.status === "pending";
+                        const isApprovedWaitingExchange =
+                          req.status === "approved" && !isReturn;
+                        const isCompleted =
+                          req.status === "completed" ||
+                          (req.status === "approved" && isReturn);
+                        const isRejected = req.status === "rejected";
+
+                        const statusTitle = isPending
+                          ? isReturn
+                            ? "รออนุมัติคืนสินค้า"
+                            : isDiffSku
+                              ? "รออนุมัติเปลี่ยนรหัสสินค้าในบิล"
+                              : "รออนุมัติเปลี่ยนสินค้า (รหัสเดิม)"
+                          : isApprovedWaitingExchange
+                            ? isDiffSku
+                              ? "เปลี่ยนรหัสสินค้าในบิลแล้ว (รอส่งเปลี่ยน)"
+                              : "เปลี่ยนสินค้า (รอส่งเปลี่ยน)"
+                            : isCompleted
+                              ? isReturn
+                                ? "คืนสินค้าแล้ว (เพิ่มเข้าคลังแล้ว)"
+                                : "เปลี่ยนสินค้าเสร็จแล้ว"
+                              : "ปฏิเสธคำขอเปลี่ยน/คืนสินค้า";
+
+                        const boxClass = isPending
+                          ? "bg-amber-50/90 border-amber-300/80"
+                          : isApprovedWaitingExchange
+                            ? "bg-sky-50/90 border-sky-300/80"
+                            : isCompleted
+                              ? "bg-secondary-container/35 border-secondary/30"
+                              : "bg-error-container/30 border-error/30";
+
+                        const badgeClass = isPending
+                          ? "bg-amber-200/80 text-amber-950"
+                          : isApprovedWaitingExchange
+                            ? "bg-sky-200/80 text-sky-950"
+                            : isCompleted
+                              ? "bg-secondary-container text-on-secondary-container"
+                              : "bg-error-container text-error";
+
+                        return (
+                          <div
+                            key={req.id}
+                            className={`rounded-lg p-2.5 border space-y-1.5 ${boxClass}`}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${badgeClass}`}
+                              >
+                                <span className="material-symbols-outlined text-[14px]">
+                                  {isReturn ? "restore" : "autorenew"}
+                                </span>
+                                <span>
+                                  {statusTitle}
+                                  {req.items.length > 1
+                                    ? ` (${req.items.length} รายการ)`
+                                    : ""}
+                                </span>
+                              </span>
+                              <span className="text-[10.5px] text-on-surface-variant">
+                                {req.createdAt}
+                              </span>
+                            </div>
+
+                            <div className="text-[11.5px] text-on-surface leading-snug space-y-0.5">
+                              {req.items.map((it, itemIdx) => {
+                                const repSku =
+                                  it.replacementSku ||
+                                  (req.items.length === 1
+                                    ? req.replacementSku
+                                    : undefined);
+                                const repName =
+                                  it.replacementProductName ||
+                                  (req.items.length === 1
+                                    ? req.replacementProductName
+                                    : undefined);
+                                const repColor = it.replacementSku
+                                  ? it.replacementColorName
+                                  : req.items.length === 1
+                                    ? req.replacementColorName
+                                    : undefined;
+                                return (
+                                  <p
+                                    key={`${it.productId}-${it.itemIndex}-${itemIdx}`}
+                                  >
+                                    <span className="font-semibold">
+                                      {req.items.length > 1
+                                        ? `${itemIdx + 1}. `
+                                        : ""}
+                                      {it.name} ({it.sku}
+                                      {it.colorName ? ` · ${it.colorName}` : ""}
+                                      ) ×{it.quantity}
+                                    </span>
+                                    {isDiffSku && repSku && (
+                                      <>
+                                        {" → "}
+                                        <strong className="text-primary">
+                                          {repName} ({repSku}
+                                          {repColor ? ` · ${repColor}` : ""})
+                                        </strong>
+                                      </>
+                                    )}
+                                  </p>
+                                );
+                              })}
+                            </div>
+
+                            <p className="text-[11px] text-on-surface-variant leading-snug">
+                              เหตุผล:{" "}
+                              <span className="text-on-surface font-medium">
+                                {req.reason}
+                              </span>
+                            </p>
+
+                            <div className="flex items-center gap-1.5 flex-wrap text-[10.5px] text-on-surface-variant">
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-container-lowest/80 border border-outline-variant/35">
+                                แจ้งโดย: <strong className="text-on-surface">{req.requestedBy}</strong>
+                              </span>
+                              {req.resolvedBy && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-container-lowest/80 border border-outline-variant/35">
+                                  {isRejected ? "ปฏิเสธโดย:" : "อนุมัติโดย:"}{" "}
+                                  <strong className="text-on-surface">{req.resolvedBy}</strong>
+                                </span>
+                              )}
+                              {req.exchangeDeliveredBy && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-secondary-container/70 text-on-secondary-container font-semibold">
+                                  ส่งเปลี่ยนโดย: {req.exchangeDeliveredBy}
+                                  {req.exchangeDeliveredAtLabel
+                                    ? ` (${req.exchangeDeliveredAtLabel})`
+                                    : ""}
+                                </span>
+                              )}
+                            </div>
+
+                            {isPending &&
+                              role === "owner" &&
+                              onApproveOrderChangeRequest && (
+                                <div className="flex items-center gap-1.5 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onApproveOrderChangeRequest(req.id, true)
+                                    }
+                                    className="flex-1 h-9 rounded-lg bg-secondary text-on-secondary text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">
+                                      check_circle
+                                    </span>
+                                    <span>อนุมัติคำขอ</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onApproveOrderChangeRequest(req.id, false)
+                                    }
+                                    className="flex-1 h-9 rounded-lg bg-error-container text-error text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">
+                                      cancel
+                                    </span>
+                                    <span>ปฏิเสธ</span>
+                                  </button>
+                                </div>
+                              )}
+
+                            {isApprovedWaitingExchange &&
+                              onCompleteExchangeDelivery && (
+                                <button
+                                  type="button"
+                                  onClick={() => onCompleteExchangeDelivery(req)}
+                                  className="w-full h-9 mt-1 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]">
+                                    local_shipping
+                                  </span>
+                                  <span>ส่งเปลี่ยนสินค้าเสร็จแล้ว (กรอกชื่อพนักงาน)</span>
+                                </button>
+                              )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+
                 {/* Actions Footer */}
                 <div className="flex flex-col gap-2 pt-1">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenShareOrder(order)}
-                      title={`แชร์ออเดอร์ของ${formatOrderOwnerLabel(order.customerName)} (#${order.id})`}
-                      className="col-span-2 sm:col-span-1 min-h-[42px] px-3 rounded-lg bg-primary-fixed/80 hover:bg-primary-fixed text-on-primary-fixed border border-primary/25 font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer min-w-0"
-                    >
-                      <span className="material-symbols-outlined text-[18px] shrink-0">
-                        share
-                      </span>
-                      <span className="truncate">
-                        ส่งสถานะให้ลูกค้า · {formatOrderOwnerLabel(order.customerName)}
-                      </span>
-                    </button>
+                  {order.status !== "pending" && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenShareOrder(order)}
+                        title={`แชร์ออเดอร์ของ${formatOrderOwnerLabel(order.customerName)} (#${order.id})`}
+                        className="col-span-2 sm:col-span-1 min-h-[42px] px-3 rounded-lg bg-primary-fixed/80 hover:bg-primary-fixed text-on-primary-fixed border border-primary/25 font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer min-w-0"
+                      >
+                        <span className="material-symbols-outlined text-[18px] shrink-0">
+                          share
+                        </span>
+                        <span className="truncate">
+                          ส่งสถานะให้ลูกค้า · {formatOrderOwnerLabel(order.customerName)}
+                        </span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenPaymentQr(order)}
-                      className="min-h-[42px] px-3 rounded-lg bg-[#113566] hover:bg-[#0d2a52] text-white font-semibold text-[12.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">
-                        qr_code_2
-                      </span>
-                      <span className="whitespace-nowrap">QR ชำระเงิน</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPaymentQr(order)}
+                        className="min-h-[42px] px-3 rounded-lg bg-[#113566] hover:bg-[#0d2a52] text-white font-semibold text-[12.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          qr_code_2
+                        </span>
+                        <span className="whitespace-nowrap">QR ชำระเงิน</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (order.status === "ready_to_ship") {
-                          const selectedOption =
-                            getSelectedShippingOption(order);
-                          const carrierName =
-                            selectedOption === "carrier"
-                              ? getResolvedCarrierName(order) || "Flash Express"
-                              : undefined;
-                          const trackingVal =
-                            trackingByOrder[order.id] ?? order.trackingCode;
-                          onOpenPrintLabel({
-                            ...order,
-                            shippingOption: selectedOption,
-                            carrierName,
-                            courier:
-                              carrierName &&
-                              COURIERS.includes(carrierName as CourierName)
-                                ? (carrierName as CourierName)
-                                : order.courier,
-                            trackingCode: trackingVal || undefined,
-                          });
-                        } else {
-                          onOpenPrintLabel(order);
-                        }
-                      }}
-                      className="min-h-[42px] px-3 rounded-lg bg-surface-container text-on-surface font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer hover:bg-surface-container-high"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">
-                        print
-                      </span>
-                      <span className="truncate">พิมพ์ใบปะหน้า</span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (order.status === "ready_to_ship") {
+                            const selectedOption =
+                              getSelectedShippingOption(order);
+                            const carrierName =
+                              selectedOption === "carrier"
+                                ? getResolvedCarrierName(order) || "Flash Express"
+                                : undefined;
+                            const trackingVal =
+                              trackingByOrder[order.id] ?? order.trackingCode;
+                            onOpenPrintLabel({
+                              ...order,
+                              shippingOption: selectedOption,
+                              carrierName,
+                              courier:
+                                carrierName &&
+                                COURIERS.includes(carrierName as CourierName)
+                                  ? (carrierName as CourierName)
+                                  : order.courier,
+                              trackingCode: trackingVal || undefined,
+                            });
+                          } else {
+                            onOpenPrintLabel(order);
+                          }
+                        }}
+                        className="min-h-[42px] px-3 rounded-lg bg-surface-container text-on-surface font-semibold text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer hover:bg-surface-container-high"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          print
+                        </span>
+                        <span className="truncate">พิมพ์ใบปะหน้า</span>
+                      </button>
+                    </div>
+                  )}
 
                   {order.status === "pending" && (
                     <button
                       type="button"
                       onClick={() => onConfirmPack(order.id)}
-                      className="w-full min-h-[46px] px-3 rounded-lg bg-primary text-on-primary font-semibold text-[13px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
+                      className="w-full min-h-[46px] px-3 rounded-lg bg-primary text-on-primary font-semibold text-[13.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer hover:bg-primary-dim"
                     >
                       <span className="material-symbols-outlined text-[19px]">
-                        inventory
+                        check_circle
                       </span>
-                      <span className="truncate">ยืนยันแพ็คของ (ตัดสต็อก)</span>
+                      <span className="truncate">คอนเฟิร์มออเดอร์</span>
                     </button>
                   )}
 
@@ -2055,19 +2299,19 @@ export const OrdersView = memo(function OrdersView({
                       <span className="material-symbols-outlined text-[19px]">
                         outbox
                       </span>
-                      <span className="truncate">แพ็คเสร็จ (รอจัดส่ง)</span>
+                      <span className="truncate">แพ็คเสร็จ · รอจัดส่ง</span>
                     </button>
                   )}
 
                   {order.status === "ready_to_ship" &&
                     (() => {
                       const selectedOption = getSelectedShippingOption(order);
-                      const confirmLabel =
+                      const startLabel =
                         selectedOption === "store_delivery"
-                          ? "ยืนยันส่งถึงหน้าร้าน"
+                          ? "เริ่มจัดส่งถึงหน้าร้าน"
                           : selectedOption === "store_pickup"
-                            ? "ยืนยันรับหน้าร้าน"
-                            : "ยืนยันส่งขนส่งแล้ว";
+                            ? "เริ่มส่งมอบหน้าร้าน"
+                            : "เริ่มจัดส่งผ่านขนส่ง";
                       return (
                         <button
                           type="button"
@@ -2078,7 +2322,7 @@ export const OrdersView = memo(function OrdersView({
                               if (!resolvedCarrier) {
                                 setCarrierErrorByOrder((prev) => ({
                                   ...prev,
-                                  [order.id]: "กรุณาระบุชื่อบริษัทขนส่งก่อนยืนยัน",
+                                  [order.id]: "กรุณาระบุชื่อบริษัทขนส่งก่อนเริ่มจัดส่ง",
                                 }));
                                 return;
                               }
@@ -2112,10 +2356,25 @@ export const OrdersView = memo(function OrdersView({
                                 ? "storefront"
                                 : "local_shipping"}
                           </span>
-                          <span className="truncate">{confirmLabel}</span>
+                          <span className="truncate">{startLabel}</span>
                         </button>
                       );
                     })()}
+
+                  {order.status === "shipping" && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDeliveryConfirm(order)}
+                      className="w-full min-h-[46px] px-3 rounded-lg bg-secondary text-on-secondary hover:bg-secondary-dim font-semibold text-[13.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-transform cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[19px] shrink-0">
+                        photo_camera
+                      </span>
+                      <span className="truncate">
+                        จัดส่งเสร็จแล้ว · ถ่ายรูปยืนยัน
+                      </span>
+                    </button>
+                  )}
 
                   {order.status === "shipped" && (
                     <button
@@ -2130,11 +2389,41 @@ export const OrdersView = memo(function OrdersView({
                       </span>
                       <span className="truncate">
                         {order.deliveryMethod
-                          ? "ดู/แก้ไขการยืนยัน"
-                          : "ถ่ายรูปยืนยัน / เงินสด"}
+                          ? "ดู/แก้ไขหลักฐานจัดส่ง"
+                          : "ถ่ายรูปยืนยันการจัดส่ง"}
                       </span>
                     </button>
                   )}
+
+                  {(order.status === "shipping" || order.status === "shipped") &&
+                    (onOpenExchangeOrder || onOpenReturnOrder) && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {onOpenExchangeOrder && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenExchangeOrder(order)}
+                            className="min-h-[42px] px-3 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300/80 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0">
+                              autorenew
+                            </span>
+                            <span className="truncate">เปลี่ยนสินค้า</span>
+                          </button>
+                        )}
+                        {onOpenReturnOrder && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenReturnOrder(order)}
+                            className="min-h-[42px] px-3 rounded-lg bg-error-container/50 hover:bg-error-container text-error border border-error/25 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[18px] shrink-0">
+                              restore
+                            </span>
+                            <span className="truncate">คืนสินค้า</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                 </div>
               </div>
             );
@@ -2245,9 +2534,10 @@ export const OrdersView = memo(function OrdersView({
                     onChange={(e) => setEditStatus(e.target.value as OrderStatus)}
                     className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/50 text-[13px] text-on-surface focus:outline-none focus:border-primary"
                   >
-                    <option value="pending">ออเดอร์ใหม่ (รอดำเนินการ)</option>
+                    <option value="pending">รอยืนยันออเดอร์</option>
                     <option value="packing">กำลังแพ็ค</option>
-                    <option value="ready_to_ship">พร้อมจัดส่ง</option>
+                    <option value="ready_to_ship">รอจัดส่ง</option>
+                    <option value="shipping">กำลังจัดส่ง</option>
                     <option value="shipped">จัดส่งแล้ว</option>
                   </select>
                 </div>

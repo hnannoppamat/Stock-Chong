@@ -858,13 +858,13 @@ export function PublicShopOrderView({
     if (!catalog) return [];
     const q = deferredSearchQuery.trim().toLowerCase();
 
-    // When conversational assistant has ranked results, show all matching ready-to-ship items in relevance order
+    // When conversational assistant has ranked results, show all matching items (including sold-out items marked clearly) in relevance order
     if (assistantMatchIds !== null) {
       const byId = new Map(catalog.products.map((p) => [p.id, p]));
       const ranked: PublicShopProduct[] = [];
       for (const id of assistantMatchIds) {
         const prod = byId.get(id);
-        if (!prod || prod.stock <= 0) continue;
+        if (!prod) continue;
         if (
           selectedCategories.length > 0 &&
           !selectedCategories.includes(prod.category)
@@ -900,8 +900,7 @@ export function PublicShopOrderView({
       return ranked;
     }
 
-    return catalog.products.filter((p) => {
-      if (p.stock <= 0) return false;
+    const matched = catalog.products.filter((p) => {
       if (
         selectedCategories.length > 0 &&
         !selectedCategories.includes(p.category)
@@ -925,6 +924,14 @@ export function PublicShopOrderView({
         Boolean(colorMatch)
       );
     });
+    // Keep available in-stock products first while still displaying sold-out products so customers know they are out of stock
+    const inStockList: PublicShopProduct[] = [];
+    const outOfStockList: PublicShopProduct[] = [];
+    for (const item of matched) {
+      if (item.stock > 0) inStockList.push(item);
+      else outOfStockList.push(item);
+    }
+    return [...inStockList, ...outOfStockList];
   }, [
     catalog,
     deferredSearchQuery,
@@ -1505,6 +1512,7 @@ export function PublicShopOrderView({
   }
 
   const inStockProductsCount = catalog.products.filter((p) => p.stock > 0).length;
+  const outOfStockProductsCount = catalog.products.length - inStockProductsCount;
 
   return (
     <div className="min-h-screen bg-white text-on-surface pb-28">
@@ -1544,10 +1552,15 @@ export function PublicShopOrderView({
                 {t(SHOP_SHARE_TITLE, "สั่งซื้อสินค้า ร้านจง หาดใหญ่ Dénewbagstore")}
               </h1>
               <p className="text-[11px] sm:text-[11.5px] text-on-surface-variant truncate tabular-nums">
-                {t(
-                  `สินค้าพร้อมส่งในคลัง ${inStockProductsCount} รุ่น · แตะสินค้าเพื่อเลือกสีและสั่งซื้อ`,
-                  `现货库存 ${inStockProductsCount} 款 · 点击商品查看详情并加入购物车`
-                )}
+                {outOfStockProductsCount > 0
+                  ? t(
+                      `พร้อมส่ง ${inStockProductsCount} รุ่น · หมด ${outOfStockProductsCount} รุ่น · แตะสินค้าเพื่อดูรายละเอียดและสั่งซื้อ`,
+                      `现货 ${inStockProductsCount} 款 · 售罄 ${outOfStockProductsCount} 款 · 点击商品查看详情`
+                    )
+                  : t(
+                      `สินค้าพร้อมส่งในคลัง ${inStockProductsCount} รุ่น · แตะสินค้าเพื่อเลือกสีและสั่งซื้อ`,
+                      `现货库存 ${inStockProductsCount} 款 · 点击商品查看详情并加入购物车`
+                    )}
               </p>
             </div>
           </div>
@@ -2189,13 +2202,11 @@ export function PublicShopOrderView({
         {categories.length > 0 && (() => {
           const visibleCategories = categories.filter((cat) => {
             const count = catalog.products.filter(
-              (p) => p.category === cat && p.stock > 0
+              (p) => p.category === cat
             ).length;
             return count > 0 || selectedCategories.includes(cat);
           });
-          const totalVisibleCount = catalog.products.filter(
-            (p) => p.stock > 0
-          ).length;
+          const totalVisibleCount = catalog.products.length;
 
           return (
             <div ref={catalogSectionRef} className="flex flex-col gap-2 scroll-mt-20">
@@ -2283,7 +2294,7 @@ export function PublicShopOrderView({
 
                     {visibleCategories.map((cat) => {
                       const count = catalog.products.filter(
-                        (p) => p.category === cat && p.stock > 0
+                        (p) => p.category === cat
                       ).length;
                       const active = selectedCategories.includes(cat);
                       return (
@@ -2423,9 +2434,9 @@ export function PublicShopOrderView({
                         </span>
                       )}
                       {isOutOfStock && (
-                        <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                          <span className="px-2.5 py-1 rounded-lg bg-white/95 text-on-surface text-[11.5px] font-bold">
-                            {t("สินค้าหมดชั่วคราว", "暂时缺货")}
+                        <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                          <span className="px-3 py-1 rounded-lg bg-error text-on-error text-[12px] font-bold shadow-sm">
+                            {t("สินค้าหมด", "已售罄")}
                           </span>
                         </div>
                       )}
@@ -2443,14 +2454,14 @@ export function PublicShopOrderView({
                         <span
                           className={`font-semibold shrink-0 tabular-nums ${
                             isOutOfStock
-                              ? "text-error"
+                              ? "text-error font-bold"
                               : effectiveStock <= 5
                                 ? "text-primary"
                                 : "text-[#146e48]"
                           }`}
                         >
                           {isOutOfStock
-                            ? t("หมด", "缺货")
+                            ? t("หมด", "已售罄")
                             : effectiveStock <= 5
                               ? t(`เหลือ ${effectiveStock.toLocaleString()} ใบ`, `剩 ${effectiveStock.toLocaleString()} 件`)
                               : t("พร้อมส่ง", "现货")}
@@ -2515,11 +2526,11 @@ export function PublicShopOrderView({
                         className={`w-full h-9 rounded-xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary ${fontClasses.actionBtn} font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors`}
                       >
                         <span className="material-symbols-outlined text-[16px]">
-                          add_shopping_cart
+                          {isOutOfStock ? "remove_shopping_cart" : "add_shopping_cart"}
                         </span>
                         <span>
                           {isOutOfStock
-                            ? t("สินค้าหมด", "缺货")
+                            ? t("สินค้าหมด", "已售罄")
                             : t("เลือกสินค้า", "选购商品")}
                         </span>
                       </button>
@@ -2689,6 +2700,13 @@ export function PublicShopOrderView({
                 <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-lg bg-white/95 text-on-surface text-[11px] font-mono font-bold shadow-xs">
                   {prod.sku}
                 </span>
+                {overallOut && (
+                  <div className="absolute inset-0 bg-black/30 flex items-center justify-center pointer-events-none">
+                    <span className="px-4 py-1.5 rounded-xl bg-error text-on-error text-[14px] font-bold shadow-md">
+                      {t("สินค้าหมด", "已售罄")}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Product Details & Controls */}
@@ -2718,7 +2736,7 @@ export function PublicShopOrderView({
                       }`}
                     >
                       {overallOut
-                        ? t("สินค้าหมดชั่วคราว", "暂时缺货")
+                        ? t("สินค้าหมด", "已售罄")
                         : prod.stock <= 5
                           ? t(`เหลือ ${prod.stock} ใบ`, `仅剩 ${prod.stock} 件`)
                           : t("สินค้าพร้อมส่ง", "现货充足")}
@@ -2815,7 +2833,7 @@ export function PublicShopOrderView({
                                 <p className="text-[11px] text-on-surface-variant tabular-nums leading-tight mt-0.5">
                                   {colorOut ? (
                                     <span className="text-error font-semibold">
-                                      {t("หมดชั่วคราว", "暂时缺货")}
+                                      {t("หมด", "已售罄")}
                                     </span>
                                   ) : effStock <= 5 ? (
                                     <span className="text-primary font-semibold">
@@ -3089,11 +3107,11 @@ export function PublicShopOrderView({
                   className="flex-1 h-12 px-4 rounded-2xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary text-[14px] font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:cursor-not-allowed active:scale-[0.98] transition-all"
                 >
                   <span className="material-symbols-outlined text-[20px]">
-                    add_shopping_cart
+                    {overallOut ? "remove_shopping_cart" : "add_shopping_cart"}
                   </span>
                   <span className="tabular-nums">
                     {overallOut
-                      ? t("สินค้าหมดชั่วคราว", "暂时缺货")
+                      ? t("สินค้าหมด", "已售罄")
                       : hasColors && totalSelectedQty <= 0
                         ? t("กด + เลือกจำนวนสีที่ต้องการ", "请点击 + 选择颜色数量")
                         : !hasColors && singleRemainingAddable <= 0

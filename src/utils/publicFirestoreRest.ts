@@ -26,6 +26,7 @@ const VALID_ORDER_STATUSES: OrderStatus[] = [
   "pending",
   "packing",
   "ready_to_ship",
+  "shipping",
   "shipped",
 ];
 

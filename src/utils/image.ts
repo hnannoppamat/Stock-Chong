@@ -1,8 +1,5 @@
-const TARGET_MAX_DIMENSION = 760;
-const TARGET_JPEG_QUALITY = 0.74;
-const MIN_JPEG_QUALITY = 0.56;
-const TARGET_UPLOAD_MAX_BYTES = 105 * 1024;
-const FAST_PASS_MAX_BYTES = 90 * 1024;
+const TARGET_MAX_DIMENSION = 800;
+const TARGET_JPEG_QUALITY = 0.7;
 
 const THUMB_FRAGMENT_PREFIX = "#thumb=";
 
@@ -17,8 +14,13 @@ const loadedImageUrlSet = new Set<string>();
  * Registers an already-compressed uploaded Blob as an instant in-memory `blob:` preview URL
  * so newly uploaded photos render in 0ms without re-downloading from the CDN.
  */
-function registerLocalBlobPreview(blob: Blob, keys: (string | undefined)[]): void {
-  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+function registerLocalBlobPreview(
+  blob: Blob,
+  keys: (string | undefined)[]
+): void {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return;
+  }
   const cleanKeys = Array.from(
     new Set(
       keys
@@ -47,7 +49,10 @@ function registerLocalBlobPreview(blob: Blob, keys: (string | undefined)[]): voi
       }
       localBlobPreviewMap.delete(key);
       localBlobPreviewMap.set(key, objectUrl);
-      localBlobRefCounts.set(objectUrl, (localBlobRefCounts.get(objectUrl) || 0) + 1);
+      localBlobRefCounts.set(
+        objectUrl,
+        (localBlobRefCounts.get(objectUrl) || 0) + 1
+      );
       markImageUrlLoaded(objectUrl);
     }
 
@@ -110,15 +115,18 @@ export function hasImageUrlLoaded(url?: string): boolean {
 }
 
 /**
- * Reads client-side ImgBB API key from Vite environment (`VITE_IMGBB_API_KEY`).
- * Allows direct browser-to-ImgBB uploads without needing any backend proxy.
+ * Reads Cloudinary Unsigned Upload configuration from Vite environment.
+ * Uses only public `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_CLOUDINARY_UPLOAD_PRESET` (no API Secret).
  */
-function getClientImgbbApiKey(): string {
+function getCloudinaryConfig(): { cloudName: string; uploadPreset: string } {
   try {
     const env = import.meta.env as Record<string, string | undefined>;
-    return (env.VITE_IMGBB_API_KEY || "").trim();
+    return {
+      cloudName: (env.VITE_CLOUDINARY_CLOUD_NAME || "").trim(),
+      uploadPreset: (env.VITE_CLOUDINARY_UPLOAD_PRESET || "").trim(),
+    };
   } catch {
-    return "";
+    return { cloudName: "", uploadPreset: "" };
   }
 }
 
@@ -138,25 +146,32 @@ export function sanitizeFirestoreImageUrl(url: unknown): string | undefined {
 }
 
 /**
- * Encodes both full ImgBB URL and fast medium/thumb URL
- * into a single standard HTTPS URL string using a `#thumb=` fragment.
+ * Builds a fast Cloudinary thumbnail delivery URL (400px, auto format/quality)
+ * while preserving legacy ImgBB (`i.ibb.co`) `#thumb=` URLs intact.
  */
-function encodeDualImageUrl(fullUrl: string, thumbUrl?: string): string {
-  const cleanFull = fullUrl.trim().split("#")[0] || "";
-  if (!cleanFull) return "";
-  const cleanThumb = thumbUrl ? thumbUrl.trim().split("#")[0] : "";
-  if (
-    cleanThumb &&
-    cleanThumb !== cleanFull &&
-    cleanThumb.startsWith("https://")
-  ) {
-    return `${cleanFull}${THUMB_FRAGMENT_PREFIX}${encodeURIComponent(cleanThumb)}`;
+function buildCloudinaryThumbUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname.toLowerCase() !== "res.cloudinary.com") return url;
+    const marker = "/image/upload/";
+    const idx = parsed.pathname.indexOf(marker);
+    if (idx < 0) return url;
+    const afterMarker = parsed.pathname.slice(idx + marker.length);
+    // Avoid double-inserting transformations if already transformed
+    if (/^(?:[a-z]{1,3}_[^/]+,?)+(\/|$)/.test(afterMarker)) {
+      return url;
+    }
+    const prefix = parsed.pathname.slice(0, idx + marker.length);
+    parsed.pathname = `${prefix}f_auto,q_auto,w_400,c_limit/${afterMarker}`;
+    return parsed.toString();
+  } catch {
+    return url;
   }
-  return cleanFull;
 }
 
 /**
  * Extracts the fast lightweight thumbnail/medium URL for product grids & tables.
+ * Supports both new Cloudinary URLs and legacy ImgBB (`i.ibb.co`) URLs.
  */
 export function getThumbnailImageUrl(rawUrl?: string): string {
   if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -173,6 +188,9 @@ export function getThumbnailImageUrl(rawUrl?: string): string {
     }
     return trimmed.slice(0, hashIdx);
   }
+  if (trimmed.startsWith("https://res.cloudinary.com/")) {
+    return buildCloudinaryThumbUrl(trimmed);
+  }
   return trimmed;
 }
 
@@ -188,6 +206,7 @@ export function getFullResImageUrl(rawUrl?: string): string {
 }
 
 const PROXYABLE_IMAGE_HOSTS = new Set([
+  "res.cloudinary.com",
   "i.ibb.co",
   "ibb.co",
   "image.ibb.co",
@@ -325,9 +344,7 @@ async function renderSourceAtDimension(
   srcWidth: number,
   srcHeight: number,
   targetMaxDim: number,
-  initialQuality: number,
-  minQuality: number,
-  maxBytes?: number
+  quality: number
 ): Promise<Blob | null> {
   const { width, height } = computeResizedDimensions(
     srcWidth,
@@ -345,20 +362,9 @@ async function renderSourceAtDimension(
     ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "medium";
-    // Single-pass GPU/CPU draw keeps mobile camera compression ~2-3x faster
     ctx.drawImage(source, 0, 0, width, height);
 
-    let blob = await canvasToJpegBlob(canvas, initialQuality);
-    if (!blob) return null;
-
-    // Single quick quality reduction pass only if photo still exceeds upload byte budget
-    if (maxBytes !== undefined && blob.size > maxBytes && initialQuality > minQuality) {
-      const nextQuality = Math.max(minQuality, Number((initialQuality - 0.14).toFixed(2)));
-      const smaller = await canvasToJpegBlob(canvas, nextQuality);
-      if (smaller && smaller.size < blob.size) blob = smaller;
-    }
-
-    return blob;
+    return await canvasToJpegBlob(canvas, quality);
   } catch {
     return null;
   } finally {
@@ -376,19 +382,29 @@ async function isHeicOrHeifBlob(file: Blob): Promise<boolean> {
   ) {
     return true;
   }
-  const fileName = "name" in file && typeof file.name === "string"
-    ? file.name.toLowerCase()
-    : "";
+  const fileName =
+    "name" in file && typeof file.name === "string"
+      ? file.name.toLowerCase()
+      : "";
   if (fileName.endsWith(".heic") || fileName.endsWith(".heif")) {
     return true;
   }
-  // Inspect ISO BMFF header (`ftypheic`, `ftypheix`, `ftypmif1`, etc.) when iOS omits MIME type
   try {
     const headerBuf = await file.slice(0, 16).arrayBuffer();
     const bytes = new Uint8Array(headerBuf);
     if (bytes.length >= 12) {
-      const boxType = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
-      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+      const boxType = String.fromCharCode(
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7]
+      );
+      const brand = String.fromCharCode(
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11]
+      ).toLowerCase();
       if (
         boxType === "ftyp" &&
         (brand.startsWith("hei") ||
@@ -424,8 +440,7 @@ async function convertHeicToJpegBlob(file: Blob): Promise<Blob | null> {
 async function decodeAndCompressBlob(
   blob: Blob,
   maxDimension: number,
-  initialQuality: number,
-  maxBytes?: number
+  quality: number
 ): Promise<Blob | null> {
   // Prefer ObjectURL + ImageElement + HTML5 Canvas (auto-applies EXIF orientation on modern iOS Safari)
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
@@ -451,9 +466,7 @@ async function decodeAndCompressBlob(
             img.naturalWidth || img.width,
             img.naturalHeight || img.height,
             maxDimension,
-            initialQuality,
-            MIN_JPEG_QUALITY,
-            maxBytes
+            quality
           ).then(finish, () => finish(null));
         };
         img.src = objectUrl;
@@ -474,9 +487,7 @@ async function decodeAndCompressBlob(
         bitmap.width,
         bitmap.height,
         maxDimension,
-        initialQuality,
-        MIN_JPEG_QUALITY,
-        maxBytes
+        quality
       );
     } catch {
       return null;
@@ -493,8 +504,8 @@ async function decodeAndCompressBlob(
 }
 
 /**
- * Converts iPhone HEIC/HEIF or any image file to an optimized binary JPEG Blob
- * (max width/height 760px preserving aspect ratio, ~45-95 KB) ready for fast upload.
+ * Resizes any selected image (including iPhone HEIC/HEIF) so the longest side is <= 800px
+ * preserving aspect ratio, and compresses it to JPEG quality 0.7 (70%) before upload.
  */
 async function prepareJpegForUpload(
   file: File,
@@ -502,40 +513,25 @@ async function prepareJpegForUpload(
   quality = TARGET_JPEG_QUALITY
 ): Promise<Blob> {
   const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
-  const safeQuality = Math.min(0.86, Math.max(MIN_JPEG_QUALITY, quality));
-  const mime = (file.type || "").toLowerCase();
-
-  // Fast-path bypass: already-small JPEG/WebP (e.g. from LiveCameraModal or pre-compressed photos)
-  // skips redundant decode + canvas re-encode completely.
-  if (
-    (mime === "image/jpeg" || mime === "image/jpg" || mime === "image/webp") &&
-    file.size > 0 &&
-    file.size <= FAST_PASS_MAX_BYTES
-  ) {
-    return file;
-  }
-
+  const safeQuality = Math.min(0.9, Math.max(0.4, quality));
   const heicDetected = await isHeicOrHeifBlob(file);
 
   // Try native browser decode first (iOS Safari decodes HEIC directly onto Canvas -> JPEG)
   const nativeEncoded = await decodeAndCompressBlob(
     file,
     safeMaxDim,
-    safeQuality,
-    TARGET_UPLOAD_MAX_BYTES
+    safeQuality
   );
   if (nativeEncoded) return nativeEncoded;
 
-  // If native decode failed (e.g. HEIC on non-Safari browsers or unsupported HEIF profile),
-  // convert HEIC -> JPEG via lazy-loaded heic2any, then resize to max 760px.
+  // If native decode failed (e.g. HEIC on non-Safari browsers), convert HEIC -> JPEG via heic2any
   if (heicDetected || !file.type || file.type.startsWith("image/")) {
     const convertedJpegBlob = await convertHeicToJpegBlob(file);
     if (convertedJpegBlob) {
       const reEncoded = await decodeAndCompressBlob(
         convertedJpegBlob,
         safeMaxDim,
-        safeQuality,
-        TARGET_UPLOAD_MAX_BYTES
+        safeQuality
       );
       if (reEncoded) return reEncoded;
     }
@@ -548,25 +544,26 @@ async function prepareJpegForUpload(
   );
 }
 
+export type PhotoUploadStage = "compressing" | "uploading";
+
 export interface PhotoUploadResult {
   url: string;
   fullUrl?: string;
   thumbUrl?: string;
   uploadedOnline: boolean;
-  storage: "imgbb_cdn" | "server_storage";
-  missingApiKey?: boolean;
+  storage: "cloudinary";
   warningMessage?: string;
 }
 
-let directImgbbDownUntilMs = 0;
-
-async function uploadDirectlyToImgbb(
+async function uploadToCloudinaryUnsigned(
   compressedBlob: Blob,
   folder: string,
-  apiKey: string
-): Promise<{ fullUrl: string; thumbUrl: string } | null> {
-  if (!compressedBlob || compressedBlob.size === 0) return null;
-  if (Date.now() < directImgbbDownUntilMs) return null;
+  cloudName: string,
+  uploadPreset: string
+): Promise<string> {
+  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+    cloudName
+  )}/image/upload`;
 
   const controller =
     typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -576,57 +573,70 @@ async function uploadDirectlyToImgbb(
     } catch {
       // ignore
     }
-  }, 3_800);
+  }, 20_000);
 
   try {
     const filename = `${folder}-${Date.now()}.jpg`;
     const formData = new FormData();
-    // Send binary Blob directly (33% smaller than Base64 text over mobile upload!)
-    formData.append("image", compressedBlob, filename);
-    formData.append("name", filename);
+    formData.append("file", compressedBlob, filename);
+    formData.append("upload_preset", uploadPreset);
 
-    const response = await fetch(
-      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        body: formData,
-        signal: controller?.signal,
-      }
-    );
+    const response = await fetch(endpoint, {
+      method: "POST",
+      body: formData,
+      signal: controller?.signal,
+    });
+
+    let json: {
+      secure_url?: string;
+      url?: string;
+      error?: { message?: string };
+    } | null = null;
+    try {
+      json = (await response.json()) as {
+        secure_url?: string;
+        url?: string;
+        error?: { message?: string };
+      };
+    } catch {
+      json = null;
+    }
 
     if (!response.ok) {
-      if (response.status >= 500 || response.status === 429) {
-        directImgbbDownUntilMs = Date.now() + 2 * 60_000;
+      const cloudErr = json?.error?.message?.trim();
+      throw new Error(
+        cloudErr
+          ? `อัปโหลดรูปขึ้น Cloudinary ไม่สำเร็จ: ${cloudErr}`
+          : `อัปโหลดรูปขึ้น Cloudinary ไม่สำเร็จ (HTTP ${response.status})`
+      );
+    }
+
+    const secureUrl =
+      typeof json?.secure_url === "string" ? json.secure_url.trim() : "";
+    if (!secureUrl || !secureUrl.startsWith("https://")) {
+      throw new Error(
+        "Cloudinary ไม่ได้ส่งลิงก์รูปภาพ (secure_url) กลับมา กรุณาลองใหม่อีกครั้ง"
+      );
+    }
+
+    return secureUrl;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        "อัปโหลดรูปขึ้น Cloudinary ใช้เวลานานเกินกำหนด กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"
+      );
+    }
+    if (err instanceof Error && err.message) {
+      if (err.message.includes("Cloudinary")) {
+        throw err;
       }
-      return null;
+      throw new Error(
+        `เชื่อมต่อ Cloudinary ไม่สำเร็จ (${err.message}) กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง`
+      );
     }
-
-    const json = (await response.json()) as {
-      success?: boolean;
-      data?: {
-        url?: string;
-        display_url?: string;
-        medium?: { url?: string };
-        thumb?: { url?: string };
-      };
-    };
-
-    const fullUrl = json.data?.url || json.data?.display_url;
-    if (typeof fullUrl === "string" && fullUrl.startsWith("https://")) {
-      directImgbbDownUntilMs = 0;
-      const candidateThumb =
-        json.data?.medium?.url || json.data?.thumb?.url || fullUrl;
-      const thumbUrl =
-        typeof candidateThumb === "string" &&
-        candidateThumb.startsWith("https://")
-          ? candidateThumb
-          : fullUrl;
-      return { fullUrl, thumbUrl };
-    }
-    return null;
-  } catch {
-    directImgbbDownUntilMs = Date.now() + 2 * 60_000;
-    return null;
+    throw new Error(
+      "อัปโหลดรูปขึ้น Cloudinary ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"
+    );
   } finally {
     window.clearTimeout(uploadTimeout);
   }
@@ -634,14 +644,17 @@ async function uploadDirectlyToImgbb(
 
 export async function compressPhotoToDataUrl(
   file: File,
-  maxDimension = 640,
-  quality = 0.74
+  maxDimension = TARGET_MAX_DIMENSION,
+  quality = TARGET_JPEG_QUALITY
 ): Promise<string> {
   const blob = await prepareJpegForUpload(file, maxDimension, quality);
   return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string" && reader.result.startsWith("data:")) {
+      if (
+        typeof reader.result === "string" &&
+        reader.result.startsWith("data:")
+      ) {
         resolve(reader.result);
       } else {
         reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
@@ -659,11 +672,23 @@ export async function uploadPhoto(
     maxDimension?: number;
     quality?: number;
     maxFallbackChars?: number;
+    onStageChange?: (stage: PhotoUploadStage) => void;
   }
 ): Promise<PhotoUploadResult> {
   const folder = options?.folder || "general";
+  const { cloudName, uploadPreset } = getCloudinaryConfig();
 
-  // 1. Fast client-side resize & JPEG compression (~45-95 KB) BEFORE upload
+  if (!cloudName || !uploadPreset) {
+    const missing: string[] = [];
+    if (!cloudName) missing.push("VITE_CLOUDINARY_CLOUD_NAME");
+    if (!uploadPreset) missing.push("VITE_CLOUDINARY_UPLOAD_PRESET");
+    throw new Error(
+      `ยังไม่ได้ตั้งค่า Cloudinary (${missing.join(", ")}) กรุณาตั้งค่าตัวแปรสภาพแวดล้อมให้ครบก่อนอัปโหลดรูปภาพ`
+    );
+  }
+
+  // 1. Client-side resize (longest side <= 800px, preserving aspect ratio) & JPEG quality 0.7 (70%)
+  options?.onStageChange?.("compressing");
   const maxDimension = Math.min(
     options?.maxDimension ?? TARGET_MAX_DIMENSION,
     TARGET_MAX_DIMENSION
@@ -671,104 +696,23 @@ export async function uploadPhoto(
   const quality = options?.quality ?? TARGET_JPEG_QUALITY;
   const compressedBlob = await prepareJpegForUpload(file, maxDimension, quality);
 
-  let imgbbConfigured = false;
-  let imgbbUploadFailed = false;
-
-  // 2. Direct client-side ImgBB upload using VITE_IMGBB_API_KEY (single hop, binary FormData)
-  const clientApiKey = getClientImgbbApiKey();
-  if (clientApiKey) {
-    imgbbConfigured = true;
-    const directResult = await uploadDirectlyToImgbb(
-      compressedBlob,
-      folder,
-      clientApiKey
-    );
-    if (directResult) {
-      const encodedUrl = encodeDualImageUrl(
-        directResult.fullUrl,
-        directResult.thumbUrl
-      );
-      registerLocalBlobPreview(compressedBlob, [
-        encodedUrl,
-        directResult.fullUrl,
-        directResult.thumbUrl,
-      ]);
-      return {
-        url: encodedUrl,
-        fullUrl: directResult.fullUrl,
-        thumbUrl: directResult.thumbUrl,
-        uploadedOnline: true,
-        storage: "imgbb_cdn",
-      };
-    }
-    imgbbUploadFailed = true;
-  }
-
-  // 3. Server-side ImgBB relay / local storage via /api/upload-photo (direct binary POST)
-  const controller =
-    typeof AbortController !== "undefined" ? new AbortController() : null;
-  const uploadTimeout = window.setTimeout(() => {
-    try {
-      controller?.abort();
-    } catch {
-      // ignore
-    }
-  }, 15_000);
-
-  try {
-    const formData = new FormData();
-    formData.append("photo", compressedBlob, `upload-${Date.now()}.jpg`);
-    formData.append("folder", folder);
-
-    const response = await fetch("/api/upload-photo", {
-      method: "POST",
-      body: formData,
-      signal: controller?.signal,
-    });
-
-    if (response.ok) {
-      const data = (await response.json()) as {
-        ok?: boolean;
-        url?: string;
-        thumbUrl?: string;
-        storage?: "imgbb_cdn" | "server_storage";
-      };
-      if (
-        data.ok &&
-        typeof data.url === "string" &&
-        (data.url.startsWith("https://") || data.url.startsWith("/api/photos/"))
-      ) {
-        const fullUrl = data.url;
-        const thumbUrl =
-          typeof data.thumbUrl === "string" &&
-          data.thumbUrl.startsWith("https://")
-            ? data.thumbUrl
-            : fullUrl;
-        const encodedUrl = encodeDualImageUrl(fullUrl, thumbUrl);
-        registerLocalBlobPreview(compressedBlob, [encodedUrl, fullUrl, thumbUrl]);
-        return {
-          url: encodedUrl,
-          fullUrl,
-          thumbUrl,
-          uploadedOnline: true,
-          storage: data.storage === "imgbb_cdn" ? "imgbb_cdn" : "server_storage",
-        };
-      }
-    }
-    imgbbUploadFailed = true;
-  } catch {
-    imgbbUploadFailed = true;
-  } finally {
-    window.clearTimeout(uploadTimeout);
-  }
-
-  // Never store large Base64 images directly in Firestore.
-  if (!imgbbConfigured && !imgbbUploadFailed) {
-    throw new Error(
-      "ยังไม่ได้ตั้งค่า ImgBB API Key (VITE_IMGBB_API_KEY หรือ IMGBB_API_KEY) — ระบบงดเก็บรูป Base64 ลงฐานข้อมูลเพื่อความเร็ว กรุณาตั้งค่า ImgBB ก่อนอัปโหลดรูป"
-    );
-  }
-  throw new Error(
-    "อัปโหลดรูปขึ้น ImgBB ไม่สำเร็จชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง"
+  // 2. Direct Cloudinary Unsigned Upload (no API secret)
+  options?.onStageChange?.("uploading");
+  const secureUrl = await uploadToCloudinaryUnsigned(
+    compressedBlob,
+    folder,
+    cloudName,
+    uploadPreset
   );
+
+  const thumbUrl = buildCloudinaryThumbUrl(secureUrl);
+  registerLocalBlobPreview(compressedBlob, [secureUrl, thumbUrl]);
+
+  return {
+    url: secureUrl,
+    fullUrl: secureUrl,
+    thumbUrl,
+    uploadedOnline: true,
+    storage: "cloudinary",
+  };
 }

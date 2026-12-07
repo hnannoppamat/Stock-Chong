@@ -142,7 +142,7 @@ service cloud.firestore {
         isOptionalString(data, 'usageStyle', 100) &&
         isOptionalString(data, 'targetGender', 60) &&
         isOptionalString(data, 'searchTags', 300) &&
-        (!('restockStatus' in data) || (data.restockStatus is string && data.restockStatus == 'waiting_restock')) &&
+        (!('restockStatus' in data) || (data.restockStatus is string && data.restockStatus in ['waiting_restock', 'no_restock'])) &&
         isOptionalString(data, 'addedBy', 80) &&
         data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
         data.createdAt is timestamp &&
@@ -159,7 +159,9 @@ service cloud.firestore {
           'totalThb', 'createdAtLabel', 'shippingOption', 'carrierName',
           'courier', 'trackingCode',
           'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
-          'deliveryNote', 'deliveryConfirmedAt', 'shareToken', 'items',
+          'deliveryNote', 'deliveryConfirmedAt',
+          'createdBy', 'packedBy', 'readyBy', 'shippedBy', 'deliveryConfirmedBy',
+          'shareToken', 'items',
           'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
@@ -167,7 +169,7 @@ service cloud.firestore {
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
         isOptionalString(data, 'channel', 60) &&
         (!('orderType' in data) || (data.orderType is string && data.orderType in ['walk_in', 'delivery'])) &&
-        data.status is string && data.status in ['pending', 'packing', 'ready_to_ship', 'shipped'] &&
+        data.status is string && data.status in ['pending', 'packing', 'ready_to_ship', 'shipping', 'shipped'] &&
         data.totalThb is number && data.totalThb >= 0 && data.totalThb <= 10000000 &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
         (!('shippingOption' in data) || (data.shippingOption is string && data.shippingOption in ['store_delivery', 'carrier', 'store_pickup'])) &&
@@ -179,6 +181,11 @@ service cloud.firestore {
         isOptionalNumber(data, 'cashReceivedThb', 0, 10000000) &&
         isOptionalString(data, 'deliveryNote', 500) &&
         isOptionalString(data, 'deliveryConfirmedAt', 60) &&
+        isOptionalString(data, 'createdBy', 80) &&
+        isOptionalString(data, 'packedBy', 80) &&
+        isOptionalString(data, 'readyBy', 80) &&
+        isOptionalString(data, 'shippedBy', 80) &&
+        isOptionalString(data, 'deliveryConfirmedBy', 80) &&
         (!('shareToken' in data) || isValidShareToken(data.shareToken)) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
         data.createdAt is timestamp &&
@@ -204,7 +211,7 @@ service cloud.firestore {
         data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
         (!('orderType' in data) || (data.orderType is string && data.orderType in ['walk_in', 'delivery'])) &&
-        data.status is string && data.status in ['pending', 'packing', 'ready_to_ship', 'shipped'] &&
+        data.status is string && data.status in ['pending', 'packing', 'ready_to_ship', 'shipping', 'shipped'] &&
         data.totalThb is number && data.totalThb >= 0 && data.totalThb <= 10000000 &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
         data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 60 &&
@@ -304,6 +311,46 @@ service cloud.firestore {
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
         data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
         isOptionalString(data, 'notifiedLineId', 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderChangeRequest(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'orderId', 'customerName', 'type', 'status',
+          'reason', 'requestedBy', 'createdAtLabel', 'items',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'orderId', 'customerName', 'type', 'status',
+          'reason', 'requestedBy', 'createdAtLabel', 'items',
+          'replacementProductId', 'replacementProductName', 'replacementSku',
+          'replacementColorName', 'replacementColorHex', 'replacementUnitPriceThb',
+          'replacementImageUrl',
+          'resolvedBy', 'resolvedAtLabel',
+          'exchangeDeliveredBy', 'exchangeDeliveredAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
+        data.orderId is string && isValidId(data.orderId) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.type is string && data.type in ['exchange_same', 'exchange_different', 'return'] &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected', 'completed'] &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+        data.requestedBy is string && data.requestedBy.size() >= 1 && data.requestedBy.size() <= 80 &&
+        data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        (!('replacementProductId' in data) || (data.replacementProductId is string && isValidId(data.replacementProductId))) &&
+        isOptionalString(data, 'replacementProductName', 160) &&
+        isOptionalString(data, 'replacementSku', 64) &&
+        isOptionalString(data, 'replacementColorName', 40) &&
+        isOptionalString(data, 'replacementColorHex', 16) &&
+        (!('replacementUnitPriceThb' in data) || (data.replacementUnitPriceThb is number && data.replacementUnitPriceThb >= 0 && data.replacementUnitPriceThb <= 10000000)) &&
+        isOptionalString(data, 'replacementImageUrl', 4000) &&
+        isOptionalString(data, 'resolvedBy', 80) &&
+        isOptionalString(data, 'resolvedAtLabel', 60) &&
+        isOptionalString(data, 'exchangeDeliveredBy', 80) &&
+        isOptionalString(data, 'exchangeDeliveredAtLabel', 60) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -475,6 +522,54 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDailyWorkReport(report) {
+      return report is map &&
+        report.keys().hasOnly([
+          'receiveAndCount', 'arrangeProducts', 'checkStock',
+          'repairBags', 'photoOrVideo', 'attachBarcode',
+          'specialTasks', 'submittedAtLabel'
+        ]) &&
+        (!('receiveAndCount' in report) || (
+          report.receiveAndCount is map &&
+          report.receiveAndCount.keys().hasOnly(['done', 'level']) &&
+          report.receiveAndCount.done is bool &&
+          report.receiveAndCount.level is string &&
+          report.receiveAndCount.level in ['all_day', 'many_over_5_sacks', 'few']
+        )) &&
+        (!('arrangeProducts' in report) || (
+          report.arrangeProducts is map &&
+          report.arrangeProducts.keys().hasOnly(['done', 'detail']) &&
+          report.arrangeProducts.done is bool &&
+          report.arrangeProducts.detail is string &&
+          report.arrangeProducts.detail.size() <= 300
+        )) &&
+        (!('checkStock' in report) || (
+          report.checkStock is map &&
+          report.checkStock.keys().hasOnly(['done', 'detail']) &&
+          report.checkStock.done is bool &&
+          report.checkStock.detail is string &&
+          report.checkStock.detail.size() <= 300
+        )) &&
+        (!('repairBags' in report) || (
+          report.repairBags is map &&
+          report.repairBags.keys().hasOnly(['done', 'quantity']) &&
+          report.repairBags.done is bool &&
+          report.repairBags.quantity is number &&
+          report.repairBags.quantity >= 0 &&
+          report.repairBags.quantity <= 10000
+        )) &&
+        (!('photoOrVideo' in report) || report.photoOrVideo is bool) &&
+        (!('attachBarcode' in report) || report.attachBarcode is bool) &&
+        (!('specialTasks' in report) || (
+          report.specialTasks is map &&
+          report.specialTasks.keys().hasOnly(['done', 'detail']) &&
+          report.specialTasks.done is bool &&
+          report.specialTasks.detail is string &&
+          report.specialTasks.detail.size() <= 500
+        )) &&
+        isOptionalString(report, 'submittedAtLabel', 60);
+    }
+
     function isValidAttendanceRecord(data, userId) {
       return data.keys().hasAll([
           'ownerUid', 'staffId', 'staffName', 'date', 'monthKey',
@@ -487,7 +582,7 @@ service cloud.firestore {
           'checkInMillis', 'checkInAtLabel', 'checkOutMillis', 'checkOutAtLabel',
           'durationMinutes', 'photoUrl', 'workStartTime', 'firstWorkMonth',
           'monthNumber', 'lateMinutes', 'ratePerMinuteThb', 'deductionThb',
-          'note', 'createdAt', 'updatedAt'
+          'note', 'dailyReport', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
         data.staffId is string && isValidId(data.staffId) &&
@@ -507,6 +602,7 @@ service cloud.firestore {
         data.ratePerMinuteThb is number && data.ratePerMinuteThb >= 0 && data.ratePerMinuteThb <= 10000 &&
         data.deductionThb is number && data.deductionThb >= 0 && data.deductionThb <= 10000000 &&
         isOptionalString(data, 'note', 300) &&
+        (!('dailyReport' in data) || isValidDailyWorkReport(data.dailyReport)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -614,17 +710,17 @@ service cloud.firestore {
                   incoming().status == existing().status &&
                   incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt'])
                 ) ||
-                // Action: Pack pending order
+                // Action: Confirm pending order and start packing
                 (
                   existing().status == 'pending' &&
                   incoming().status == 'packing' &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'updatedAt'])
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'packedBy', 'updatedAt'])
                 ) ||
-                // Action: Mark packed order ready to ship
+                // Action: Finish packing and mark order ready to ship (status-only transition after picking)
                 (
                   existing().status == 'packing' &&
                   incoming().status == 'ready_to_ship' &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'readyBy', 'updatedAt'])
                 ) ||
                 // Action: Update shipping option while ready to ship
                 (
@@ -634,12 +730,30 @@ service cloud.firestore {
                     'shippingOption', 'carrierName', 'courier', 'trackingCode', 'updatedAt'
                   ])
                 ) ||
-                // Action: Confirm shipment (store delivery, carrier with carrier name, or store pickup)
+                // Action: Start delivery (ready_to_ship -> shipping without requiring staff popup yet)
+                (
+                  existing().status == 'ready_to_ship' &&
+                  incoming().status == 'shipping' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'shippingOption', 'carrierName', 'courier', 'trackingCode', 'updatedAt'
+                  ])
+                ) ||
+                // Action: Confirm shipment directly (legacy/compat)
                 (
                   existing().status == 'ready_to_ship' &&
                   incoming().status == 'shipped' &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
-                    'status', 'shippingOption', 'carrierName', 'courier', 'trackingCode', 'updatedAt'
+                    'status', 'shippingOption', 'carrierName', 'courier', 'trackingCode', 'shippedBy', 'updatedAt'
+                  ])
+                ) ||
+                // Action: Complete active delivery with one-time staff name + live camera photo (shipping -> shipped)
+                (
+                  existing().status == 'shipping' &&
+                  incoming().status == 'shipped' &&
+                  ('deliveryConfirmedAt' in incoming()) &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'shippedBy', 'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
+                    'deliveryNote', 'deliveryConfirmedAt', 'deliveryConfirmedBy', 'updatedAt'
                   ])
                 ) ||
                 // Action: Record delivery confirmation photo / cash payment / deliveryNote (terminal-locked once confirmed)
@@ -650,7 +764,7 @@ service cloud.firestore {
                   ('deliveryConfirmedAt' in incoming()) &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
                     'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
-                    'deliveryNote', 'deliveryConfirmedAt', 'updatedAt'
+                    'deliveryNote', 'deliveryConfirmedAt', 'deliveryConfirmedBy', 'updatedAt'
                   ])
                 ) ||
                 // Action: Attach share token to order for customer status link
@@ -668,7 +782,9 @@ service cloud.firestore {
                     'customerId', 'customerName', 'channel', 'orderType', 'status',
                     'totalThb', 'shippingOption', 'carrierName', 'courier', 'trackingCode',
                     'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
-                    'deliveryNote', 'deliveryConfirmedAt', 'shareToken', 'items', 'updatedAt'
+                    'deliveryNote', 'deliveryConfirmedAt',
+                    'createdBy', 'packedBy', 'readyBy', 'shippedBy', 'deliveryConfirmedBy',
+                    'shareToken', 'items', 'updatedAt'
                   ])
                 )
               ) &&
@@ -715,6 +831,65 @@ service cloud.firestore {
           );
         allow delete: if isSignedIn() &&
           isValidId(userId) && isValidId(approvalId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+      }
+
+      // --- Order Exchange & Return Approval Requests Subcollection ---
+      match /orderChangeRequests/{requestId} {
+        allow get: if isSignedIn() &&
+          isValidId(userId) && isValidId(requestId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          workspaceExists(userId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) && isValidId(requestId) &&
+          request.auth.uid == userId &&
+          isValidOrderChangeRequest(incoming(), userId) &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)/orders/$(incoming().orderId));
+        allow update: if isSignedIn() &&
+          isValidId(userId) && isValidId(requestId) &&
+          isValidOrderChangeRequest(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().orderId == existing().orderId &&
+          incoming().type == existing().type &&
+          incoming().reason == existing().reason &&
+          incoming().requestedBy == existing().requestedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == userId &&
+              workspaceExists(userId) && (
+                // Action 1: Owner approves or rejects pending exchange/return request
+                (
+                  existing().status == 'pending' &&
+                  incoming().status in ['approved', 'rejected'] &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'resolvedBy', 'resolvedAtLabel', 'updatedAt'
+                  ])
+                ) ||
+                // Action 2: Staff records redelivery completion with staff name for approved exchange
+                (
+                  existing().status == 'approved' &&
+                  existing().type in ['exchange_same', 'exchange_different'] &&
+                  incoming().status == 'completed' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'exchangeDeliveredBy', 'exchangeDeliveredAtLabel', 'updatedAt'
+                  ]) &&
+                  ('exchangeDeliveredBy' in incoming()) &&
+                  incoming().exchangeDeliveredBy is string &&
+                  incoming().exchangeDeliveredBy.size() >= 1 &&
+                  incoming().exchangeDeliveredBy.size() <= 80
+                )
+              )
+            )
+          );
+        allow delete: if isSignedIn() &&
+          isValidId(userId) && isValidId(requestId) &&
           (request.auth.uid == userId || isAdmin()) &&
           workspaceExists(userId);
       }
@@ -996,7 +1171,8 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'staffName', 'date', 'monthKey', 'checkInMillis', 'checkInAtLabel',
                 'checkOutMillis', 'checkOutAtLabel', 'durationMinutes',
-                'lateMinutes', 'ratePerMinuteThb', 'deductionThb', 'note', 'updatedAt'
+                'lateMinutes', 'ratePerMinuteThb', 'deductionThb', 'note',
+                'dailyReport', 'updatedAt'
               ]) &&
               workspaceExists(userId)
             )

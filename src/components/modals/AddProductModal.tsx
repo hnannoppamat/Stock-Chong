@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
-import { uploadPhoto } from "../../utils/image";
+import { uploadPhoto, type PhotoUploadStage } from "../../utils/image";
 import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
 import { ResilientImage } from "../ResilientImage";
 import {
@@ -14,6 +14,7 @@ import {
 interface AddProductModalProps {
   role: RoleMode;
   categories: string[];
+  staffNames?: string[];
   onAddCategory: (categoryName: string) => void;
   onClose: () => void;
   onSave: (product: Omit<ProductItem, "id" | "updatedAt">) => void;
@@ -22,6 +23,7 @@ interface AddProductModalProps {
 export function AddProductModal({
   role,
   categories,
+  staffNames = [],
   onAddCategory,
   onClose,
   onSave,
@@ -49,6 +51,7 @@ export function AddProductModal({
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [isUploadingMainPhoto, setIsUploadingMainPhoto] = useState(false);
   const [uploadingColorIdx, setUploadingColorIdx] = useState<number | null>(null);
+  const [uploadStage, setUploadStage] = useState<PhotoUploadStage | null>(null);
   const [photoAlert, setPhotoAlert] = useState<{
     type: "warning" | "error";
     message: string;
@@ -77,15 +80,25 @@ export function AddProductModal({
     0
   );
 
+  const uploadStageLabel =
+    uploadStage === "compressing"
+      ? "กำลังย่อขนาดรูปภาพ (≤800px)..."
+      : uploadStage === "uploading"
+        ? "กำลังอัปโหลดขึ้น Cloudinary..."
+        : "กำลังย่อและอัปโหลดรูป...";
+
   const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingMainPhoto(true);
+    setUploadStage("compressing");
     setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
-        maxDimension: 900,
+        maxDimension: 800,
+        quality: 0.7,
+        onStageChange: setUploadStage,
       });
       setImageUrl(result.url);
       if (result.warningMessage) {
@@ -97,10 +110,11 @@ export function AddProductModal({
         message:
           err instanceof Error && err.message
             ? err.message
-            : "อัปโหลดรูปภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+            : "อัปโหลดรูปขึ้น Cloudinary ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
       });
     } finally {
       setIsUploadingMainPhoto(false);
+      setUploadStage(null);
       if (cameraInputRef.current) cameraInputRef.current.value = "";
       if (galleryInputRef.current) galleryInputRef.current.value = "";
     }
@@ -165,11 +179,14 @@ export function AddProductModal({
     const targetIdx = activeColorIndexRef.current;
     if (!file || targetIdx === null) return;
     setUploadingColorIdx(targetIdx);
+    setUploadStage("compressing");
     setPhotoAlert(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
-        maxDimension: 900,
+        maxDimension: 800,
+        quality: 0.7,
+        onStageChange: setUploadStage,
       });
       setSelectedColors((prev) =>
         prev.map((c, idx) =>
@@ -185,10 +202,11 @@ export function AddProductModal({
         message:
           err instanceof Error && err.message
             ? err.message
-            : "อัปโหลดรูปสีไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+            : "อัปโหลดรูปสีขึ้น Cloudinary ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
       });
     } finally {
       setUploadingColorIdx(null);
+      setUploadStage(null);
       activeColorIndexRef.current = null;
       if (colorCameraInputRef.current) colorCameraInputRef.current.value = "";
       if (colorGalleryInputRef.current) colorGalleryInputRef.current.value = "";
@@ -288,7 +306,7 @@ export function AddProductModal({
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
           {/* Product Image Upload */}
           <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
-            <div className="w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
+            <div className="relative w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
               {imageUrl ? (
                 <ResilientImage
                   src={imageUrl}
@@ -301,12 +319,26 @@ export function AddProductModal({
                   image
                 </span>
               )}
+              {isUploadingMainPhoto && (
+                <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[22px] text-white animate-spin">
+                    progress_activity
+                  </span>
+                </div>
+              )}
             </div>
             <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-              <span className="text-[12px] font-semibold text-on-surface">
-                {isUploadingMainPhoto
-                  ? "กำลังย่อและอัปโหลดรูป..."
-                  : "รูปภาพสินค้าเข้าใหม่"}
+              <span className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                {isUploadingMainPhoto && (
+                  <span className="material-symbols-outlined text-[15px] text-primary animate-spin shrink-0">
+                    progress_activity
+                  </span>
+                )}
+                <span className="truncate">
+                  {isUploadingMainPhoto
+                    ? uploadStageLabel
+                    : "รูปภาพสินค้าเข้าใหม่"}
+                </span>
               </span>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
@@ -399,6 +431,31 @@ export function AddProductModal({
                 บังคับระบุ
               </span>
             </div>
+            {staffNames.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {staffNames.map((sName) => {
+                  const active =
+                    addedBy.trim().toLowerCase() === sName.toLowerCase();
+                  return (
+                    <button
+                      key={sName}
+                      type="button"
+                      onClick={() => {
+                        setAddedBy(sName);
+                        if (addedByError) setAddedByError("");
+                      }}
+                      className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-primary text-on-primary border-primary"
+                          : "bg-surface-container-lowest text-on-surface border-outline-variant/50 hover:border-primary/50"
+                      }`}
+                    >
+                      {sName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <input
               ref={addedByInputRef}
               id="add-product-added-by"
@@ -895,7 +952,7 @@ export function AddProductModal({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
+                        <div className="relative w-10 h-10 rounded-lg bg-surface-container border border-outline-variant/30 overflow-hidden flex items-center justify-center shrink-0">
                           {color.imageUrl ? (
                             <ResilientImage
                               src={color.imageUrl}
@@ -908,6 +965,13 @@ export function AddProductModal({
                               className="w-5 h-5 rounded-full border border-black/15"
                               style={{ backgroundColor: color.hex }}
                             />
+                          )}
+                          {uploadingColorIdx === idx && (
+                            <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                              <span className="material-symbols-outlined text-[16px] text-white animate-spin">
+                                progress_activity
+                              </span>
+                            </div>
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
@@ -1024,12 +1088,21 @@ export function AddProductModal({
                               </>
                             )}
                           </div>
-                          <p className="text-[10px] text-on-surface-variant mt-0.5">
-                            {uploadingColorIdx === idx
-                              ? "กำลังย่อและอัปโหลดรูป..."
-                              : color.imageUrl
-                                ? "แนบรูปสีแล้ว"
-                                : "ยังไม่มีรูปสี"}
+                          <p className="text-[10px] text-on-surface-variant mt-0.5 flex items-center gap-1">
+                            {uploadingColorIdx === idx ? (
+                              <>
+                                <span className="material-symbols-outlined text-[12px] text-primary animate-spin shrink-0">
+                                  progress_activity
+                                </span>
+                                <span className="text-primary font-medium truncate">
+                                  {uploadStageLabel}
+                                </span>
+                              </>
+                            ) : color.imageUrl ? (
+                              "แนบรูปสีแล้ว"
+                            ) : (
+                              "ยังไม่มีรูปสี"
+                            )}
                           </p>
                         </div>
                       </div>
@@ -1037,12 +1110,13 @@ export function AddProductModal({
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
+                          disabled={uploadingColorIdx !== null || isUploadingMainPhoto}
                           title="ถ่ายรูปสีด้วยกล้อง"
                           onClick={() => {
                             activeColorIndexRef.current = idx;
                             colorCameraInputRef.current?.click();
                           }}
-                          className="h-8 px-2 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                          className="h-8 px-2 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
                         >
                           <span className="material-symbols-outlined text-[15px]">
                             photo_camera
@@ -1051,12 +1125,13 @@ export function AddProductModal({
                         </button>
                         <button
                           type="button"
+                          disabled={uploadingColorIdx !== null || isUploadingMainPhoto}
                           title="เพิ่มรูปสีจากคลังรูปภาพ"
                           onClick={() => {
                             activeColorIndexRef.current = idx;
                             colorGalleryInputRef.current?.click();
                           }}
-                          className="h-8 px-2 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary-fixed-dim text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                          className="h-8 px-2 rounded-lg bg-primary-fixed text-on-primary-fixed hover:bg-primary-fixed-dim text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
                         >
                           <span className="material-symbols-outlined text-[15px]">
                             add_photo_alternate
@@ -1181,11 +1256,18 @@ export function AddProductModal({
             <button
               type="submit"
               disabled={isUploadingMainPhoto || uploadingColorIdx !== null}
-              className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
             >
-              {isUploadingMainPhoto || uploadingColorIdx !== null
-                ? "กำลังอัปโหลดรูป..."
-                : "บันทึกสินค้าใหม่"}
+              {(isUploadingMainPhoto || uploadingColorIdx !== null) && (
+                <span className="material-symbols-outlined text-[18px] animate-spin">
+                  progress_activity
+                </span>
+              )}
+              <span>
+                {isUploadingMainPhoto || uploadingColorIdx !== null
+                  ? uploadStageLabel
+                  : "บันทึกสินค้าใหม่"}
+              </span>
             </button>
           </div>
         </form>

@@ -223,8 +223,8 @@
         },
         "restockStatus": {
           "type": "string",
-          "enum": ["waiting_restock"],
-          "description": "Owner decision when stock is low: marked as waiting for restock."
+          "enum": ["waiting_restock", "no_restock"],
+          "description": "Owner decision when stock is low: marked as waiting for restock or one-time item not to be restocked (prompt owner to delete from inventory to save storage)."
         },
         "addedBy": {
           "type": "string",
@@ -302,7 +302,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "packing", "ready_to_ship", "shipped"],
+          "enum": ["pending", "packing", "ready_to_ship", "shipping", "shipped"],
           "description": "Order fulfillment status."
         },
         "totalThb": {
@@ -358,6 +358,31 @@
           "type": "string",
           "maxLength": 60,
           "description": "Display time label when delivery was confirmed."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Staff member who created the order."
+        },
+        "packedBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Staff member who picked and confirmed packing (stock deduction)."
+        },
+        "readyBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Staff member who completed packing and marked the order ready to ship."
+        },
+        "shippedBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Staff member who confirmed shipment/handover."
+        },
+        "deliveryConfirmedBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Staff member who confirmed delivery proof or cash payment."
         },
         "shareToken": {
           "type": "string",
@@ -1030,7 +1055,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "packing", "ready_to_ship", "shipped"],
+          "enum": ["pending", "packing", "ready_to_ship", "shipping", "shipped"],
           "description": "Current order status."
         },
         "totalThb": {
@@ -1458,6 +1483,10 @@
           "maxLength": 300,
           "description": "Optional staff check-in note."
         },
+        "dailyReport": {
+          "type": "object",
+          "description": "Structured daily work checklist report submitted by staff prior to check-out (receive/count goods, product arrangement, stock check, bag repair count, photo/video, barcode labeling, and special assigned tasks)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -1502,6 +1531,144 @@
         }
       },
       "required": ["uid"]
+    },
+    "OrderChangeRequest": {
+      "title": "OrderChangeRequest",
+      "description": "Owner-approval workflow request for exchanging (same SKU or different SKU) or returning items on an order, with mandatory reason, staff name, and redelivery staff confirmation.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target order document ID."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name on the order."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["exchange_same", "exchange_different", "return"],
+          "description": "Type of order change request."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected", "completed"],
+          "description": "Approval and redelivery lifecycle status."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Mandatory reason explaining why the exchange or return is requested."
+        },
+        "requestedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Mandatory staff name who submitted the exchange/return request."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display timestamp label when requested."
+        },
+        "items": {
+          "type": "array",
+          "description": "Affected order items and quantities (1 to 50)."
+        },
+        "replacementProductId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Replacement product ID when changing to a different SKU."
+        },
+        "replacementProductName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Replacement product name."
+        },
+        "replacementSku": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Replacement product SKU."
+        },
+        "replacementColorName": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional replacement color name."
+        },
+        "replacementColorHex": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional replacement color hex."
+        },
+        "replacementUnitPriceThb": {
+          "type": "number",
+          "description": "Replacement unit sell price in THB."
+        },
+        "replacementImageUrl": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Optional replacement product image URL."
+        },
+        "resolvedBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Owner name who approved or rejected the request."
+        },
+        "resolvedAtLabel": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Display timestamp label when resolved."
+        },
+        "exchangeDeliveredBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Staff name who delivered the exchanged item."
+        },
+        "exchangeDeliveredAtLabel": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Display timestamp label when exchange delivery completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "orderId",
+        "customerName",
+        "type",
+        "status",
+        "reason",
+        "requestedBy",
+        "createdAtLabel",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1520,6 +1687,10 @@
     "/users/{userId}/approvals/{approvalId}": {
       "schema": { "$ref": "#/entities/StockApproval" },
       "description": "Stock adjustment approval requests belonging to a user's store workspace."
+    },
+    "/users/{userId}/orderChangeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/OrderChangeRequest" },
+      "description": "Order exchange and return approval requests belonging to a user's store workspace."
     },
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AppNotification" },

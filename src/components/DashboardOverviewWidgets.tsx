@@ -42,22 +42,22 @@ interface OrderStatusMeta {
 const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
   {
     id: "pending",
-    label: "ออเดอร์ใหม่",
-    shortLabel: "รอแพ็ค",
-    description: "รอตรวจสอบและแพ็คสินค้า",
+    label: "รอยืนยันออเดอร์",
+    shortLabel: "รอยืนยัน",
+    description: "รอพนักงานกดคอนเฟิร์มออเดอร์",
     icon: "fiber_new",
     iconBoxClass: "bg-[#ffe0c2] text-[#9e4200]",
     countClass: "text-[#a84600]",
     cardTintClass: "bg-[#fff2e5]/95 border-[#ffc394]/85 hover:border-[#f29954]",
     topBarClass: "bg-[#ff9a57]",
     linkClass: "text-[#9e4200]",
-    actionHint: "กดดูและแพ็คสินค้า",
+    actionHint: "กดดูและคอนเฟิร์มออเดอร์",
   },
   {
     id: "packing",
     label: "กำลังแพ็ค",
     shortLabel: "กำลังแพ็ค",
-    description: "ตัดสต็อกแล้ว รอเตรียมส่ง",
+    description: "กำลังหยิบของและแพ็คสินค้า",
     icon: "package_2",
     iconBoxClass: "bg-[#fff0ad] text-[#855500]",
     countClass: "text-[#8f5b00]",
@@ -70,7 +70,7 @@ const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
     id: "ready_to_ship",
     label: "รอจัดส่ง",
     shortLabel: "รอจัดส่ง",
-    description: "แพ็คเสร็จพร้อมส่งมอบ",
+    description: "แพ็คเสร็จพร้อมเริ่มนำส่ง",
     icon: "outbox",
     iconBoxClass: "bg-[#d6ecff] text-[#1755a3]",
     countClass: "text-[#1a5fb4]",
@@ -80,11 +80,24 @@ const ORDER_STATUS_CONFIG: OrderStatusMeta[] = [
     actionHint: "กดดูรายการรอจัดส่ง",
   },
   {
-    id: "shipped",
-    label: "ส่งแล้ว",
-    shortLabel: "ส่งแล้ว",
-    description: "ส่งมอบและบันทึกเรียบร้อย",
+    id: "shipping",
+    label: "กำลังจัดส่ง",
+    shortLabel: "กำลังจัดส่ง",
+    description: "อยู่ระหว่างนำส่ง รอถ่ายรูปยืนยัน",
     icon: "local_shipping",
+    iconBoxClass: "bg-[#e0f2fe] text-[#0369a1]",
+    countClass: "text-[#0369a1]",
+    cardTintClass: "bg-[#f0f9ff]/95 border-[#7dd3fc]/80 hover:border-[#38bdf8]",
+    topBarClass: "bg-[#38bdf8]",
+    linkClass: "text-[#0369a1]",
+    actionHint: "กดดูรายการกำลังจัดส่ง",
+  },
+  {
+    id: "shipped",
+    label: "จัดส่งแล้ว",
+    shortLabel: "จัดส่งแล้ว",
+    description: "ส่งมอบและถ่ายรูปยืนยันแล้ว",
+    icon: "task_alt",
     iconBoxClass: "bg-[#d4f7e4] text-[#126642]",
     countClass: "text-[#146e48]",
     cardTintClass: "bg-[#e8fbf0]/95 border-[#95e3bb]/80 hover:border-[#4bc78a]",
@@ -188,6 +201,7 @@ export function DashboardOverviewWidgets({
       pending: { list: [], totalThb: 0, totalItems: 0 },
       packing: { list: [], totalThb: 0, totalItems: 0 },
       ready_to_ship: { list: [], totalThb: 0, totalItems: 0 },
+      shipping: { list: [], totalThb: 0, totalItems: 0 },
       shipped: { list: [], totalThb: 0, totalItems: 0 },
     };
 
@@ -259,7 +273,7 @@ export function DashboardOverviewWidgets({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
           {ORDER_STATUS_CONFIG.map((cfg) => {
             const bucket = ordersByStatus[cfg.id];
             const isSelected = selectedOrderStatus === cfg.id;
@@ -559,7 +573,7 @@ export function DashboardOverviewWidgets({
                             <span className="material-symbols-outlined text-[16px]">
                               check_circle
                             </span>
-                            <span>แพ็คเสร็จ &amp; ตัดสต็อก</span>
+                            <span>คอนเฟิร์มออเดอร์</span>
                           </button>
                         )}
                         {order.status === "packing" && (
@@ -571,7 +585,7 @@ export function DashboardOverviewWidgets({
                             <span className="material-symbols-outlined text-[16px]">
                               outbox
                             </span>
-                            <span>เปลี่ยนเป็นรอจัดส่ง</span>
+                            <span>แพ็คเสร็จ · รอจัดส่ง</span>
                           </button>
                         )}
                       </div>

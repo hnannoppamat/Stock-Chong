@@ -18,6 +18,7 @@ import {
   summarizeMonthlyAttendance,
 } from "../utils/attendance";
 import { uploadPhoto } from "../utils/image";
+import { formatDailyReportItems } from "../utils/dailyWorkReportUtils";
 import { useIosScrollLock } from "../utils/iosScrollLock";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { LiveCameraModal } from "./LiveCameraModal";
@@ -1188,6 +1189,45 @@ export const AttendanceView = memo(function AttendanceView({
                         “{rec.note}”
                       </p>
                     )}
+
+                    {(() => {
+                      const reportItems = formatDailyReportItems(rec.dailyReport);
+                      if (reportItems.length === 0) return null;
+                      return (
+                        <div className="mt-1.5 pt-2 border-t border-outline-variant/20">
+                          <p className="text-[11px] font-bold text-on-surface flex items-center gap-1 mb-1">
+                            <span className="material-symbols-outlined text-[14px] text-primary">
+                              checklist
+                            </span>
+                            <span>
+                              รายงานประจำวันก่อนออกงาน ({reportItems.length} หัวข้อ)
+                            </span>
+                          </p>
+                          <ul className="space-y-0.5">
+                            {reportItems.map((item) => (
+                              <li
+                                key={item.key}
+                                className="text-[11.5px] text-on-surface flex items-start gap-1.5"
+                              >
+                                <span className="material-symbols-outlined text-[13px] text-[#16a34a] shrink-0 mt-0.5">
+                                  check_circle
+                                </span>
+                                <span>
+                                  <span className="font-semibold">
+                                    {item.label}
+                                  </span>
+                                  {item.detail ? (
+                                    <span className="text-on-surface-variant">
+                                      : {item.detail}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })()}
 
                     {/* Row Actions */}
                     <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
