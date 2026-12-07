@@ -114,19 +114,30 @@ export function hasImageUrlLoaded(url?: string): boolean {
   return loadedImageUrlSet.has(url);
 }
 
+const DEFAULT_CLOUDINARY_CLOUD_NAME = "zp2fadjt";
+const DEFAULT_CLOUDINARY_UPLOAD_PRESET = "Stock_chong";
+
 /**
  * Reads Cloudinary Unsigned Upload configuration from Vite environment.
- * Uses only public `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_CLOUDINARY_UPLOAD_PRESET` (no API Secret).
+ * Uses only public `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_CLOUDINARY_UPLOAD_PRESET` (no API Secret),
+ * with automatic fallback defaults so production uploads work seamlessly.
  */
 function getCloudinaryConfig(): { cloudName: string; uploadPreset: string } {
   try {
     const env = import.meta.env as Record<string, string | undefined>;
     return {
-      cloudName: (env.VITE_CLOUDINARY_CLOUD_NAME || "").trim(),
-      uploadPreset: (env.VITE_CLOUDINARY_UPLOAD_PRESET || "").trim(),
+      cloudName:
+        (env.VITE_CLOUDINARY_CLOUD_NAME || "").trim() ||
+        DEFAULT_CLOUDINARY_CLOUD_NAME,
+      uploadPreset:
+        (env.VITE_CLOUDINARY_UPLOAD_PRESET || "").trim() ||
+        DEFAULT_CLOUDINARY_UPLOAD_PRESET,
     };
   } catch {
-    return { cloudName: "", uploadPreset: "" };
+    return {
+      cloudName: DEFAULT_CLOUDINARY_CLOUD_NAME,
+      uploadPreset: DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+    };
   }
 }
 
