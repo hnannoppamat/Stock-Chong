@@ -301,6 +301,7 @@ export function PublicShopOrderView({
 
   // Top New Arrivals showcase toggle
   const [showNewArrivals, setShowNewArrivals] = useState<boolean>(true);
+  const showcaseScrollRef = useRef<HTMLDivElement | null>(null);
   const catalogSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Customer-customizable font size preference (saved in localStorage)
@@ -635,11 +636,12 @@ export function PublicShopOrderView({
       }
     }
 
-    // Preserve catalog category order first, then any extra categories found on products — strictly 1 card per category
+    // Show the category that most recently had a product added to inventory FIRST
+    // (catalog.products is newest-first, so newestAny.keys() preserves exact latest-arrival category order)
     const orderedCats = Array.from(
       new Set([
-        ...categories.map((c) => c.trim()).filter(Boolean),
         ...Array.from(newestAny.keys()),
+        ...categories.map((c) => c.trim()).filter(Boolean),
       ])
     );
 
@@ -1810,7 +1812,33 @@ export function PublicShopOrderView({
             </div>
 
             {showNewArrivals && (
-              <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 -mx-1 px-1 snap-x snap-mandatory">
+              <>
+                {newArrivalShowcase.length > 1 && (
+                  <div className="flex items-center justify-between gap-2 -mt-1">
+                    <span className={`${fontClasses.meta} text-on-surface-variant`}>
+                      {t("หมวดที่เพิ่มสินค้าล่าสุดจะแสดงเป็นรูปแรก", "最新上架商品的分类将显示在第一位")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        showcaseScrollRef.current?.scrollBy({
+                          left: 240,
+                          behavior: "smooth",
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/10 hover:bg-primary/15 border border-primary/25 text-primary text-[11.5px] font-bold shrink-0 cursor-pointer transition-colors"
+                    >
+                      <span>{t("เลื่อนเมนูไปด้านขวา", "向右滑动查看更多分类")}</span>
+                      <span className="material-symbols-outlined text-[15px]">
+                        arrow_forward
+                      </span>
+                    </button>
+                  </div>
+                )}
+                <div
+                  ref={showcaseScrollRef}
+                  className="flex items-stretch gap-2.5 overflow-x-auto pb-1 -mx-1 px-1 snap-x snap-mandatory"
+                >
                 {newArrivalShowcase.map(({ product, categoryCount }, idx) => {
                   const thumb =
                     product.thumbUrl ||
@@ -1911,7 +1939,8 @@ export function PublicShopOrderView({
                     </div>
                   );
                 })}
-              </div>
+                </div>
+              </>
             )}
           </section>
         )}

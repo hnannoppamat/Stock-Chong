@@ -3335,18 +3335,18 @@ async function startServer() {
         : [];
 
       const prompt = [
-        "You are an expert Thai bag-shop inventory catalog AI. Analyze this product photo carefully (including ALL text, labels, watermarks, size charts, and measurement arrows in Thai, Chinese, or English) and extract structured catalog details in Thai.",
-        "Rules:",
-        "1. sku: If a model code / SKU / product code / item number (e.g. 3085, A12, BG-01, #889, 货号 6688, 款号 205) is printed, watermarked, or tagged anywhere on the image, extract the code cleanly (without '货号'/'รุ่น'/'#'). If NO code is visible, return empty string (do NOT invent a code).",
-        "2. name: Extract the product name/title ONLY IF a product name or title is explicitly written/printed on the photo (if written in Chinese or English, translate cleanly into natural Thai). If NO product name is written on the photo, you MUST return an EMPTY STRING \"\" (do NOT invent or describe a name yourself).",
-        "3. category: Pick the closest matching category from the Known store categories below.",
-        "4. sellPriceThb: REQUIRED — almost every product photo contains a Thai Baht selling price printed on it! Look carefully at all corners, price tags, badges, banners, and text overlays (e.g. '290.-', '290฿', '฿290', '290 บาท', '290บ.', 'ราคา 290', 'ปลีก 290', or a prominent price number like 190/250/290/350/390/450/590). If both wholesale (ส่ง) and retail (ปลีก) prices appear, return the retail selling price (ปลีก). Do NOT confuse SKU codes (e.g. 4-digit model numbers like 3085) or cm dimensions with the price. Return as a plain positive number (e.g. 290); return 0 ONLY if truly no price is visible anywhere.",
-        "5. colors: List 1 to 6 Thai color names of the product(s) shown in the image (e.g. ['ดำ'], ['ครีม', 'น้ำตาล', 'ชมพู']). Keep each color short (1-2 Thai words).",
-        "6. size: REQUIRED — carefully read ANY size label or measurements printed anywhere on the photo in Thai/Chinese/English (e.g. 'ไซส์ S/M/L', 'ขนาด 8 นิ้ว', '25×18×10 ซม.', 'กว้าง 25 สูง 18 หนา 10 ซม.', '长25 高18 厚10cm' -> '25×18×10 ซม.', '20cm' -> '20 ซม.'). Preserve the exact measurements/size written in the photo converted to Thai units (ซม. / นิ้ว / ไซส์). ONLY if no size text is printed anywhere in the image, provide a clear visual size estimate in Thai (e.g. 'มินิ', 'เล็ก', 'กลาง', 'ใหญ่').",
+        "You are an expert Thai bag-shop OCR and catalog AI. Carefully read ALL text, numbers, labels, and visual details in this product photo (Thai, English, and Chinese) and extract structured catalog data in Thai.",
+        "IMPORTANT — Standard Layout of This Shop's Product Photos (ALWAYS inspect these exact positions first!):",
+        "1. sku (รหัสสินค้า): Look FIRST at the TOP-RIGHT CORNER (มุมขวาบน) of the image. The SKU is typically printed as 'No.' followed by the product code (e.g. 'No.3085', 'No. 3085', 'NO.A12', 'No.8820'). Also check anywhere else on the photo if not in the top-right corner. Extract ONLY the code itself without 'No.' / '#' / 'รุ่น' (for example, 'No.3085' -> '3085'). Return empty string ONLY if truly no code exists anywhere on the photo.",
+        "2. sellPriceThb (ราคาขาย): Look FIRST at the TOP-CENTER (ตรงกลางด้านบน) of the image! Almost every photo has the selling price in Thai Baht displayed prominently at the top-center (e.g. '290', '290.-', '290฿', '฿290', 'ราคา 290', '290 บาท', '350', '490'). Also check any price badges/banners elsewhere on the photo. If both wholesale (ส่ง) and retail (ปลีก) prices appear, return the retail price (ปลีก). Return a plain positive number (e.g. 290). Do NOT confuse the top-right 'No.xxxx' SKU or cm measurements with the price. Return 0 ONLY if truly no price appears anywhere.",
+        "3. colors (ชื่อสีทั้งหมดในรูป): Look carefully across the ENTIRE image for color names printed next to each bag, below each photo, or in a text list (in Thai, English, or Chinese). Extract EVERY single color label printed in the photo! Keep Thai color names clean (strip leading 'สี', e.g. 'สีดำ' -> 'ดำ', 'สีครีม' -> 'ครีม'). Translate English/Chinese color labels into short natural Thai (e.g. Black->ดำ, White->ขาว, Cream/Beige->ครีม, Khaki->กากี, Brown->น้ำตาล, Coffee->น้ำตาลกาแฟ, Pink->ชมพู, Red->แดง, Blue->ฟ้า, Navy->กรม, Green->เขียว, Grey->เทา, Yellow->เหลือง, Purple->ม่วง, Apricot->แอปริคอต). If no color text is printed anywhere, list the visible colors of the product(s) shown.",
+        "4. size (ขนาด / ไซส์ / ซม.): Look carefully for ANY size label or measurements printed anywhere on the image in Thai/Chinese/English (e.g. 'กว้าง 25 สูง 18 หนา 10 ซม.', '25×18×10 cm', 'ไซส์ S/M/L', '8 นิ้ว', '长25 高18 厚10cm' -> '25×18×10 ซม.', '20cm' -> '20 ซม.'). Preserve the exact measurements/size written on the photo using Thai units (ซม. / นิ้ว / ไซส์). ONLY if no size text is written anywhere in the image, visually estimate the size in Thai ('มินิ', 'เล็ก', 'กลาง', 'ใหญ่').",
+        "5. name (ชื่อสินค้า): Extract a product name/title ONLY IF an explicit product name is printed on the photo (do NOT treat 'No.xxxx', price numbers, or color labels as a product name). If NO explicit product title is written on the photo, you MUST return an EMPTY STRING \"\" so the system automatically names it '<category> <sku>'.",
+        "6. category: Pick the closest matching category from the Known store categories below.",
         "7. material: Short Thai material description from text or visual inspection (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'ผ้าแคนวาส', 'ผ้าร่ม', 'หนังกลับ', 'ABS/PC').",
         "8. usageStyle: Short Thai usage style (e.g. 'สะพายข้าง', 'สะพายไหล่', 'สะพายหลัง', 'ถือ/สะพายได้', 'คาดอก', 'ล้อลาก', 'ใส่บัตร/ธนบัตร').",
         "9. targetGender: One of 'ผู้หญิง', 'ผู้ชาย', 'ใช้ได้ทุกเพศ', or 'เด็ก/นักเรียน'.",
-        "10. searchTags: Comma-separated concise Thai keywords describing strap, zipper, quilting, pockets, occasion, or style (max 150 chars).",
+        "10. searchTags: Comma-separated concise Thai keywords describing strap, zipper, quilting, pockets, style (max 150 chars).",
         categoryList.length > 0
           ? `Known store categories (first is the currently selected batch category): ${categoryList.join(", ")}`
           : "",
@@ -3359,30 +3359,76 @@ async function startServer() {
           model: "gemini-4-hydrogen",
           contents: {
             parts: [
-              { text: "PRODUCT PHOTO TO CATALOG:" },
               { inlineData: inlineImg },
               { text: prompt },
             ],
           },
           config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              "You are a high-precision OCR and Thai e-commerce catalog extraction engine. Always read the top-right 'No.xxx' SKU, top-center selling price in THB, all printed color names, and any cm/inch/size text on the image accurately before returning JSON.",
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
+              required: [
+                "sku",
+                "name",
+                "category",
+                "sellPriceThb",
+                "colors",
+                "size",
+                "material",
+                "usageStyle",
+                "targetGender",
+                "searchTags",
+              ],
               properties: {
-                sku: { type: Type.STRING },
-                name: { type: Type.STRING },
-                category: { type: Type.STRING },
-                sellPriceThb: { type: Type.NUMBER },
+                sku: {
+                  type: Type.STRING,
+                  description:
+                    "Product code extracted from top-right 'No.xxx' (or elsewhere on photo), stripped of 'No.' prefix.",
+                },
+                name: {
+                  type: Type.STRING,
+                  description:
+                    "Explicit product title printed on photo only; empty string if none is written.",
+                },
+                category: {
+                  type: Type.STRING,
+                  description: "Closest matching store category.",
+                },
+                sellPriceThb: {
+                  type: Type.NUMBER,
+                  description:
+                    "Retail selling price in Thai Baht read from top-center (or price badge) of the photo.",
+                },
                 colors: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
+                  description:
+                    "All color names printed on the photo (in Thai, without leading 'สี').",
                 },
-                size: { type: Type.STRING },
-                material: { type: Type.STRING },
-                usageStyle: { type: Type.STRING },
-                targetGender: { type: Type.STRING },
-                searchTags: { type: Type.STRING },
+                size: {
+                  type: Type.STRING,
+                  description:
+                    "Exact size/cm/inch written on the photo in Thai units, or visual estimate if none printed.",
+                },
+                material: {
+                  type: Type.STRING,
+                  description: "Material in short Thai.",
+                },
+                usageStyle: {
+                  type: Type.STRING,
+                  description: "Carry/usage style in short Thai.",
+                },
+                targetGender: {
+                  type: Type.STRING,
+                  description: "Target gender in Thai.",
+                },
+                searchTags: {
+                  type: Type.STRING,
+                  description: "Comma-separated concise Thai search keywords.",
+                },
               },
             },
           },
@@ -3393,7 +3439,7 @@ async function startServer() {
         sku?: string;
         name?: string;
         category?: string;
-        sellPriceThb?: number;
+        sellPriceThb?: number | string;
         colors?: string[];
         size?: string;
         material?: string;
@@ -3402,11 +3448,27 @@ async function startServer() {
         searchTags?: string;
       };
 
+      const cleanSku =
+        typeof parsed.sku === "string"
+          ? parsed.sku
+              .trim()
+              .replace(/^(?:no\.?\s*|#|รุ่น\s*|รหัส(?:สินค้า)?\s*|货号\s*|款号\s*)/i, "")
+              .trim()
+              .slice(0, 64)
+          : "";
+
+      const numericPrice =
+        typeof parsed.sellPriceThb === "number"
+          ? parsed.sellPriceThb
+          : typeof parsed.sellPriceThb === "string"
+            ? Number(parsed.sellPriceThb.replace(/[^\d.]/g, ""))
+            : 0;
+
       const cleanColors = Array.isArray(parsed.colors)
         ? Array.from(
             new Set(
               parsed.colors
-                .slice(0, 8)
+                .slice(0, 12)
                 .map((c) =>
                   typeof c === "string"
                     ? c.trim().replace(/^สี/, "").trim().slice(0, 30)
@@ -3420,7 +3482,7 @@ async function startServer() {
       res.json({
         ok: true,
         data: {
-          sku: typeof parsed.sku === "string" ? parsed.sku.trim().slice(0, 64) : "",
+          sku: cleanSku,
           name:
             typeof parsed.name === "string" ? parsed.name.trim().slice(0, 140) : "",
           category:
@@ -3428,10 +3490,8 @@ async function startServer() {
               ? parsed.category.trim().slice(0, 80)
               : "",
           sellPriceThb:
-            typeof parsed.sellPriceThb === "number" &&
-            Number.isFinite(parsed.sellPriceThb) &&
-            parsed.sellPriceThb > 0
-              ? Number(parsed.sellPriceThb.toFixed(2))
+            Number.isFinite(numericPrice) && numericPrice > 0
+              ? Number(numericPrice.toFixed(2))
               : 0,
           colors: cleanColors,
           size:

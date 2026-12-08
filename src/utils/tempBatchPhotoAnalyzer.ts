@@ -41,7 +41,7 @@ export async function analyzeAndUploadProductPhoto(
 
   let imageDataUrl: string;
   try {
-    imageDataUrl = await compressPhotoToDataUrl(file, 1280, 0.86);
+    imageDataUrl = await compressPhotoToDataUrl(file, 1600, 0.88);
   } catch {
     return {
       ok: false,
@@ -59,7 +59,7 @@ export async function analyzeAndUploadProductPhoto(
     .catch(() => "");
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 30_000);
+  const timer = window.setTimeout(() => controller.abort(), 45_000);
 
   try {
     const [res, uploadedUrl] = await Promise.all([
