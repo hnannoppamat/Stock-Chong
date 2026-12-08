@@ -1,12 +1,35 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { PublicShopProduct, ShopChatMessage } from "../../types";
+import {
+  ChangeEvent,
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  PublicShopProduct,
+  ShopChatMessage,
+  ShopChatSettings,
+} from "../../types";
 import {
   fetchShopChatMessagesViaRest,
+  fetchShopChatSettingsViaRest,
   fetchShopChatThreadViaRest,
   markShopChatReadByCustomerViaRest,
+  sendAutoChatReplyViaRest,
   sendCustomerChatMessageViaRest,
 } from "../../utils/publicFirestoreRest";
+import { resolveAutoReplyText } from "../../utils/chatSettings";
+import { getThumbnailImageUrl, uploadPhoto } from "../../utils/image";
+import { isSafePublicImageUrl } from "../../utils/orderShare";
 import { saveCustomerProfile } from "./customerShopStorage";
+import {
+  ChatImageLightbox,
+  ChatMessageAttachments,
+  ChatPickerProduct,
+  ChatProductPickerModal,
+} from "./ChatProductPickerModal";
 
 interface ShopCustomerChatTabProps {
   shopToken: string;
@@ -18,8 +41,11 @@ interface ShopCustomerChatTabProps {
   customerName: string;
   customerPhone: string;
   onUpdateCustomerProfile: (name: string, phone: string) => void;
+  catalogProducts: PublicShopProduct[];
   attachedProduct: PublicShopProduct | null;
+  onSelectAttachedProduct: (product: PublicShopProduct | null) => void;
   onClearAttachedProduct: () => void;
+  onOpenProductFromChat?: (product: PublicShopProduct) => void;
   onUnreadCountChange?: (count: number) => void;
 }
 
@@ -33,13 +59,19 @@ export function ShopCustomerChatTab({
   customerName,
   customerPhone,
   onUpdateCustomerProfile,
+  catalogProducts,
   attachedProduct,
+  onSelectAttachedProduct,
   onClearAttachedProduct,
+  onOpenProductFromChat,
   onUnreadCountChange,
 }: ShopCustomerChatTabProps) {
   const t = (th: string, zh: string) => (lang === "zh" ? zh : th);
 
   const [messages, setMessages] = useState<ShopChatMessage[]>([]);
+  const [chatSettings, setChatSettings] = useState<ShopChatSettings | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
@@ -49,6 +81,14 @@ export function ShopCustomerChatTab({
   const [draftName, setDraftName] = useState(customerName);
   const [draftPhone, setDraftPhone] = useState(customerPhone);
 
+  // Customer product picker + camera/gallery photo upload + lightbox
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [attachedPhotoUrl, setAttachedPhotoUrl] = useState<string | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const prevCountRef = useRef(0);
 
@@ -56,6 +96,37 @@ export function ShopCustomerChatTab({
     setDraftName(customerName);
     setDraftPhone(customerPhone);
   }, [customerName, customerPhone]);
+
+  // Fetch store's chat settings once when entering chat tab
+  useEffect(() => {
+    if (!shopToken) return;
+    let active = true;
+    void fetchShopChatSettingsViaRest(shopToken).then((cfg) => {
+      if (active) setChatSettings(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, [shopToken]);
+
+  const pickerProducts = useMemo<ChatPickerProduct[]>(() => {
+    return catalogProducts.map((p) => {
+      const totalStock =
+        Array.isArray(p.colors) && p.colors.length > 0
+          ? p.colors.reduce((sum, c) => sum + Math.max(0, c.stock || 0), 0)
+          : Math.max(0, p.stock || 0);
+      return {
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        category: p.category || t("ทั่วไป", "通用"),
+        sellPriceThb: p.sellPriceThb || 0,
+        stock: totalStock,
+        imageUrl: p.imageUrl || p.thumbUrl,
+        colorNames: (p.colors || []).map((c) => c.name),
+      };
+    });
+  }, [catalogProducts, lang]);
 
   const loadChat = useCallback(
     async (silent = false) => {
@@ -102,10 +173,53 @@ export function ShopCustomerChatTab({
     setEditingProfile(false);
   };
 
-  const handleSend = async (e?: FormEvent, overrideText?: string) => {
+  const handlePhotoFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (isPreview) {
+      setErrorMsg(
+        t(
+          "โหมดตัวอย่างสำหรับร้านค้า — ส่งลิงก์ให้ลูกค้าเปิดเพื่ออัปโหลดรูปจริง",
+          "商家预览模式 — 请发送链接给顾客体验真实传图"
+        )
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setUploadingPhoto(true);
+    try {
+      const uploaded = await uploadPhoto(file, { folder: "general" });
+      setAttachedPhotoUrl(uploaded.url);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : t("อัปโหลดรูปไม่สำเร็จ กรุณาลองใหม่", "图片上传失败，请重试")
+      );
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleSend = async (
+    e?: FormEvent,
+    override?: {
+      text?: string;
+      product?: PublicShopProduct | null;
+      photoUrl?: string | null;
+    }
+  ) => {
     if (e) e.preventDefault();
-    const textToSend = (overrideText ?? inputText).trim();
-    if (!textToSend || sending) return;
+    const textToSend = (override?.text ?? inputText).trim();
+    const productToSend =
+      override?.product !== undefined ? override.product : attachedProduct;
+    const photoToSend =
+      override?.photoUrl !== undefined ? override.photoUrl : attachedPhotoUrl;
+
+    if ((!textToSend && !productToSend && !photoToSend) || sending) return;
 
     if (isPreview) {
       setErrorMsg(
@@ -117,14 +231,31 @@ export function ShopCustomerChatTab({
       return;
     }
 
-    const effectiveName = (draftName || customerName).trim() || t("ลูกค้าหน้าร้าน", "线上顾客");
+    const effectiveName =
+      (draftName || customerName).trim() || t("ลูกค้าหน้าร้าน", "线上顾客");
     const effectivePhone = (draftPhone || customerPhone).trim();
 
     if (effectiveName !== customerName || effectivePhone !== customerPhone) {
       onUpdateCustomerProfile(effectiveName, effectivePhone);
-      saveCustomerProfile(shopToken, { name: effectiveName, phone: effectivePhone });
+      saveCustomerProfile(shopToken, {
+        name: effectiveName,
+        phone: effectivePhone,
+      });
     }
 
+    const prodStock = productToSend
+      ? Array.isArray(productToSend.colors) && productToSend.colors.length > 0
+        ? productToSend.colors.reduce(
+            (sum, c) => sum + Math.max(0, c.stock || 0),
+            0
+          )
+        : Math.max(0, productToSend.stock || 0)
+      : undefined;
+
+    const prodImgRaw = productToSend?.imageUrl || productToSend?.thumbUrl;
+    const prodImg = isSafePublicImageUrl(prodImgRaw) ? prodImgRaw : undefined;
+
+    const prevSnapshot = messages;
     setErrorMsg(null);
     setSending(true);
     try {
@@ -135,25 +266,65 @@ export function ShopCustomerChatTab({
         customerName: effectiveName,
         customerPhone: effectivePhone || undefined,
         text: textToSend,
-        productSku: attachedProduct?.sku,
-        productName: attachedProduct?.name,
+        productId: productToSend?.id,
+        productSku: productToSend?.sku,
+        productName: productToSend?.name,
+        productPriceThb: productToSend?.sellPriceThb,
+        productImageUrl: prodImg,
+        productStock: prodStock,
+        imageUrl: photoToSend || undefined,
       });
 
       if (!result.ok || !result.message) {
         setErrorMsg(
-          t(
-            "ส่งข้อความไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
-            "发送失败，请重试"
-          )
+          t("ส่งข้อความไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "发送失败，请重试")
         );
         return;
       }
 
-      setMessages((prev) => [...prev, result.message!]);
-      setInputText("");
-      if (attachedProduct) onClearAttachedProduct();
+      const sentMsg = result.message;
+      setMessages((prev) => [...prev, sentMsg]);
+      if (override?.text === undefined) setInputText("");
+      if (override?.product === undefined && attachedProduct) {
+        onClearAttachedProduct();
+      }
+      if (override?.photoUrl === undefined && attachedPhotoUrl) {
+        setAttachedPhotoUrl(null);
+      }
+
+      // Check and fire store auto-reply if configured & enabled
+      const autoReplyText = resolveAutoReplyText({
+        settings: chatSettings,
+        customerText: sentMsg.text,
+        previousMessages: prevSnapshot,
+      });
+      if (autoReplyText) {
+        const autoRes = await sendAutoChatReplyViaRest({
+          shopToken,
+          chatToken,
+          ownerUid,
+          senderName: t("ตอบอัตโนมัติ", "自动回复"),
+          text: autoReplyText,
+        });
+        if (autoRes.ok && autoRes.message) {
+          setMessages((prev) => [...prev, autoRes.message!]);
+        }
+      }
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleOpenProductFromBubble = (msg: ShopChatMessage) => {
+    if (!onOpenProductFromChat) return;
+    const match =
+      (msg.productId &&
+        catalogProducts.find((p) => p.id === msg.productId)) ||
+      (msg.productSku &&
+        catalogProducts.find((p) => p.sku === msg.productSku)) ||
+      null;
+    if (match) {
+      onOpenProductFromChat(match);
     }
   };
 
@@ -189,7 +360,7 @@ export function ShopCustomerChatTab({
             </h2>
             <p className="text-[11.5px] text-on-surface-variant truncate">
               {storeName} ·{" "}
-              {t("ข้อความจะส่งตรงถึงพนักงานหลังบ้านทันที", "消息将直达店铺客服")}
+              {t("เลือกสินค้าในคลังหรือถ่ายรูปส่งมาถามได้เลย", "可选商品或拍照发给店员")}
             </p>
           </div>
         </div>
@@ -229,7 +400,10 @@ export function ShopCustomerChatTab({
         <div className="rounded-2xl border border-primary/30 bg-[#fff7fb] p-3.5 flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[12.5px] font-bold text-on-surface">
-              {t("ระบุชื่อลูกค้าเพื่อให้พนักงานตอบกลับได้ถูกต้อง", "填写姓名方便店员回复")}
+              {t(
+                "ระบุชื่อลูกค้าเพื่อให้พนักงานตอบกลับได้ถูกต้อง",
+                "填写姓名方便店员回复"
+              )}
             </p>
             {editingProfile && (
               <button
@@ -274,7 +448,19 @@ export function ShopCustomerChatTab({
       )}
 
       {/* Messages Conversation Container */}
-      <div className="rounded-2xl border border-outline-variant/45 bg-surface-container-low/40 flex flex-col overflow-hidden min-h-[380px] max-h-[58dvh]">
+      <div className="rounded-2xl border border-outline-variant/45 bg-surface-container-low/40 flex flex-col overflow-hidden min-h-[400px] max-h-[62dvh]">
+        {/* Store Welcome Greeting (from Chat Settings) */}
+        {chatSettings?.welcomeMessage?.trim() && (
+          <div className="px-3.5 py-2.5 bg-[#fff5fa] border-b border-primary/20 flex items-start gap-2 text-[12px] text-on-surface">
+            <span className="material-symbols-outlined text-[17px] text-primary shrink-0 mt-0.5">
+              storefront
+            </span>
+            <p className="leading-snug whitespace-pre-wrap">
+              {chatSettings.welcomeMessage}
+            </p>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 flex flex-col gap-3">
           {loading ? (
             <div className="flex-1 flex flex-col items-center justify-center py-10 text-on-surface-variant gap-2">
@@ -286,7 +472,7 @@ export function ShopCustomerChatTab({
               </p>
             </div>
           ) : messages.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-6 px-2 gap-3">
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-5 px-2 gap-3">
               <div className="w-12 h-12 rounded-2xl bg-primary-fixed/70 text-on-primary-fixed flex items-center justify-center">
                 <span className="material-symbols-outlined text-[26px]">
                   quickreply
@@ -298,8 +484,8 @@ export function ShopCustomerChatTab({
                 </p>
                 <p className="text-[12px] text-on-surface-variant mt-0.5 max-w-sm">
                   {t(
-                    "สอบถามสต็อก สี ขนาด ค่าส่ง หรือสถานะออเดอร์ พนักงานร้านจะเห็นข้อความทันที",
-                    "可咨询库存、颜色、尺寸、运费或订单状态，店员将尽快回复"
+                    "เลือกสินค้าจากคลัง ถ่ายรูปสินค้าที่สนใจ หรือพิมพ์ข้อความสอบถามได้ทันที",
+                    "可从库存挑选商品、拍照发送或直接输入问题咨询"
                   )}
                 </p>
               </div>
@@ -309,8 +495,8 @@ export function ShopCustomerChatTab({
                     key={q}
                     type="button"
                     disabled={sending}
-                    onClick={() => void handleSend(undefined, q)}
-                    className="px-3 py-1.5 rounded-full bg-white hover:bg-primary-fixed/40 border border-outline-variant/55 text-[12px] font-medium text-on-surface cursor-pointer transition-colors"
+                    onClick={() => void handleSend(undefined, { text: q })}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-primary-fixed/40 border border-outline-variant/55 text-[12px] font-medium text-on-surface cursor-pointer transition-colors"
                   >
                     {q}
                   </button>
@@ -320,6 +506,14 @@ export function ShopCustomerChatTab({
           ) : (
             messages.map((msg) => {
               const isCustomer = msg.sender === "customer";
+              const isAuto = msg.sender === "auto";
+              const hasCatalogMatch = Boolean(
+                onOpenProductFromChat &&
+                  ((msg.productId &&
+                    catalogProducts.some((p) => p.id === msg.productId)) ||
+                    (msg.productSku &&
+                      catalogProducts.some((p) => p.sku === msg.productSku)))
+              );
               return (
                 <div
                   key={msg.messageId}
@@ -327,35 +521,40 @@ export function ShopCustomerChatTab({
                     isCustomer ? "items-end" : "items-start"
                   }`}
                 >
-                  <span className="text-[10.5px] font-semibold text-on-surface-variant px-1 mb-0.5">
-                    {isCustomer
-                      ? msg.senderName || t("คุณ", "我")
-                      : `${msg.senderName || t("พนักงานร้าน", "店员")} · ${storeName}`}
+                  <span className="text-[10.5px] font-semibold text-on-surface-variant px-1 mb-0.5 flex items-center gap-1">
+                    {isAuto && (
+                      <span className="material-symbols-outlined text-[13px] text-primary">
+                        bolt
+                      </span>
+                    )}
+                    <span>
+                      {isCustomer
+                        ? msg.senderName || t("คุณ", "我")
+                        : isAuto
+                          ? `${t("ตอบอัตโนมัติ", "自动回复")} · ${storeName}`
+                          : `${msg.senderName || t("พนักงานร้าน", "店员")} · ${storeName}`}
+                    </span>
                   </span>
                   <div
                     className={`max-w-[85%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-2xs ${
                       isCustomer
                         ? "bg-primary text-on-primary rounded-br-md"
-                        : "bg-white text-on-surface border border-outline-variant/45 rounded-bl-md"
+                        : isAuto
+                          ? "bg-[#fff4f9] text-on-surface border border-primary/25 rounded-bl-md"
+                          : "bg-white text-on-surface border border-outline-variant/45 rounded-bl-md"
                     }`}
                   >
-                    {msg.productName && (
-                      <div
-                        className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${
-                          isCustomer
-                            ? "bg-white/20 text-on-primary"
-                            : "bg-primary-fixed/50 text-on-primary-fixed"
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          shopping_bag
-                        </span>
-                        <span className="truncate">
-                          {msg.productSku ? `[${msg.productSku}] ` : ""}
-                          {msg.productName}
-                        </span>
-                      </div>
-                    )}
+                    <ChatMessageAttachments
+                      msg={msg}
+                      isOwnBubble={isCustomer}
+                      lang={lang}
+                      onZoomImage={(url) => setLightboxUrl(url)}
+                      onOpenProduct={
+                        hasCatalogMatch
+                          ? () => handleOpenProductFromBubble(msg)
+                          : undefined
+                      }
+                    />
                     <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                     <p
                       className={`text-[10px] mt-1 text-right tabular-nums ${
@@ -374,26 +573,69 @@ export function ShopCustomerChatTab({
           <div ref={scrollEndRef} />
         </div>
 
-        {/* Attached Product Reference Banner */}
-        {attachedProduct && (
-          <div className="px-3 py-2 bg-primary-fixed/40 border-t border-primary/20 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0 text-[12px]">
-              <span className="material-symbols-outlined text-[16px] text-primary shrink-0">
-                shopping_bag
-              </span>
-              <span className="font-semibold text-on-surface truncate">
-                {t("สอบถามรุ่น:", "咨询商品:")} [{attachedProduct.sku}]{" "}
-                {attachedProduct.name}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onClearAttachedProduct}
-              aria-label={t("ยกเลิกแนบสินค้า", "取消关联商品")}
-              className="w-7 h-7 rounded-lg hover:bg-white/60 text-on-surface-variant flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[16px]">close</span>
-            </button>
+        {/* Attached Product / Photo Preview Banner */}
+        {(attachedProduct || attachedPhotoUrl) && (
+          <div className="px-3 py-2 bg-primary-fixed/35 border-t border-primary/20 flex flex-wrap items-center gap-2">
+            {attachedProduct && (
+              <div className="flex items-center gap-2 bg-white border border-primary/30 rounded-xl px-2.5 py-1.5 max-w-full">
+                {(attachedProduct.thumbUrl || attachedProduct.imageUrl) &&
+                isSafePublicImageUrl(
+                  attachedProduct.thumbUrl || attachedProduct.imageUrl
+                ) ? (
+                  <img
+                    src={getThumbnailImageUrl(
+                      attachedProduct.thumbUrl || attachedProduct.imageUrl
+                    )}
+                    alt={attachedProduct.name}
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <span className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                    shopping_bag
+                  </span>
+                )}
+                <div className="min-w-0 text-[11.5px]">
+                  <p className="font-bold text-on-surface truncate max-w-[190px]">
+                    [{attachedProduct.sku}] {attachedProduct.name}
+                  </p>
+                  <p className="text-primary font-extrabold tabular-nums">
+                    ฿{attachedProduct.sellPriceThb.toLocaleString()}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearAttachedProduct}
+                  aria-label={t("ยกเลิกแนบสินค้า", "取消关联商品")}
+                  className="w-6 h-6 rounded-lg hover:bg-surface-container-low text-on-surface-variant flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[15px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {attachedPhotoUrl && (
+              <div className="relative inline-flex items-center bg-white border border-primary/30 rounded-xl p-1">
+                <img
+                  src={getThumbnailImageUrl(attachedPhotoUrl)}
+                  alt={t("รูปที่จะส่งถามร้าน", "待发送图片")}
+                  referrerPolicy="no-referrer"
+                  className="w-11 h-11 rounded-lg object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => setAttachedPhotoUrl(null)}
+                  aria-label={t("ลบรูปที่แนบ", "移除图片")}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-error text-on-error flex items-center justify-center cursor-pointer shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[13px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -403,10 +645,73 @@ export function ShopCustomerChatTab({
           </div>
         )}
 
+        {/* Customer Action Strip: Pick Product from Catalog / Take Photo / Choose Gallery Photo */}
+        <div className="px-2.5 pt-2 pb-1.5 bg-white border-t border-outline-variant/40 flex items-center gap-1.5 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setProductPickerOpen(true)}
+            className="h-9 px-3 rounded-xl bg-primary-fixed/65 hover:bg-primary-fixed text-on-primary-fixed text-[12px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            <span className="material-symbols-outlined text-[17px]">
+              shopping_bag
+            </span>
+            <span>{t("เลือกสินค้าถามร้าน", "选商品提问")}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={uploadingPhoto}
+            onClick={() => cameraInputRef.current?.click()}
+            className="h-9 px-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-on-surface text-[12px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <span
+              className={`material-symbols-outlined text-[17px] text-primary ${
+                uploadingPhoto ? "animate-spin" : ""
+              }`}
+            >
+              {uploadingPhoto ? "progress_activity" : "photo_camera"}
+            </span>
+            <span>
+              {uploadingPhoto
+                ? t("กำลังอัปโหลด...", "上传中...")
+                : t("ถ่ายรูปถาม", "拍照提问")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={uploadingPhoto}
+            onClick={() => galleryInputRef.current?.click()}
+            className="h-9 px-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-on-surface text-[12px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <span className="material-symbols-outlined text-[17px] text-primary">
+              photo_library
+            </span>
+            <span>{t("เลือกรูป", "相册选图")}</span>
+          </button>
+        </div>
+
+        {/* Hidden Camera & Gallery File Inputs */}
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => void handlePhotoFileSelected(e)}
+        />
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => void handlePhotoFileSelected(e)}
+        />
+
         {/* Message Input Bar */}
         <form
           onSubmit={(e) => void handleSend(e)}
-          className="p-2.5 sm:p-3 bg-white border-t border-outline-variant/45 flex items-center gap-2"
+          className="px-2.5 pb-2.5 pt-1 sm:px-3 sm:pb-3 bg-white flex items-center gap-2"
         >
           <input
             type="text"
@@ -421,7 +726,11 @@ export function ShopCustomerChatTab({
           />
           <button
             type="submit"
-            disabled={sending || !inputText.trim()}
+            disabled={
+              sending ||
+              uploadingPhoto ||
+              (!inputText.trim() && !attachedProduct && !attachedPhotoUrl)
+            }
             className="h-11 px-4 rounded-xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary text-[13px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
           >
             <span className="material-symbols-outlined text-[18px]">
@@ -431,6 +740,37 @@ export function ShopCustomerChatTab({
           </button>
         </form>
       </div>
+
+      {/* Product Picker Modal (All Catalog Products) */}
+      <ChatProductPickerModal
+        open={productPickerOpen}
+        products={pickerProducts}
+        mode="customer"
+        lang={lang}
+        onClose={() => setProductPickerOpen(false)}
+        onSelectProduct={(picked, sendNow) => {
+          setProductPickerOpen(false);
+          const matched =
+            catalogProducts.find((p) => p.id === picked.id) ||
+            catalogProducts.find((p) => p.sku === picked.sku) ||
+            null;
+          if (!matched) return;
+          if (sendNow) {
+            void handleSend(undefined, {
+              text: inputText.trim(),
+              product: matched,
+              photoUrl: attachedPhotoUrl,
+            });
+          } else {
+            onSelectAttachedProduct(matched);
+          }
+        }}
+      />
+
+      <ChatImageLightbox
+        imageUrl={lightboxUrl}
+        onClose={() => setLightboxUrl(null)}
+      />
     </section>
   );
 }

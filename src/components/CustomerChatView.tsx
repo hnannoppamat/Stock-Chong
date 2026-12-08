@@ -1,11 +1,29 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { RoleMode, ShopChatMessage, ShopChatThread } from "../types";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ProductItem,
+  RoleMode,
+  ShopChatMessage,
+  ShopChatSettings,
+  ShopChatThread,
+} from "../types";
 import {
   deleteShopChatThread,
   markShopChatReadByStaff,
+  saveShopChatSettings,
   sendStaffChatReply,
   subscribeShopChatMessages,
+  subscribeShopChatSettings,
 } from "../services/firestoreService";
+import { createDefaultShopChatSettings } from "../utils/chatSettings";
+import { getThumbnailImageUrl, uploadPhoto } from "../utils/image";
+import { isSafePublicImageUrl } from "../utils/orderShare";
+import { ChatSettingsModal } from "./modals/ChatSettingsModal";
+import {
+  ChatImageLightbox,
+  ChatMessageAttachments,
+  ChatPickerProduct,
+  ChatProductPickerModal,
+} from "./shop/ChatProductPickerModal";
 
 interface CustomerChatViewProps {
   role: RoleMode;
@@ -13,6 +31,7 @@ interface CustomerChatViewProps {
   cloudUid?: string | null;
   shopToken: string;
   threads: ShopChatThread[];
+  products: ProductItem[];
   onOpenShareShopLink?: () => void;
   onNotify?: (message: string, icon?: string) => void;
 }
@@ -25,6 +44,7 @@ export function CustomerChatView({
   cloudUid,
   shopToken,
   threads,
+  products,
   onOpenShareShopLink,
   onNotify,
 }: CustomerChatViewProps) {
@@ -47,6 +67,22 @@ export function CustomerChatView({
     return role === "owner" ? ownerName || "เจ้าของร้าน" : "พนักงานร้าน";
   });
 
+  // Chat Settings state (live from Firestore)
+  const [savedSettings, setSavedSettings] = useState<ShopChatSettings | null>(
+    null
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Rich attachments (product picker + photo upload + lightbox)
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [attachedProduct, setAttachedProduct] =
+    useState<ChatPickerProduct | null>(null);
+  const [attachedImageUrl, setAttachedImageUrl] = useState<string | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const prevMsgCountRef = useRef(0);
 
@@ -59,6 +95,42 @@ export function CustomerChatView({
       // ignore
     }
   }, [staffDisplayName]);
+
+  // Subscribe to storefront chat settings
+  useEffect(() => {
+    if (!shopToken || !cloudUid) {
+      setSavedSettings(null);
+      return;
+    }
+    const unsubscribe = subscribeShopChatSettings(shopToken, (cfg) => {
+      setSavedSettings(cfg);
+    });
+    return () => unsubscribe();
+  }, [shopToken, cloudUid]);
+
+  const effectiveSettings = useMemo(() => {
+    if (savedSettings) return savedSettings;
+    return createDefaultShopChatSettings(shopToken || "", cloudUid || "");
+  }, [savedSettings, shopToken, cloudUid]);
+
+  const pickerProducts = useMemo<ChatPickerProduct[]>(() => {
+    return products.map((p) => {
+      const totalStock =
+        Array.isArray(p.colors) && p.colors.length > 0
+          ? p.colors.reduce((sum, c) => sum + Math.max(0, c.stock || 0), 0)
+          : Math.max(0, p.stock || 0);
+      return {
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        category: p.category || "ทั่วไป",
+        sellPriceThb: p.sellPriceThb || 0,
+        stock: totalStock,
+        imageUrl: p.imageUrl,
+        colorNames: (p.colors || []).map((c) => c.name),
+      };
+    });
+  }, [products]);
 
   const filteredThreads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -120,11 +192,24 @@ export function CustomerChatView({
     [threads]
   );
 
-  const handleSendReply = async (e?: FormEvent, overrideText?: string) => {
+  const handleSendReply = async (
+    e?: FormEvent,
+    override?: {
+      text?: string;
+      product?: ChatPickerProduct | null;
+      imageUrl?: string | null;
+    }
+  ) => {
     if (e) e.preventDefault();
     if (!cloudUid || !shopToken || !activeThread || sending) return;
-    const textToSend = (overrideText ?? replyText).trim();
-    if (!textToSend) return;
+
+    const textToSend = (override?.text ?? replyText).trim();
+    const productToSend =
+      override?.product !== undefined ? override.product : attachedProduct;
+    const imgToSend =
+      override?.imageUrl !== undefined ? override.imageUrl : attachedImageUrl;
+
+    if (!textToSend && !productToSend && !imgToSend) return;
 
     setSending(true);
     try {
@@ -136,15 +221,65 @@ export function CustomerChatView({
           staffDisplayName.trim() ||
           (role === "owner" ? ownerName || "เจ้าของร้าน" : "พนักงานร้าน"),
         text: textToSend,
+        productId: productToSend?.id,
+        productSku: productToSend?.sku,
+        productName: productToSend?.name,
+        productPriceThb: productToSend?.sellPriceThb,
+        productImageUrl:
+          productToSend?.imageUrl && isSafePublicImageUrl(productToSend.imageUrl)
+            ? productToSend.imageUrl
+            : undefined,
+        productStock: productToSend?.stock,
+        imageUrl: imgToSend || undefined,
         currentUnreadByCustomer: activeThread.unreadByCustomer,
       });
       if (ok) {
-        setReplyText("");
+        if (override?.text === undefined) setReplyText("");
+        if (override?.product === undefined) setAttachedProduct(null);
+        if (override?.imageUrl === undefined) setAttachedImageUrl(null);
       } else {
         onNotify?.("ส่งข้อความไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "error");
       }
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleStaffPhotoChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const res = await uploadPhoto(file, { folder: "general" });
+      setAttachedImageUrl(res.url);
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : "อัปโหลดรูปภาพไม่สำเร็จ",
+        "error"
+      );
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleSaveSettings = async (next: ShopChatSettings) => {
+    if (!cloudUid || !shopToken) return;
+    setSavingSettings(true);
+    try {
+      const ok = await saveShopChatSettings({
+        ...next,
+        shopToken,
+        ownerUid: cloudUid,
+      });
+      if (ok) {
+        setSettingsOpen(false);
+        onNotify?.("บันทึกการตั้งค่าตอบแชทเรียบร้อยแล้ว", "check_circle");
+      } else {
+        onNotify?.("บันทึกการตั้งค่าแชทไม่สำเร็จ กรุณาลองใหม่", "error");
+      }
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -159,13 +294,6 @@ export function CustomerChatView({
       onNotify?.("ไม่สามารถลบห้องแชทได้", "error");
     }
   };
-
-  const quickReplies = [
-    "สวัสดีค่ะ มีสินค้าพร้อมส่งค่ะ สามารถกดสั่งซื้อได้เลยนะคะ",
-    "สักครู่นะคะ ทางร้านกำลังเช็กสต็อกและสีให้ค่ะ",
-    "ได้รับออเดอร์เรียบร้อยแล้วค่ะ กำลังจัดเตรียมสินค้าให้นะคะ",
-    "จัดส่งสินค้าให้แล้วนะคะ สามารถดูเลขพัสดุในเมนูออเดอร์ของฉันได้เลยค่ะ",
-  ];
 
   if (!cloudUid || !shopToken) {
     return (
@@ -215,12 +343,35 @@ export function CustomerChatView({
               )}
             </div>
             <p className="text-[12px] text-on-surface-variant">
-              ตอบคำถามลูกค้าจากลิงก์สั่งซื้อแบบเรียลไทม์ (ใช้งานได้ทั้งเจ้าของร้านและพนักงาน)
+              ตอบแชทและส่งสินค้าจากคลังให้ลูกค้าได้ทันที ·{" "}
+              <span
+                className={
+                  savedSettings?.autoReplyEnabled
+                    ? "text-[#146e48] font-semibold"
+                    : "text-on-surface-variant"
+                }
+              >
+                ตอบอัตโนมัติ:{" "}
+                {savedSettings
+                  ? savedSettings.autoReplyEnabled
+                    ? "เปิดอยู่"
+                    : "ปิดอยู่"
+                  : "ยังไม่บันทึก"}
+              </span>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="h-9 px-3 rounded-xl bg-white hover:bg-primary-fixed/40 border border-primary/40 text-primary text-[12px] font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <span className="material-symbols-outlined text-[17px]">tune</span>
+            <span>ตั้งค่าตอบแชท</span>
+          </button>
+
           <label className="flex items-center gap-1.5 bg-white border border-outline-variant/55 rounded-xl px-2.5 h-9 text-[12px]">
             <span className="text-on-surface-variant whitespace-nowrap">
               ชื่อผู้ตอบ:
@@ -231,14 +382,14 @@ export function CustomerChatView({
               value={staffDisplayName}
               onChange={(e) => setStaffDisplayName(e.target.value)}
               placeholder="ชื่อพนักงาน"
-              className="w-28 sm:w-36 bg-transparent font-semibold text-on-surface focus:outline-none"
+              className="w-24 sm:w-32 bg-transparent font-semibold text-on-surface focus:outline-none"
             />
           </label>
         </div>
       </div>
 
       {/* Main Split Inbox Layout */}
-      <div className="rounded-2xl border border-outline-variant/55 bg-white shadow-2xs overflow-hidden grid grid-cols-1 md:grid-cols-12 min-h-[520px] max-h-[74dvh]">
+      <div className="rounded-2xl border border-outline-variant/55 bg-white shadow-2xs overflow-hidden grid grid-cols-1 md:grid-cols-12 min-h-[540px] max-h-[76dvh]">
         {/* Left: Thread List */}
         <aside
           className={`md:col-span-4 border-b md:border-b-0 md:border-r border-outline-variant/45 flex flex-col min-h-0 ${
@@ -287,6 +438,8 @@ export function CustomerChatView({
                     onClick={() => {
                       setSelectedToken(th.chatToken);
                       setConfirmDeleteToken(null);
+                      setAttachedProduct(null);
+                      setAttachedImageUrl(null);
                     }}
                     className={`w-full text-left p-3.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
                       selected
@@ -353,7 +506,7 @@ export function CustomerChatView({
                 เลือกรายชื่อลูกค้าทางด้านซ้ายเพื่อตอบแชท
               </p>
               <p className="text-[12.5px] max-w-sm">
-                ข้อความที่คุณตอบกลับจะไปแสดงที่หน้าแชทของลูกค้าแบบเรียลไทม์ทันที
+                สามารถกดส่งสินค้าจากคลัง แนบรูปภาพ หรือตั้งค่าตอบกลับอัตโนมัติได้จากหน้านี้เลยค่ะ
               </p>
             </div>
           ) : (
@@ -442,40 +595,41 @@ export function CustomerChatView({
                 ) : (
                   messages.map((msg) => {
                     const isStaff = msg.sender === "staff";
+                    const isAuto = msg.sender === "auto";
+                    const alignRight = isStaff || isAuto;
                     return (
                       <div
                         key={msg.messageId}
                         className={`flex flex-col ${
-                          isStaff ? "items-end" : "items-start"
+                          alignRight ? "items-end" : "items-start"
                         }`}
                       >
-                        <span className="text-[10.5px] font-semibold text-on-surface-variant px-1 mb-0.5">
-                          {msg.senderName}
+                        <span className="text-[10.5px] font-semibold text-on-surface-variant px-1 mb-0.5 flex items-center gap-1">
+                          {isAuto && (
+                            <span className="material-symbols-outlined text-[13px] text-primary">
+                              bolt
+                            </span>
+                          )}
+                          <span>
+                            {isAuto
+                              ? `${msg.senderName || "ระบบตอบอัตโนมัติ"} (อัตโนมัติ)`
+                              : msg.senderName}
+                          </span>
                         </span>
                         <div
                           className={`max-w-[85%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-2xs ${
                             isStaff
                               ? "bg-primary text-on-primary rounded-br-md"
-                              : "bg-white text-on-surface border border-outline-variant/45 rounded-bl-md"
+                              : isAuto
+                                ? "bg-[#fff2f8] text-on-surface border border-primary/30 rounded-br-md"
+                                : "bg-white text-on-surface border border-outline-variant/45 rounded-bl-md"
                           }`}
                         >
-                          {msg.productName && (
-                            <div
-                              className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${
-                                isStaff
-                                  ? "bg-white/20 text-on-primary"
-                                  : "bg-primary-fixed/50 text-on-primary-fixed"
-                              }`}
-                            >
-                              <span className="material-symbols-outlined text-[14px]">
-                                shopping_bag
-                              </span>
-                              <span className="truncate">
-                                {msg.productSku ? `[${msg.productSku}] ` : ""}
-                                {msg.productName}
-                              </span>
-                            </div>
-                          )}
+                          <ChatMessageAttachments
+                            msg={msg}
+                            isOwnBubble={isStaff}
+                            onZoomImage={(url) => setLightboxUrl(url)}
+                          />
                           <p className="whitespace-pre-wrap break-words">
                             {msg.text}
                           </p>
@@ -496,25 +650,127 @@ export function CustomerChatView({
                 <div ref={scrollEndRef} />
               </div>
 
-              {/* Quick Reply Chips */}
-              <div className="px-3 pt-2 pb-1 bg-white border-t border-outline-variant/35 flex items-center gap-1.5 overflow-x-auto">
-                {quickReplies.map((qr) => (
-                  <button
-                    key={qr}
-                    type="button"
-                    onClick={() => setReplyText(qr)}
-                    className="px-2.5 py-1 rounded-full bg-surface-container-low hover:bg-primary-fixed/50 border border-outline-variant/45 text-[11px] font-medium text-on-surface whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {qr.slice(0, 34)}...
-                  </button>
-                ))}
-              </div>
+              {/* Pending Attachment Previews (Product / Photo) */}
+              {(attachedProduct || attachedImageUrl) && (
+                <div className="px-3 py-2 bg-primary-fixed/35 border-t border-primary/25 flex flex-wrap items-center gap-2">
+                  {attachedProduct && (
+                    <div className="flex items-center gap-2 bg-white border border-primary/30 rounded-xl px-2.5 py-1.5 max-w-full">
+                      {attachedProduct.imageUrl &&
+                      isSafePublicImageUrl(attachedProduct.imageUrl) ? (
+                        <img
+                          src={getThumbnailImageUrl(attachedProduct.imageUrl)}
+                          alt={attachedProduct.name}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-lg object-cover shrink-0"
+                        />
+                      ) : (
+                        <span className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                          shopping_bag
+                        </span>
+                      )}
+                      <div className="min-w-0 text-[11.5px]">
+                        <p className="font-bold text-on-surface truncate max-w-[200px]">
+                          [{attachedProduct.sku}] {attachedProduct.name}
+                        </p>
+                        <p className="text-primary font-extrabold tabular-nums">
+                          ฿{attachedProduct.sellPriceThb.toLocaleString()}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAttachedProduct(null)}
+                        aria-label="ลบสินค้าที่แนบ"
+                        className="w-6 h-6 rounded-lg hover:bg-surface-container-low text-on-surface-variant flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">
+                          close
+                        </span>
+                      </button>
+                    </div>
+                  )}
 
-              {/* Reply Input */}
+                  {attachedImageUrl && (
+                    <div className="relative inline-flex items-center bg-white border border-primary/30 rounded-xl p-1">
+                      <img
+                        src={getThumbnailImageUrl(attachedImageUrl)}
+                        alt="รูปที่แนบ"
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-11 rounded-lg object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setAttachedImageUrl(null)}
+                        aria-label="ลบรูปที่แนบ"
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-error text-on-error flex items-center justify-center cursor-pointer shadow-xs"
+                      >
+                        <span className="material-symbols-outlined text-[13px]">
+                          close
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Quick Reply Buttons */}
+              {effectiveSettings.quickReplies.length > 0 && (
+                <div className="px-3 pt-2 pb-1 bg-white border-t border-outline-variant/35 flex items-center gap-1.5 overflow-x-auto">
+                  {effectiveSettings.quickReplies.map((qr, idx) => (
+                    <button
+                      key={`${idx}-${qr.slice(0, 14)}`}
+                      type="button"
+                      onClick={() => setReplyText(qr)}
+                      className="px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary-fixed/50 border border-outline-variant/45 text-[11px] font-medium text-on-surface whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {qr.length > 36 ? `${qr.slice(0, 36)}...` : qr}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Hidden Photo Input for Staff */}
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handleStaffPhotoChange(e)}
+              />
+
+              {/* Reply Input + Send Product & Photo Actions */}
               <form
                 onSubmit={(e) => void handleSendReply(e)}
-                className="p-2.5 sm:p-3 bg-white flex items-center gap-2"
+                className="p-2.5 sm:p-3 bg-white flex items-center gap-1.5 sm:gap-2"
               >
+                <button
+                  type="button"
+                  onClick={() => setProductPickerOpen(true)}
+                  title="เลือกสินค้าจากคลังส่งให้ลูกค้า"
+                  className="h-11 px-2.5 sm:px-3 rounded-xl bg-primary-fixed/65 hover:bg-primary-fixed text-on-primary-fixed text-[12px] font-bold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    shopping_bag
+                  </span>
+                  <span className="hidden sm:inline">ส่งสินค้า</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={uploadingPhoto}
+                  onClick={() => photoInputRef.current?.click()}
+                  title="ส่งรูปภาพให้ลูกค้า"
+                  aria-label="ส่งรูปภาพให้ลูกค้า"
+                  className="w-11 h-11 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-on-surface-variant hover:text-primary flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <span
+                    className={`material-symbols-outlined text-[20px] ${
+                      uploadingPhoto ? "animate-spin text-primary" : ""
+                    }`}
+                  >
+                    {uploadingPhoto ? "progress_activity" : "add_photo_alternate"}
+                  </span>
+                </button>
+
                 <input
                   type="text"
                   maxLength={1000}
@@ -523,10 +779,15 @@ export function CustomerChatView({
                   placeholder={`ตอบกลับ ${activeThread.customerName}...`}
                   className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-surface-container-low border border-outline-variant/55 focus:border-primary focus:bg-white text-[13.5px] text-on-surface focus:outline-none"
                 />
+
                 <button
                   type="submit"
-                  disabled={sending || !replyText.trim()}
-                  className="h-11 px-4 rounded-xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary text-[13px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                  disabled={
+                    sending ||
+                    uploadingPhoto ||
+                    (!replyText.trim() && !attachedProduct && !attachedImageUrl)
+                  }
+                  className="h-11 px-3.5 sm:px-4 rounded-xl bg-primary hover:bg-primary-dim disabled:bg-surface-container disabled:text-on-surface-variant text-on-primary text-[13px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <span className="material-symbols-outlined text-[18px]">
                     {sending ? "progress_activity" : "send"}
@@ -538,6 +799,39 @@ export function CustomerChatView({
           )}
         </div>
       </div>
+
+      {/* Modals */}
+      <ChatSettingsModal
+        open={settingsOpen}
+        settings={effectiveSettings}
+        saving={savingSettings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={handleSaveSettings}
+      />
+
+      <ChatProductPickerModal
+        open={productPickerOpen}
+        products={pickerProducts}
+        mode="staff"
+        onClose={() => setProductPickerOpen(false)}
+        onSelectProduct={(prod, sendNow) => {
+          setProductPickerOpen(false);
+          if (sendNow) {
+            void handleSendReply(undefined, {
+              text: replyText.trim(),
+              product: prod,
+              imageUrl: attachedImageUrl,
+            });
+          } else {
+            setAttachedProduct(prod);
+          }
+        }}
+      />
+
+      <ChatImageLightbox
+        imageUrl={lightboxUrl}
+        onClose={() => setLightboxUrl(null)}
+      />
     </section>
   );
 }

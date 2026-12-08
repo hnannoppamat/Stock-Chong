@@ -1801,20 +1801,25 @@
         },
         "sender": {
           "type": "string",
-          "enum": ["customer", "staff"],
-          "description": "Sender role (staff messages strictly require verified owner authentication)."
+          "enum": ["customer", "staff", "auto"],
+          "description": "Sender role (staff messages strictly require verified owner authentication; auto messages require storefront auto-reply enabled)."
         },
         "senderName": {
           "type": "string",
           "minLength": 1,
           "maxLength": 120,
-          "description": "Display name of the customer or staff member."
+          "description": "Display name of the customer, staff member, or auto-responder."
         },
         "text": {
           "type": "string",
           "minLength": 1,
           "maxLength": 1000,
           "description": "Message body text."
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional referenced product ID for opening product details directly."
         },
         "productSku": {
           "type": "string",
@@ -1825,6 +1830,24 @@
           "type": "string",
           "maxLength": 160,
           "description": "Optional referenced product name."
+        },
+        "productPriceThb": {
+          "type": "number",
+          "description": "Optional referenced product selling price in THB."
+        },
+        "productImageUrl": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Optional referenced product thumbnail HTTPS URL."
+        },
+        "productStock": {
+          "type": "number",
+          "description": "Optional referenced product available stock count."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Optional customer or staff attached photo HTTPS URL."
         },
         "createdAtLabel": {
           "type": "string",
@@ -1853,6 +1876,97 @@
         "createdAtLabel",
         "createdAtMillis",
         "createdAt"
+      ]
+    },
+    "ShopChatSettings": {
+      "title": "ShopChatSettings",
+      "description": "Storefront chat automation settings including welcome greeting, first-message auto-reply, out-of-hours reply, keyword rules, and staff quick replies.",
+      "type": "object",
+      "properties": {
+        "shopToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent storefront token."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "autoReplyEnabled": {
+          "type": "boolean",
+          "description": "Master toggle for automatic customer chat replies."
+        },
+        "welcomeMessage": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Greeting banner displayed when customer opens the chat."
+        },
+        "firstMessageAutoReply": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Automatic reply sent when a customer messages for the first time."
+        },
+        "outOfHoursEnabled": {
+          "type": "boolean",
+          "description": "Whether out-of-hours auto-reply is active."
+        },
+        "businessHoursStart": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Daily opening time in HH:mm format."
+        },
+        "businessHoursEnd": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Daily closing time in HH:mm format."
+        },
+        "outOfHoursMessage": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Automatic reply sent outside business hours."
+        },
+        "keywordReplies": {
+          "type": "array",
+          "description": "Up to 15 keyword-to-reply automation rules."
+        },
+        "quickReplies": {
+          "type": "array",
+          "description": "Up to 12 saved staff quick-reply snippets."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        }
+      },
+      "required": [
+        "shopToken",
+        "ownerUid",
+        "autoReplyEnabled",
+        "welcomeMessage",
+        "firstMessageAutoReply",
+        "outOfHoursEnabled",
+        "businessHoursStart",
+        "businessHoursEnd",
+        "outOfHoursMessage",
+        "keywordReplies",
+        "quickReplies",
+        "createdAt",
+        "updatedAt"
       ]
     }
   },
@@ -1916,6 +2030,10 @@
     "/publicShops/{shopToken}": {
       "schema": { "$ref": "#/entities/PublicShop" },
       "description": "Customer-facing public storefront catalog readable individually by unguessable shop token (list forbidden)."
+    },
+    "/publicShops/{shopToken}/chatSettings/{settingsId}": {
+      "schema": { "$ref": "#/entities/ShopChatSettings" },
+      "description": "Storefront chat auto-reply and quick-reply settings readable by storefront visitors and editable strictly by the verified store owner."
     },
     "/publicShops/{shopToken}/incomingOrders/{orderId}": {
       "schema": { "$ref": "#/entities/IncomingShopOrder" },

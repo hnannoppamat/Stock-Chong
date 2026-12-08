@@ -496,7 +496,27 @@ export interface AttendanceRecord {
   dailyReport?: DailyWorkReport;
 }
 
-export type ShopChatSender = "customer" | "staff";
+export type ShopChatSender = "customer" | "staff" | "auto";
+
+export interface ShopChatKeywordRule {
+  id: string;
+  keyword: string;
+  reply: string;
+}
+
+export interface ShopChatSettings {
+  shopToken: string;
+  ownerUid: string;
+  autoReplyEnabled: boolean;
+  welcomeMessage: string;
+  firstMessageAutoReply: string;
+  outOfHoursEnabled: boolean;
+  businessHoursStart: string; // HH:mm
+  businessHoursEnd: string; // HH:mm
+  outOfHoursMessage: string;
+  keywordReplies: ShopChatKeywordRule[];
+  quickReplies: string[];
+}
 
 export interface ShopChatThread {
   chatToken: string;
@@ -520,8 +540,13 @@ export interface ShopChatMessage {
   sender: ShopChatSender;
   senderName: string;
   text: string;
+  productId?: string;
   productSku?: string;
   productName?: string;
+  productPriceThb?: number;
+  productImageUrl?: string;
+  productStock?: number;
+  imageUrl?: string;
   createdAtLabel: string;
   createdAtMillis: number;
 }

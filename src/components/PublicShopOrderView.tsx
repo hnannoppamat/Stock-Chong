@@ -2978,8 +2978,11 @@ export function PublicShopOrderView({
               setCustomerName(name);
               setCustomerPhone(phone);
             }}
+            catalogProducts={catalog.products}
             attachedProduct={chatAttachedProduct}
+            onSelectAttachedProduct={(prod) => setChatAttachedProduct(prod)}
             onClearAttachedProduct={() => setChatAttachedProduct(null)}
+            onOpenProductFromChat={(prod) => openProductPopup(prod)}
             onUnreadCountChange={setUnreadChatCount}
           />
         )}

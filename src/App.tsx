@@ -5704,6 +5704,7 @@ function DenewStockApp() {
             cloudUid={cloudUser?.uid}
             shopToken={shopToken}
             threads={shopChatThreads}
+            products={products}
             onOpenShareShopLink={handleOpenShareShopLink}
             onNotify={showToast}
           />

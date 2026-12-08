@@ -643,6 +643,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isOptionalSafeChatImageUrl(data, field) {
+      return !(field in data) || (
+        data[field] is string &&
+        data[field].size() <= 4000 &&
+        (data[field].matches('^https://.*') || data[field].matches('^/api/photos/.*'))
+      );
+    }
+
+    function isValidShopChatSettings(data, shopToken) {
+      return data.keys().hasAll([
+          'shopToken', 'ownerUid', 'autoReplyEnabled', 'welcomeMessage',
+          'firstMessageAutoReply', 'outOfHoursEnabled', 'businessHoursStart',
+          'businessHoursEnd', 'outOfHoursMessage', 'keywordReplies',
+          'quickReplies', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopToken', 'ownerUid', 'autoReplyEnabled', 'welcomeMessage',
+          'firstMessageAutoReply', 'outOfHoursEnabled', 'businessHoursStart',
+          'businessHoursEnd', 'outOfHoursMessage', 'keywordReplies',
+          'quickReplies', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shopToken is string && data.shopToken == shopToken && isValidShareToken(data.shopToken) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.autoReplyEnabled is bool &&
+        data.welcomeMessage is string && data.welcomeMessage.size() <= 500 &&
+        data.firstMessageAutoReply is string && data.firstMessageAutoReply.size() <= 500 &&
+        data.outOfHoursEnabled is bool &&
+        data.businessHoursStart is string && data.businessHoursStart.size() == 5 &&
+        data.businessHoursStart.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$') &&
+        data.businessHoursEnd is string && data.businessHoursEnd.size() == 5 &&
+        data.businessHoursEnd.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$') &&
+        data.outOfHoursMessage is string && data.outOfHoursMessage.size() <= 500 &&
+        data.keywordReplies is list && data.keywordReplies.size() <= 15 &&
+        (data.keywordReplies.size() == 0 || data.keywordReplies[0] is map) &&
+        data.quickReplies is list && data.quickReplies.size() <= 12 &&
+        (data.quickReplies.size() == 0 || data.quickReplies[0] is string) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidShopChatMessage(data, shopToken, chatToken, messageId) {
       return data.keys().hasAll([
           'messageId', 'chatToken', 'shopToken', 'ownerUid',
@@ -651,18 +691,25 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'messageId', 'chatToken', 'shopToken', 'ownerUid',
-          'sender', 'senderName', 'text', 'productSku', 'productName',
+          'sender', 'senderName', 'text',
+          'productId', 'productSku', 'productName', 'productPriceThb',
+          'productImageUrl', 'productStock', 'imageUrl',
           'createdAtLabel', 'createdAtMillis', 'createdAt'
         ]) &&
         data.messageId is string && data.messageId == messageId && isValidId(data.messageId) &&
         data.chatToken is string && data.chatToken == chatToken && isValidShareToken(data.chatToken) &&
         data.shopToken is string && data.shopToken == shopToken && isValidShareToken(data.shopToken) &&
         data.ownerUid is string && isValidId(data.ownerUid) &&
-        data.sender is string && data.sender in ['customer', 'staff'] &&
+        data.sender is string && data.sender in ['customer', 'staff', 'auto'] &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        isOptionalString(data, 'productId', 128) &&
         isOptionalString(data, 'productSku', 64) &&
         isOptionalString(data, 'productName', 160) &&
+        isOptionalNumber(data, 'productPriceThb', 0, 10000000) &&
+        isOptionalSafeChatImageUrl(data, 'productImageUrl') &&
+        isOptionalNumber(data, 'productStock', 0, 1000000) &&
+        isOptionalSafeChatImageUrl(data, 'imageUrl') &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
         data.createdAtMillis is number && data.createdAtMillis >= 0 && data.createdAtMillis <= 9999999999999 &&
         data.createdAt is timestamp;
@@ -1352,6 +1399,39 @@ service cloud.firestore {
           (existing().ownerUid == request.auth.uid || isAdmin());
       }
 
+      // --- Storefront Chat Automation & Quick Reply Settings (Public get on 'default'; owner-only writes) ---
+      match /chatSettings/{settingsId} {
+        allow get: if isValidShareToken(shopToken) && settingsId == 'default';
+        allow list: if false;
+        allow create: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          settingsId == 'default' &&
+          isValidShopChatSettings(incoming(), shopToken) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/publicShops/$(shopToken)) &&
+          get(/databases/$(database)/documents/publicShops/$(shopToken)).data.ownerUid == request.auth.uid;
+        allow update: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          settingsId == 'default' &&
+          isValidShopChatSettings(incoming(), shopToken) &&
+          incoming().shopToken == existing().shopToken &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (request.auth.uid == existing().ownerUid || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'autoReplyEnabled', 'welcomeMessage', 'firstMessageAutoReply',
+            'outOfHoursEnabled', 'businessHoursStart', 'businessHoursEnd',
+            'outOfHoursMessage', 'keywordReplies', 'quickReplies', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          settingsId == 'default' &&
+          (existing().ownerUid == request.auth.uid || isAdmin());
+      }
+
       // --- Customer-to-Staff Live Chat Threads (Single-doc get by secret chatToken; list strictly owner-only) ---
       match /chats/{chatToken} {
         allow get: if isValidShareToken(shopToken) && isValidShareToken(chatToken);
@@ -1438,6 +1518,11 @@ service cloud.firestore {
               (
                 incoming().sender == 'customer' &&
                 get(/databases/$(database)/documents/publicShops/$(shopToken)).data.enabled == true
+              ) || (
+                incoming().sender == 'auto' &&
+                get(/databases/$(database)/documents/publicShops/$(shopToken)).data.enabled == true &&
+                exists(/databases/$(database)/documents/publicShops/$(shopToken)/chatSettings/default) &&
+                get(/databases/$(database)/documents/publicShops/$(shopToken)/chatSettings/default).data.autoReplyEnabled == true
               ) || (
                 incoming().sender == 'staff' &&
                 isSignedIn() &&

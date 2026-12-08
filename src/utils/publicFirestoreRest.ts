@@ -12,7 +12,9 @@ import {
   PublicShopColorOption,
   PublicShopProduct,
   ShippingOption,
+  ShopChatKeywordRule,
   ShopChatMessage,
+  ShopChatSettings,
   ShopChatThread,
 } from "../types";
 import { isSafePublicImageUrl, isValidShareToken } from "./orderShare";
@@ -539,16 +541,40 @@ export async function fetchShopChatMessagesViaRest(
       if (!fields) continue;
       const data = decodeFsFields(fields);
       const docIdFromName = row.document?.name?.split("/").pop() || "";
+      const senderRaw = data.sender;
+      const safeProductImage =
+        typeof data.productImageUrl === "string" &&
+        isSafePublicImageUrl(data.productImageUrl)
+          ? data.productImageUrl.trim()
+          : undefined;
+      const safeImageUrl =
+        typeof data.imageUrl === "string" && isSafePublicImageUrl(data.imageUrl)
+          ? data.imageUrl.trim()
+          : undefined;
       messages.push({
         messageId: String(data.messageId || docIdFromName),
         chatToken: String(data.chatToken || chatToken),
         shopToken: String(data.shopToken || shopToken),
         ownerUid: String(data.ownerUid || ""),
-        sender: data.sender === "staff" ? "staff" : "customer",
+        sender:
+          senderRaw === "staff"
+            ? "staff"
+            : senderRaw === "auto"
+              ? "auto"
+              : "customer",
         senderName: String(
-          data.senderName || (data.sender === "staff" ? "พนักงานร้าน" : "ลูกค้า")
+          data.senderName ||
+            (senderRaw === "staff"
+              ? "พนักงานร้าน"
+              : senderRaw === "auto"
+                ? "ตอบอัตโนมัติ"
+                : "ลูกค้า")
         ),
         text: String(data.text || ""),
+        productId:
+          typeof data.productId === "string" && data.productId.trim()
+            ? data.productId.trim()
+            : undefined,
         productSku:
           typeof data.productSku === "string" && data.productSku.trim()
             ? data.productSku.trim()
@@ -557,6 +583,18 @@ export async function fetchShopChatMessagesViaRest(
           typeof data.productName === "string" && data.productName.trim()
             ? data.productName.trim()
             : undefined,
+        productPriceThb:
+          typeof data.productPriceThb === "number" &&
+          Number.isFinite(data.productPriceThb)
+            ? Math.max(0, data.productPriceThb)
+            : undefined,
+        productImageUrl: safeProductImage,
+        productStock:
+          typeof data.productStock === "number" &&
+          Number.isFinite(data.productStock)
+            ? Math.max(0, Math.round(data.productStock))
+            : undefined,
+        imageUrl: safeImageUrl,
         createdAtLabel: String(data.createdAtLabel || ""),
         createdAtMillis: Math.max(0, Number(data.createdAtMillis || 0)),
       });
@@ -575,8 +613,13 @@ export async function sendCustomerChatMessageViaRest(params: {
   customerName: string;
   customerPhone?: string;
   text: string;
+  productId?: string;
   productSku?: string;
   productName?: string;
+  productPriceThb?: number;
+  productImageUrl?: string;
+  productStock?: number;
+  imageUrl?: string;
 }): Promise<{ ok: boolean; message?: ShopChatMessage }> {
   const { shopToken, chatToken } = params;
   if (
@@ -593,9 +636,10 @@ export async function sendCustomerChatMessageViaRest(params: {
     typeof params.customerPhone === "string" && params.customerPhone.trim()
       ? params.customerPhone.trim().slice(0, 40)
       : undefined;
-  const cleanText = clampString(params.text, 1000);
-  if (!cleanText) return { ok: false };
-
+  const cleanProductId =
+    typeof params.productId === "string" && params.productId.trim()
+      ? params.productId.trim().slice(0, 128)
+      : undefined;
   const cleanProductSku =
     typeof params.productSku === "string" && params.productSku.trim()
       ? params.productSku.trim().slice(0, 64)
@@ -604,6 +648,32 @@ export async function sendCustomerChatMessageViaRest(params: {
     typeof params.productName === "string" && params.productName.trim()
       ? params.productName.trim().slice(0, 160)
       : undefined;
+  const cleanProductPrice =
+    typeof params.productPriceThb === "number" &&
+    Number.isFinite(params.productPriceThb)
+      ? Math.max(0, Math.min(10_000_000, Number(params.productPriceThb.toFixed(2))))
+      : undefined;
+  const cleanProductImage =
+    typeof params.productImageUrl === "string" &&
+    isSafePublicImageUrl(params.productImageUrl)
+      ? params.productImageUrl.trim().slice(0, 4000)
+      : undefined;
+  const cleanProductStock =
+    typeof params.productStock === "number" && Number.isFinite(params.productStock)
+      ? Math.max(0, Math.min(1_000_000, Math.round(params.productStock)))
+      : undefined;
+  const cleanImageUrl =
+    typeof params.imageUrl === "string" && isSafePublicImageUrl(params.imageUrl)
+      ? params.imageUrl.trim().slice(0, 4000)
+      : undefined;
+
+  const fallbackText = cleanImageUrl
+    ? "ส่งรูปภาพสอบถาม"
+    : cleanProductName
+      ? `สอบถามสินค้า: ${cleanProductSku ? `[${cleanProductSku}] ` : ""}${cleanProductName}`
+      : "";
+  const cleanText = clampString(params.text || fallbackText, 1000);
+  if (!cleanText) return { ok: false };
 
   const nowMillis = Date.now();
   const nowLabel = (() => {
@@ -620,7 +690,13 @@ export async function sendCustomerChatMessageViaRest(params: {
   const messageId = sanitizeDocId(
     `msg-${nowMillis}-${Math.random().toString(36).slice(2, 7)}`
   );
-  const previewText = cleanText.slice(0, 300);
+  const previewText = (
+    cleanImageUrl && params.text.trim() === ""
+      ? "[รูปภาพ] ส่งรูปสอบถาม"
+      : cleanProductName && params.text.trim() === ""
+        ? `[สินค้า] ${cleanProductSku ? `[${cleanProductSku}] ` : ""}${cleanProductName}`
+        : cleanText
+  ).slice(0, 300);
   const commitUrl = `${DOCS_BASE}:commit?key=${encodeURIComponent(API_KEY)}`;
   const threadDocName = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/publicShops/${shopToken}/chats/${chatToken}`;
   const msgDocName = `${threadDocName}/messages/${messageId}`;
@@ -732,8 +808,13 @@ export async function sendCustomerChatMessageViaRest(params: {
       createdAtLabel: nowLabel,
       createdAtMillis: nowMillis,
     };
+    if (cleanProductId) msgFields.productId = cleanProductId;
     if (cleanProductSku) msgFields.productSku = cleanProductSku;
     if (cleanProductName) msgFields.productName = cleanProductName;
+    if (cleanProductPrice !== undefined) msgFields.productPriceThb = cleanProductPrice;
+    if (cleanProductImage) msgFields.productImageUrl = cleanProductImage;
+    if (cleanProductStock !== undefined) msgFields.productStock = cleanProductStock;
+    if (cleanImageUrl) msgFields.imageUrl = cleanImageUrl;
 
     const createMsgRes = await fetchWithTimeout(
       commitUrl,
@@ -769,14 +850,175 @@ export async function sendCustomerChatMessageViaRest(params: {
         sender: "customer",
         senderName: cleanName,
         text: cleanText,
+        productId: cleanProductId,
         productSku: cleanProductSku,
         productName: cleanProductName,
+        productPriceThb: cleanProductPrice,
+        productImageUrl: cleanProductImage,
+        productStock: cleanProductStock,
+        imageUrl: cleanImageUrl,
         createdAtLabel: nowLabel,
         createdAtMillis: nowMillis,
       },
     };
   } catch {
     return { ok: false };
+  }
+}
+
+export async function sendAutoChatReplyViaRest(params: {
+  shopToken: string;
+  chatToken: string;
+  ownerUid: string;
+  senderName: string;
+  text: string;
+}): Promise<{ ok: boolean; message?: ShopChatMessage }> {
+  const { shopToken, chatToken } = params;
+  if (
+    !isValidShareToken(shopToken) ||
+    !isValidShareToken(chatToken) ||
+    !PROJECT_ID ||
+    !API_KEY
+  ) {
+    return { ok: false };
+  }
+  const cleanOwnerUid = sanitizeDocId(params.ownerUid);
+  const cleanSenderName =
+    clampString(params.senderName || "ตอบอัตโนมัติ", 120) || "ตอบอัตโนมัติ";
+  const cleanText = clampString(params.text, 1000);
+  if (!cleanText) return { ok: false };
+
+  const nowMillis = Date.now() + 250; // ensure chronological order right after customer's msg
+  const nowLabel = (() => {
+    try {
+      return new Date(nowMillis).toLocaleTimeString("th-TH", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return "เมื่อสักครู่";
+    }
+  })();
+
+  const messageId = sanitizeDocId(
+    `auto-${nowMillis}-${Math.random().toString(36).slice(2, 7)}`
+  );
+  const commitUrl = `${DOCS_BASE}:commit?key=${encodeURIComponent(API_KEY)}`;
+  const msgDocName = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/publicShops/${shopToken}/chats/${chatToken}/messages/${messageId}`;
+
+  const msgFields: Record<string, unknown> = {
+    messageId,
+    chatToken,
+    shopToken,
+    ownerUid: cleanOwnerUid,
+    sender: "auto",
+    senderName: cleanSenderName,
+    text: cleanText,
+    createdAtLabel: nowLabel,
+    createdAtMillis: nowMillis,
+  };
+
+  try {
+    const res = await fetchWithTimeout(
+      commitUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: msgDocName,
+                fields: encodeFsFields(msgFields),
+              },
+              currentDocument: { exists: false },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+              ],
+            },
+          ],
+        }),
+      },
+      9000
+    );
+    if (!res.ok) return { ok: false };
+    return {
+      ok: true,
+      message: {
+        messageId,
+        chatToken,
+        shopToken,
+        ownerUid: cleanOwnerUid,
+        sender: "auto",
+        senderName: cleanSenderName,
+        text: cleanText,
+        createdAtLabel: nowLabel,
+        createdAtMillis: nowMillis,
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchShopChatSettingsViaRest(
+  shopToken: string
+): Promise<ShopChatSettings | null> {
+  if (!isValidShareToken(shopToken) || !PROJECT_ID || !API_KEY) {
+    return null;
+  }
+  try {
+    const url = `${DOCS_BASE}/publicShops/${encodeURIComponent(
+      shopToken
+    )}/chatSettings/default?key=${encodeURIComponent(API_KEY)}`;
+    const res = await fetchWithTimeout(
+      url,
+      { method: "GET", cache: "no-store" },
+      8000
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, FsValue> };
+    if (!json || !json.fields) return null;
+    const data = decodeFsFields(json.fields);
+    const keywordReplies: ShopChatKeywordRule[] = Array.isArray(
+      data.keywordReplies
+    )
+      ? data.keywordReplies
+          .slice(0, 15)
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === "object")
+          )
+          .map((item, idx) => ({
+            id: String(item.id || `kw-${idx}`),
+            keyword: String(item.keyword || "").slice(0, 120),
+            reply: String(item.reply || "").slice(0, 500),
+          }))
+          .filter((r) => r.keyword.trim() && r.reply.trim())
+      : [];
+    const quickReplies: string[] = Array.isArray(data.quickReplies)
+      ? data.quickReplies
+          .slice(0, 12)
+          .filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+          .map((s) => s.trim().slice(0, 250))
+      : [];
+    return {
+      shopToken: String(data.shopToken || shopToken),
+      ownerUid: String(data.ownerUid || ""),
+      autoReplyEnabled: Boolean(data.autoReplyEnabled),
+      welcomeMessage: String(data.welcomeMessage || "").slice(0, 500),
+      firstMessageAutoReply: String(data.firstMessageAutoReply || "").slice(
+        0,
+        500
+      ),
+      outOfHoursEnabled: Boolean(data.outOfHoursEnabled),
+      businessHoursStart: String(data.businessHoursStart || "09:00").slice(0, 5),
+      businessHoursEnd: String(data.businessHoursEnd || "20:00").slice(0, 5),
+      outOfHoursMessage: String(data.outOfHoursMessage || "").slice(0, 500),
+      keywordReplies,
+      quickReplies,
+    };
+  } catch {
+    return null;
   }
 }
 

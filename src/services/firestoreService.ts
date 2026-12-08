@@ -56,7 +56,9 @@ import {
   PublicShopProduct,
   RoleMode,
   ShippingOption,
+  ShopChatKeywordRule,
   ShopChatMessage,
+  ShopChatSettings,
   ShopChatThread,
   StockApprovalColorChange,
   StockApprovalRequest,
@@ -3629,16 +3631,40 @@ export function subscribeShopChatMessages(
     (snapshot) => {
       const list: ShopChatMessage[] = snapshot.docs.map((d) => {
         const data = d.data() as Record<string, unknown>;
+        const senderRaw = data.sender;
+        const safeProductImg =
+          typeof data.productImageUrl === "string" &&
+          isSafePublicImageUrl(data.productImageUrl)
+            ? data.productImageUrl.trim()
+            : undefined;
+        const safeImg =
+          typeof data.imageUrl === "string" && isSafePublicImageUrl(data.imageUrl)
+            ? data.imageUrl.trim()
+            : undefined;
         return {
           messageId: String(data.messageId || d.id),
           chatToken: String(data.chatToken || chatToken),
           shopToken: String(data.shopToken || shopToken),
           ownerUid: String(data.ownerUid || ""),
-          sender: data.sender === "staff" ? "staff" : "customer",
+          sender:
+            senderRaw === "staff"
+              ? "staff"
+              : senderRaw === "auto"
+                ? "auto"
+                : "customer",
           senderName: String(
-            data.senderName || (data.sender === "staff" ? "พนักงานร้าน" : "ลูกค้า")
+            data.senderName ||
+              (senderRaw === "staff"
+                ? "พนักงานร้าน"
+                : senderRaw === "auto"
+                  ? "ตอบอัตโนมัติ"
+                  : "ลูกค้า")
           ),
           text: String(data.text || ""),
+          productId:
+            typeof data.productId === "string" && data.productId.trim()
+              ? data.productId.trim()
+              : undefined,
           productSku:
             typeof data.productSku === "string" && data.productSku.trim()
               ? data.productSku.trim()
@@ -3647,6 +3673,18 @@ export function subscribeShopChatMessages(
             typeof data.productName === "string" && data.productName.trim()
               ? data.productName.trim()
               : undefined,
+          productPriceThb:
+            typeof data.productPriceThb === "number" &&
+            Number.isFinite(data.productPriceThb)
+              ? Math.max(0, data.productPriceThb)
+              : undefined,
+          productImageUrl: safeProductImg,
+          productStock:
+            typeof data.productStock === "number" &&
+            Number.isFinite(data.productStock)
+              ? Math.max(0, Math.round(data.productStock))
+              : undefined,
+          imageUrl: safeImg,
           createdAtLabel: String(data.createdAtLabel || ""),
           createdAtMillis: Math.max(0, Number(data.createdAtMillis || 0)),
         };
@@ -3667,15 +3705,63 @@ export async function sendStaffChatReply(params: {
   chatToken: string;
   staffName: string;
   text: string;
+  productId?: string;
+  productSku?: string;
+  productName?: string;
+  productPriceThb?: number;
+  productImageUrl?: string;
+  productStock?: number;
+  imageUrl?: string;
   currentUnreadByCustomer?: number;
 }): Promise<boolean> {
   const { uid, shopToken, chatToken } = params;
   if (!uid || !isValidShareToken(shopToken) || !isValidShareToken(chatToken)) {
     return false;
   }
-  const cleanText = clampString(params.text, 1000);
+  const cleanProductId =
+    typeof params.productId === "string" && params.productId.trim()
+      ? params.productId.trim().slice(0, 128)
+      : undefined;
+  const cleanProductSku =
+    typeof params.productSku === "string" && params.productSku.trim()
+      ? params.productSku.trim().slice(0, 64)
+      : undefined;
+  const cleanProductName =
+    typeof params.productName === "string" && params.productName.trim()
+      ? params.productName.trim().slice(0, 160)
+      : undefined;
+  const cleanProductPrice =
+    typeof params.productPriceThb === "number" &&
+    Number.isFinite(params.productPriceThb)
+      ? Math.max(0, Math.min(10_000_000, Number(params.productPriceThb.toFixed(2))))
+      : undefined;
+  const cleanProductImg =
+    typeof params.productImageUrl === "string" &&
+    isSafePublicImageUrl(params.productImageUrl)
+      ? params.productImageUrl.trim().slice(0, 4000)
+      : undefined;
+  const cleanProductStock =
+    typeof params.productStock === "number" && Number.isFinite(params.productStock)
+      ? Math.max(0, Math.min(1_000_000, Math.round(params.productStock)))
+      : undefined;
+  const cleanImg =
+    typeof params.imageUrl === "string" && isSafePublicImageUrl(params.imageUrl)
+      ? params.imageUrl.trim().slice(0, 4000)
+      : undefined;
+
+  const fallbackText = cleanProductName
+    ? `แนะนำสินค้า: ${cleanProductSku ? `[${cleanProductSku}] ` : ""}${cleanProductName}`
+    : cleanImg
+      ? "ส่งรูปภาพให้คุณ"
+      : "";
+  const cleanText = clampString(params.text || fallbackText, 1000);
   if (!cleanText) return false;
-  const cleanStaffName = clampString(params.staffName || "พนักงานร้าน", 120, "พนักงานร้าน");
+
+  const cleanStaffName = clampString(
+    params.staffName || "พนักงานร้าน",
+    120,
+    "พนักงานร้าน"
+  );
   const nowMillis = Date.now();
   const nowLabel = (() => {
     try {
@@ -3700,22 +3786,39 @@ export async function sendStaffChatReply(params: {
     "messages",
     messageId
   );
+  const msgPayload: Record<string, unknown> = {
+    messageId,
+    chatToken,
+    shopToken,
+    ownerUid: uid,
+    sender: "staff",
+    senderName: cleanStaffName,
+    text: cleanText,
+    createdAtLabel: nowLabel,
+    createdAtMillis: nowMillis,
+    createdAt: serverTimestamp(),
+  };
+  if (cleanProductId) msgPayload.productId = cleanProductId;
+  if (cleanProductSku) msgPayload.productSku = cleanProductSku;
+  if (cleanProductName) msgPayload.productName = cleanProductName;
+  if (cleanProductPrice !== undefined) msgPayload.productPriceThb = cleanProductPrice;
+  if (cleanProductImg) msgPayload.productImageUrl = cleanProductImg;
+  if (cleanProductStock !== undefined) msgPayload.productStock = cleanProductStock;
+  if (cleanImg) msgPayload.imageUrl = cleanImg;
+
+  const lastMessagePreview = (
+    cleanProductName && !params.text.trim()
+      ? `[ส่งสินค้า] ${cleanProductSku ? `[${cleanProductSku}] ` : ""}${cleanProductName}`
+      : cleanImg && !params.text.trim()
+        ? "[รูปภาพ]"
+        : cleanText
+  ).slice(0, 300);
+
   try {
     await ensureFirestoreNetworkOnline();
-    await setDoc(msgRef, {
-      messageId,
-      chatToken,
-      shopToken,
-      ownerUid: uid,
-      sender: "staff",
-      senderName: cleanStaffName,
-      text: cleanText,
-      createdAtLabel: nowLabel,
-      createdAtMillis: nowMillis,
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(msgRef, msgPayload);
     await updateDoc(threadRef, {
-      lastMessage: cleanText.slice(0, 300),
+      lastMessage: lastMessagePreview,
       lastSender: "staff",
       lastMessageAtLabel: nowLabel,
       lastMessageAtMillis: nowMillis,
@@ -3733,6 +3836,139 @@ export async function sendStaffChatReply(params: {
       OperationType.WRITE,
       `publicShops/${shopToken}/chats/${chatToken}`
     );
+    return false;
+  }
+}
+
+export function subscribeShopChatSettings(
+  shopToken: string,
+  onData: (settings: ShopChatSettings | null) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!isValidShareToken(shopToken)) {
+    onData(null);
+    return () => {};
+  }
+  const path = `publicShops/${shopToken}/chatSettings/default`;
+  const ref = doc(db, "publicShops", shopToken, "chatSettings", "default");
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as Record<string, unknown>;
+      const keywordReplies: ShopChatKeywordRule[] = Array.isArray(
+        data.keywordReplies
+      )
+        ? data.keywordReplies
+            .slice(0, 15)
+            .filter((item): item is Record<string, unknown> =>
+              Boolean(item && typeof item === "object")
+            )
+            .map((item, idx) => ({
+              id: String(item.id || `kw-${idx}`),
+              keyword: String(item.keyword || "").slice(0, 120),
+              reply: String(item.reply || "").slice(0, 500),
+            }))
+            .filter((r) => r.keyword.trim() && r.reply.trim())
+        : [];
+      const quickReplies: string[] = Array.isArray(data.quickReplies)
+        ? data.quickReplies
+            .slice(0, 12)
+            .filter(
+              (s): s is string => typeof s === "string" && Boolean(s.trim())
+            )
+            .map((s) => s.trim().slice(0, 250))
+        : [];
+      onData({
+        shopToken: String(data.shopToken || shopToken),
+        ownerUid: String(data.ownerUid || ""),
+        autoReplyEnabled: Boolean(data.autoReplyEnabled),
+        welcomeMessage: String(data.welcomeMessage || "").slice(0, 500),
+        firstMessageAutoReply: String(data.firstMessageAutoReply || "").slice(
+          0,
+          500
+        ),
+        outOfHoursEnabled: Boolean(data.outOfHoursEnabled),
+        businessHoursStart: String(data.businessHoursStart || "09:00").slice(
+          0,
+          5
+        ),
+        businessHoursEnd: String(data.businessHoursEnd || "20:00").slice(0, 5),
+        outOfHoursMessage: String(data.outOfHoursMessage || "").slice(0, 500),
+        keywordReplies,
+        quickReplies,
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+      onError?.(error);
+    }
+  );
+}
+
+export async function saveShopChatSettings(
+  settings: ShopChatSettings
+): Promise<boolean> {
+  const { shopToken, ownerUid } = settings;
+  if (!isValidShareToken(shopToken) || !ownerUid) return false;
+
+  const sanitizeTime = (val: string, fallback: string) =>
+    /^([01]\d|2[0-3]):[0-5]\d$/.test((val || "").trim())
+      ? val.trim()
+      : fallback;
+
+  const cleanKeywords = (settings.keywordReplies || [])
+    .slice(0, 15)
+    .map((rule, idx) => ({
+      id: sanitizeDocId(rule.id || `kw-${idx + 1}`),
+      keyword: clampString(rule.keyword || "", 120),
+      reply: clampString(rule.reply || "", 500),
+    }))
+    .filter((r) => r.keyword && r.reply);
+
+  const cleanQuickReplies = (settings.quickReplies || [])
+    .slice(0, 12)
+    .map((s) => clampString(s || "", 250))
+    .filter(Boolean);
+
+  const ref = doc(db, "publicShops", shopToken, "chatSettings", "default");
+  const path = `publicShops/${shopToken}/chatSettings/default`;
+
+  const updateFields = {
+    autoReplyEnabled: Boolean(settings.autoReplyEnabled),
+    welcomeMessage: clampString(settings.welcomeMessage || "", 500),
+    firstMessageAutoReply: clampString(
+      settings.firstMessageAutoReply || "",
+      500
+    ),
+    outOfHoursEnabled: Boolean(settings.outOfHoursEnabled),
+    businessHoursStart: sanitizeTime(settings.businessHoursStart, "09:00"),
+    businessHoursEnd: sanitizeTime(settings.businessHoursEnd, "20:00"),
+    outOfHoursMessage: clampString(settings.outOfHoursMessage || "", 500),
+    keywordReplies: cleanKeywords,
+    quickReplies: cleanQuickReplies,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await ensureFirestoreNetworkOnline();
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, updateFields);
+    } else {
+      await setDoc(ref, {
+        shopToken,
+        ownerUid: sanitizeDocId(ownerUid),
+        ...updateFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
     return false;
   }
 }
