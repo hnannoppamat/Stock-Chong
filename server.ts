@@ -584,8 +584,35 @@ async function startServer() {
     }
   };
 
-  app.post("/api/upload-photo", handleMulterOrNext, handlePhotoUpload);
-  app.post("/api/photos/upload", handleMulterOrNext, handlePhotoUpload);
+  const requireAuthenticatedPhotoAdmin: express.RequestHandler = async (
+    req,
+    res,
+    next
+  ) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ error: "กรุณาเข้าสู่ระบบร้านค้าก่อนจัดการรูปภาพ" });
+      return;
+    }
+    next();
+  };
+
+  app.post(
+    "/api/upload-photo",
+    requireAuthenticatedPhotoAdmin,
+    handleMulterOrNext,
+    handlePhotoUpload
+  );
+  app.post(
+    "/api/photos/upload",
+    requireAuthenticatedPhotoAdmin,
+    handleMulterOrNext,
+    handlePhotoUpload
+  );
 
   app.get("/api/photos/:filename", async (req, res) => {
     const safePath = resolveSafePhotoPath(req.params.filename || "");
@@ -606,19 +633,23 @@ async function startServer() {
     }
   });
 
-  app.delete("/api/photos/:filename", async (req, res) => {
-    const safePath = resolveSafePhotoPath(req.params.filename || "");
-    if (!safePath) {
-      res.status(400).json({ error: "รหัสรูปภาพไม่ถูกต้อง" });
-      return;
+  app.delete(
+    "/api/photos/:filename",
+    requireAuthenticatedPhotoAdmin,
+    async (req, res) => {
+      const safePath = resolveSafePhotoPath(req.params.filename || "");
+      if (!safePath) {
+        res.status(400).json({ error: "รหัสรูปภาพไม่ถูกต้อง" });
+        return;
+      }
+      try {
+        await fs.unlink(safePath);
+        res.json({ ok: true });
+      } catch {
+        res.status(404).json({ error: "ไม่พบรูปภาพที่ต้องการลบ" });
+      }
     }
-    try {
-      await fs.unlink(safePath);
-      res.json({ ok: true });
-    } catch {
-      res.status(404).json({ error: "ไม่พบรูปภาพที่ต้องการลบ" });
-    }
-  });
+  );
 
   // --- Same-Origin Image Proxy (Hardened allowlist + LRU cache for reliable iPad/iOS Safari loading) ---
   const ALLOWED_PROXY_IMAGE_HOSTS = new Set([

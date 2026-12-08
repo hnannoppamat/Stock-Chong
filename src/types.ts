@@ -5,6 +5,7 @@ export type TabId =
   | "accounting"
   | "orders"
   | "customers"
+  | "customer-chat"
   | "attendance"
   | "owner-auth"
   | "settings";
@@ -495,3 +496,32 @@ export interface AttendanceRecord {
   dailyReport?: DailyWorkReport;
 }
 
+export type ShopChatSender = "customer" | "staff";
+
+export interface ShopChatThread {
+  chatToken: string;
+  shopToken: string;
+  ownerUid: string;
+  customerName: string;
+  customerPhone?: string;
+  lastMessage: string;
+  lastSender: ShopChatSender;
+  lastMessageAtLabel: string;
+  lastMessageAtMillis: number;
+  unreadByStaff: number;
+  unreadByCustomer: number;
+}
+
+export interface ShopChatMessage {
+  messageId: string;
+  chatToken: string;
+  shopToken: string;
+  ownerUid: string;
+  sender: ShopChatSender;
+  senderName: string;
+  text: string;
+  productSku?: string;
+  productName?: string;
+  createdAtLabel: string;
+  createdAtMillis: number;
+}

@@ -47,6 +47,7 @@ interface HeaderProps {
   onTestSound: () => void;
   onOpenShareShopLink?: () => void;
   shopEnabled?: boolean;
+  unreadCustomerChatsCount?: number;
 }
 
 export const Header = memo(function Header({
@@ -84,6 +85,7 @@ export const Header = memo(function Header({
   onTestSound,
   onOpenShareShopLink,
   shopEnabled = true,
+  unreadCustomerChatsCount = 0,
 }: HeaderProps) {
   const [openNoti, setOpenNoti] = useState(false);
   const [openAccount, setOpenAccount] = useState(false);
@@ -262,6 +264,37 @@ export const Header = memo(function Header({
         </nav>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 relative" ref={popoverRef}>
+          {/* Customer Live Chat Inbox Button (Staff & Owner) */}
+          <button
+            type="button"
+            onClick={() => onTabChange("customer-chat")}
+            aria-label={
+              unreadCustomerChatsCount > 0
+                ? `แชทลูกค้า (${unreadCustomerChatsCount} ข้อความใหม่)`
+                : "แชทลูกค้า"
+            }
+            title="แชทสอบถามจากลูกค้าหน้าลิงก์สั่งซื้อ"
+            className={`relative h-8 w-8 sm:w-auto sm:h-9 sm:px-2.5 rounded-full border flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer active:scale-95 text-[11px] font-bold ${
+              activeTab === "customer-chat"
+                ? "bg-primary text-on-primary border-primary shadow-xs"
+                : "bg-[#fff0f6] hover:bg-[#ffe1ee] text-primary border-primary/35"
+            }`}
+          >
+            <span
+              className={`material-symbols-outlined text-[16px] ${
+                activeTab === "customer-chat" ? "material-symbols-filled" : ""
+              }`}
+            >
+              chat
+            </span>
+            <span className="hidden sm:inline whitespace-nowrap">แชทลูกค้า</span>
+            {unreadCustomerChatsCount > 0 && (
+              <span className="absolute -top-1 -right-1 sm:static min-w-[16px] h-[16px] px-1 rounded-full bg-error text-on-error ring-2 ring-white sm:ring-0 text-[9.5px] font-extrabold flex items-center justify-center tabular-nums">
+                {unreadCustomerChatsCount > 99 ? "99+" : unreadCustomerChatsCount}
+              </span>
+            )}
+          </button>
+
           {/* Single Customer Shop Link Button in Top Bar */}
           {onOpenShareShopLink && (
             <button

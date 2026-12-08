@@ -56,6 +56,8 @@ import {
   PublicShopProduct,
   RoleMode,
   ShippingOption,
+  ShopChatMessage,
+  ShopChatThread,
   StockApprovalColorChange,
   StockApprovalRequest,
   StockInRecord,
@@ -3552,6 +3554,238 @@ export async function deleteAttendanceRecordDoc(
     return false;
   }
 }
+
+// --- Customer-to-Staff Live Shop Chat Inbox ---
+
+export function subscribeShopChatThreads(
+  uid: string,
+  shopToken: string,
+  onData: (threads: ShopChatThread[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!uid || !isValidShareToken(shopToken)) {
+    onData([]);
+    return () => {};
+  }
+  const path = `publicShops/${shopToken}/chats`;
+  const q = query(
+    collection(db, "publicShops", shopToken, "chats"),
+    where("ownerUid", "==", uid),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: ShopChatThread[] = snapshot.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          chatToken: String(data.chatToken || d.id),
+          shopToken: String(data.shopToken || shopToken),
+          ownerUid: String(data.ownerUid || uid),
+          customerName: String(data.customerName || "ลูกค้าออนไลน์"),
+          customerPhone:
+            typeof data.customerPhone === "string" && data.customerPhone.trim()
+              ? data.customerPhone.trim()
+              : undefined,
+          lastMessage: String(data.lastMessage || ""),
+          lastSender: data.lastSender === "staff" ? "staff" : "customer",
+          lastMessageAtLabel: String(data.lastMessageAtLabel || ""),
+          lastMessageAtMillis: Math.max(0, Number(data.lastMessageAtMillis || 0)),
+          unreadByStaff: Math.max(0, Math.round(Number(data.unreadByStaff || 0))),
+          unreadByCustomer: Math.max(
+            0,
+            Math.round(Number(data.unreadByCustomer || 0))
+          ),
+        };
+      });
+      list.sort((a, b) => b.lastMessageAtMillis - a.lastMessageAtMillis);
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+      onError?.(error);
+    }
+  );
+}
+
+export function subscribeShopChatMessages(
+  shopToken: string,
+  chatToken: string,
+  onData: (messages: ShopChatMessage[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!isValidShareToken(shopToken) || !isValidShareToken(chatToken)) {
+    onData([]);
+    return () => {};
+  }
+  const path = `publicShops/${shopToken}/chats/${chatToken}/messages`;
+  const q = query(
+    collection(db, "publicShops", shopToken, "chats", chatToken, "messages"),
+    where("chatToken", "==", chatToken),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: ShopChatMessage[] = snapshot.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          messageId: String(data.messageId || d.id),
+          chatToken: String(data.chatToken || chatToken),
+          shopToken: String(data.shopToken || shopToken),
+          ownerUid: String(data.ownerUid || ""),
+          sender: data.sender === "staff" ? "staff" : "customer",
+          senderName: String(
+            data.senderName || (data.sender === "staff" ? "พนักงานร้าน" : "ลูกค้า")
+          ),
+          text: String(data.text || ""),
+          productSku:
+            typeof data.productSku === "string" && data.productSku.trim()
+              ? data.productSku.trim()
+              : undefined,
+          productName:
+            typeof data.productName === "string" && data.productName.trim()
+              ? data.productName.trim()
+              : undefined,
+          createdAtLabel: String(data.createdAtLabel || ""),
+          createdAtMillis: Math.max(0, Number(data.createdAtMillis || 0)),
+        };
+      });
+      list.sort((a, b) => a.createdAtMillis - b.createdAtMillis);
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+      onError?.(error);
+    }
+  );
+}
+
+export async function sendStaffChatReply(params: {
+  uid: string;
+  shopToken: string;
+  chatToken: string;
+  staffName: string;
+  text: string;
+  currentUnreadByCustomer?: number;
+}): Promise<boolean> {
+  const { uid, shopToken, chatToken } = params;
+  if (!uid || !isValidShareToken(shopToken) || !isValidShareToken(chatToken)) {
+    return false;
+  }
+  const cleanText = clampString(params.text, 1000);
+  if (!cleanText) return false;
+  const cleanStaffName = clampString(params.staffName || "พนักงานร้าน", 120, "พนักงานร้าน");
+  const nowMillis = Date.now();
+  const nowLabel = (() => {
+    try {
+      return new Date(nowMillis).toLocaleTimeString("th-TH", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return "เมื่อสักครู่";
+    }
+  })();
+  const messageId = sanitizeDocId(
+    `staff-${nowMillis}-${Math.random().toString(36).slice(2, 7)}`
+  );
+  const threadRef = doc(db, "publicShops", shopToken, "chats", chatToken);
+  const msgRef = doc(
+    db,
+    "publicShops",
+    shopToken,
+    "chats",
+    chatToken,
+    "messages",
+    messageId
+  );
+  try {
+    await ensureFirestoreNetworkOnline();
+    await setDoc(msgRef, {
+      messageId,
+      chatToken,
+      shopToken,
+      ownerUid: uid,
+      sender: "staff",
+      senderName: cleanStaffName,
+      text: cleanText,
+      createdAtLabel: nowLabel,
+      createdAtMillis: nowMillis,
+      createdAt: serverTimestamp(),
+    });
+    await updateDoc(threadRef, {
+      lastMessage: cleanText.slice(0, 300),
+      lastSender: "staff",
+      lastMessageAtLabel: nowLabel,
+      lastMessageAtMillis: nowMillis,
+      unreadByStaff: 0,
+      unreadByCustomer: Math.min(
+        999,
+        Math.max(1, Math.round((params.currentUnreadByCustomer || 0) + 1))
+      ),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `publicShops/${shopToken}/chats/${chatToken}`
+    );
+    return false;
+  }
+}
+
+export async function markShopChatReadByStaff(
+  shopToken: string,
+  chatToken: string
+): Promise<void> {
+  if (!isValidShareToken(shopToken) || !isValidShareToken(chatToken)) return;
+  const threadRef = doc(db, "publicShops", shopToken, "chats", chatToken);
+  try {
+    await updateDoc(threadRef, {
+      unreadByStaff: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `publicShops/${shopToken}/chats/${chatToken}`
+    );
+  }
+}
+
+export async function deleteShopChatThread(
+  shopToken: string,
+  chatToken: string
+): Promise<boolean> {
+  if (!isValidShareToken(shopToken) || !isValidShareToken(chatToken)) {
+    return false;
+  }
+  try {
+    const msgsQuery = query(
+      collection(db, "publicShops", shopToken, "chats", chatToken, "messages"),
+      where("chatToken", "==", chatToken),
+      limit(100)
+    );
+    const msgsSnap = await getDocs(msgsQuery);
+    const batch = writeBatch(db);
+    msgsSnap.docs.forEach((d) => batch.delete(d.ref));
+    batch.delete(doc(db, "publicShops", shopToken, "chats", chatToken));
+    await batch.commit();
+    return true;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `publicShops/${shopToken}/chats/${chatToken}`
+    );
+    return false;
+  }
+}
+
 
 
 

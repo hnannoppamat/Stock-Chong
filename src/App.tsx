@@ -33,6 +33,11 @@ const AttendanceView = lazyWithRetry(() =>
     default: m.AttendanceView,
   }))
 );
+const CustomerChatView = lazyWithRetry(() =>
+  import("./components/CustomerChatView").then((m) => ({
+    default: m.CustomerChatView,
+  }))
+);
 const LoginScreen = lazyWithRetry(() =>
   import("./components/LoginScreen").then((m) => ({ default: m.LoginScreen }))
 );
@@ -191,6 +196,7 @@ import {
   startOrderShippingDoc,
   subscribeOrders,
   subscribeProducts,
+  subscribeShopChatThreads,
   syncFullWorkspaceToCloud,
   updateAttendanceRecordDoc,
   updateCustomerDoc,
@@ -224,6 +230,7 @@ import {
   PublicShopCatalog,
   RoleMode,
   ShippingOption,
+  ShopChatThread,
   StockApprovalColorChange,
   StockApprovalRequest,
   StockInRecord,
@@ -596,6 +603,8 @@ function DenewStockApp() {
   const [promptPayId, setPromptPayId] = useState<string>("");
   const [promptPayName, setPromptPayName] = useState<string>("");
   const [shopToken, setShopToken] = useState<string>("");
+  const [shopChatThreads, setShopChatThreads] = useState<ShopChatThread[]>([]);
+  const prevUnreadChatRef = useRef<number | null>(null);
   const [shopEnabled, setShopEnabled] = useState<boolean>(true);
   const [showShareShopLinkModal, setShowShareShopLinkModal] = useState(false);
   const [isSyncingPublicShop, setIsSyncingPublicShop] = useState(false);
@@ -4398,6 +4407,43 @@ function DenewStockApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudUser?.uid, shopToken]);
 
+  // Real-time subscription to customer live chats from the public storefront link
+  useEffect(() => {
+    const uid = cloudUser?.uid;
+    if (!uid || !isValidShareToken(shopToken)) {
+      setShopChatThreads([]);
+      prevUnreadChatRef.current = null;
+      return;
+    }
+    const unsubscribe = subscribeShopChatThreads(uid, shopToken, (threads) => {
+      setShopChatThreads(threads);
+      const nextUnread = threads.reduce(
+        (sum, th) => sum + (th.unreadByStaff || 0),
+        0
+      );
+      if (
+        prevUnreadChatRef.current !== null &&
+        nextUnread > prevUnreadChatRef.current &&
+        threads.length > 0
+      ) {
+        const newest = threads.find((th) => th.unreadByStaff > 0);
+        if (newest) {
+          playAlertSound("important_change");
+          showToast(`ข้อความแชทใหม่จาก ${newest.customerName}`, "chat");
+        }
+      }
+      prevUnreadChatRef.current = nextUnread;
+    });
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudUser?.uid, shopToken]);
+
+  const unreadCustomerChatsCount = useMemo(
+    () =>
+      shopChatThreads.reduce((sum, th) => sum + (th.unreadByStaff || 0), 0),
+    [shopChatThreads]
+  );
+
   const handleOpenShareOrder = (order: Order) => {
     const existingToken = isValidShareToken(order.shareToken)
       ? order.shareToken
@@ -5497,6 +5543,7 @@ function DenewStockApp() {
         }}
         onOpenShareShopLink={handleOpenShareShopLink}
         shopEnabled={shopEnabled}
+        unreadCustomerChatsCount={unreadCustomerChatsCount}
       />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 md:px-6 main-mobile-spacing">
@@ -5647,6 +5694,18 @@ function DenewStockApp() {
             onDeleteCustomer={handleDeleteCustomer}
             onQuickCreateOrderForCustomer={handleQuickCreateOrderForCustomer}
             onImportOrderCustomers={handleImportOrderCustomers}
+          />
+        )}
+
+        {activeTab === "customer-chat" && (
+          <CustomerChatView
+            role={role}
+            ownerName={ownerName}
+            cloudUid={cloudUser?.uid}
+            shopToken={shopToken}
+            threads={shopChatThreads}
+            onOpenShareShopLink={handleOpenShareShopLink}
+            onNotify={showToast}
           />
         )}
 

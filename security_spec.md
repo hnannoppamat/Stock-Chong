@@ -15,6 +15,11 @@
 8. **Multi-Device Presence**: `DeviceSession` enforces strict enum `deviceType` (`mobile` | `tablet` | `desktop`), `roleMode` (`owner` | `staff`), bounded `deviceName` (<= 80), regex `roomId` (<= 64), and server-enforced `lastActiveAt == request.time`.
 9. **PromptPay Settings**: Optional `promptPayId` (`<= 20` chars) and `promptPayName` (`<= 80` chars) on `/users/{userId}` are strictly bounded strings modifiable only by the verified workspace owner or admin.
 10. **Admin Protection**: `/admins/{adminId}` denies all client writes; `isAdmin()` checks verified email (`hnan.noppamat@gmail.com`) or `/admins/$(request.auth.uid)`.
+11. **Public Storefront Chat & Store Media Protection**:
+   - Customer chat threads under `/publicShops/{shopToken}/chats/{chatToken}` are accessed by high-entropy random `chatToken` (24–64 chars); `list` is strictly restricted to the verified store owner (`existing().ownerUid == request.auth.uid`).
+   - Customer writes (`create`/`update` on thread and `create` on `/messages/{messageId}`) require the parent storefront to be active (`publicShops/$(shopToken).data.enabled == true`).
+   - `unreadByStaff` is enforced to `1` on thread creation and strictly increments by `+1` (capped at `999`) on customer replies; staff replies (`sender == 'staff'`) strictly require verified owner or admin authentication; chat messages are immutable (`allow update: if false`).
+   - Server photo upload and deletion routes (`/api/upload-photo`, `/api/photos/upload`, `DELETE /api/photos/:filename`) require a verified Firebase ID token.
 
 ## 2. The "Dirty Dozen" Payloads (Expected: `PERMISSION_DENIED`)
 1. **Unverified Email Write**: Creating `/users/u1` with `email_verified: false`.

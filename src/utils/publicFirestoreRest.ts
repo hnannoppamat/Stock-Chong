@@ -12,6 +12,8 @@ import {
   PublicShopColorOption,
   PublicShopProduct,
   ShippingOption,
+  ShopChatMessage,
+  ShopChatThread,
 } from "../types";
 import { isSafePublicImageUrl, isValidShareToken } from "./orderShare";
 
@@ -432,3 +434,393 @@ export async function fetchPublicOrderShareViaRest(
     return null;
   }
 }
+
+function parseShopChatThread(
+  shopToken: string,
+  chatToken: string,
+  data: Record<string, unknown>
+): ShopChatThread {
+  return {
+    chatToken: String(data.chatToken || chatToken),
+    shopToken: String(data.shopToken || shopToken),
+    ownerUid: String(data.ownerUid || ""),
+    customerName: String(data.customerName || "ลูกค้า"),
+    customerPhone:
+      typeof data.customerPhone === "string" && data.customerPhone.trim()
+        ? data.customerPhone.trim()
+        : undefined,
+    lastMessage: String(data.lastMessage || ""),
+    lastSender: data.lastSender === "staff" ? "staff" : "customer",
+    lastMessageAtLabel: String(data.lastMessageAtLabel || ""),
+    lastMessageAtMillis: Math.max(0, Number(data.lastMessageAtMillis || 0)),
+    unreadByStaff: Math.max(0, Math.round(Number(data.unreadByStaff || 0))),
+    unreadByCustomer: Math.max(0, Math.round(Number(data.unreadByCustomer || 0))),
+  };
+}
+
+export async function fetchShopChatThreadViaRest(
+  shopToken: string,
+  chatToken: string
+): Promise<ShopChatThread | null> {
+  if (
+    !isValidShareToken(shopToken) ||
+    !isValidShareToken(chatToken) ||
+    !PROJECT_ID ||
+    !API_KEY
+  ) {
+    return null;
+  }
+  try {
+    const url = `${DOCS_BASE}/publicShops/${encodeURIComponent(
+      shopToken
+    )}/chats/${encodeURIComponent(chatToken)}?key=${encodeURIComponent(API_KEY)}`;
+    const res = await fetchWithTimeout(
+      url,
+      { method: "GET", cache: "no-store" },
+      8000
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, FsValue> };
+    if (!json || !json.fields) return null;
+    const data = decodeFsFields(json.fields);
+    return parseShopChatThread(shopToken, chatToken, data);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchShopChatMessagesViaRest(
+  shopToken: string,
+  chatToken: string
+): Promise<ShopChatMessage[]> {
+  if (
+    !isValidShareToken(shopToken) ||
+    !isValidShareToken(chatToken) ||
+    !PROJECT_ID ||
+    !API_KEY
+  ) {
+    return [];
+  }
+  try {
+    const runQueryUrl = `${DOCS_BASE}/publicShops/${encodeURIComponent(
+      shopToken
+    )}/chats/${encodeURIComponent(chatToken)}:runQuery?key=${encodeURIComponent(
+      API_KEY
+    )}`;
+    const res = await fetchWithTimeout(
+      runQueryUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "messages" }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: "chatToken" },
+                op: "EQUAL",
+                value: { stringValue: chatToken },
+              },
+            },
+            limit: 100,
+          },
+        }),
+      },
+      9000
+    );
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<{
+      document?: { name?: string; fields?: Record<string, FsValue> };
+    }>;
+    if (!Array.isArray(rows)) return [];
+    const messages: ShopChatMessage[] = [];
+    for (const row of rows) {
+      const fields = row.document?.fields;
+      if (!fields) continue;
+      const data = decodeFsFields(fields);
+      const docIdFromName = row.document?.name?.split("/").pop() || "";
+      messages.push({
+        messageId: String(data.messageId || docIdFromName),
+        chatToken: String(data.chatToken || chatToken),
+        shopToken: String(data.shopToken || shopToken),
+        ownerUid: String(data.ownerUid || ""),
+        sender: data.sender === "staff" ? "staff" : "customer",
+        senderName: String(
+          data.senderName || (data.sender === "staff" ? "พนักงานร้าน" : "ลูกค้า")
+        ),
+        text: String(data.text || ""),
+        productSku:
+          typeof data.productSku === "string" && data.productSku.trim()
+            ? data.productSku.trim()
+            : undefined,
+        productName:
+          typeof data.productName === "string" && data.productName.trim()
+            ? data.productName.trim()
+            : undefined,
+        createdAtLabel: String(data.createdAtLabel || ""),
+        createdAtMillis: Math.max(0, Number(data.createdAtMillis || 0)),
+      });
+    }
+    messages.sort((a, b) => a.createdAtMillis - b.createdAtMillis);
+    return messages;
+  } catch {
+    return [];
+  }
+}
+
+export async function sendCustomerChatMessageViaRest(params: {
+  shopToken: string;
+  chatToken: string;
+  ownerUid: string;
+  customerName: string;
+  customerPhone?: string;
+  text: string;
+  productSku?: string;
+  productName?: string;
+}): Promise<{ ok: boolean; message?: ShopChatMessage }> {
+  const { shopToken, chatToken } = params;
+  if (
+    !isValidShareToken(shopToken) ||
+    !isValidShareToken(chatToken) ||
+    !PROJECT_ID ||
+    !API_KEY
+  ) {
+    return { ok: false };
+  }
+  const cleanOwnerUid = sanitizeDocId(params.ownerUid);
+  const cleanName = clampString(params.customerName || "ลูกค้า", 120) || "ลูกค้า";
+  const cleanPhone =
+    typeof params.customerPhone === "string" && params.customerPhone.trim()
+      ? params.customerPhone.trim().slice(0, 40)
+      : undefined;
+  const cleanText = clampString(params.text, 1000);
+  if (!cleanText) return { ok: false };
+
+  const cleanProductSku =
+    typeof params.productSku === "string" && params.productSku.trim()
+      ? params.productSku.trim().slice(0, 64)
+      : undefined;
+  const cleanProductName =
+    typeof params.productName === "string" && params.productName.trim()
+      ? params.productName.trim().slice(0, 160)
+      : undefined;
+
+  const nowMillis = Date.now();
+  const nowLabel = (() => {
+    try {
+      return new Date(nowMillis).toLocaleTimeString("th-TH", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return "เมื่อสักครู่";
+    }
+  })();
+
+  const messageId = sanitizeDocId(
+    `msg-${nowMillis}-${Math.random().toString(36).slice(2, 7)}`
+  );
+  const previewText = cleanText.slice(0, 300);
+  const commitUrl = `${DOCS_BASE}:commit?key=${encodeURIComponent(API_KEY)}`;
+  const threadDocName = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/publicShops/${shopToken}/chats/${chatToken}`;
+  const msgDocName = `${threadDocName}/messages/${messageId}`;
+
+  try {
+    const existingThread = await fetchShopChatThreadViaRest(shopToken, chatToken);
+
+    if (!existingThread) {
+      const threadFields: Record<string, unknown> = {
+        chatToken,
+        shopToken,
+        ownerUid: cleanOwnerUid,
+        customerName: cleanName,
+        lastMessage: previewText,
+        lastSender: "customer",
+        lastMessageAtLabel: nowLabel,
+        lastMessageAtMillis: nowMillis,
+        unreadByStaff: 1,
+        unreadByCustomer: 0,
+      };
+      if (cleanPhone) threadFields.customerPhone = cleanPhone;
+
+      const createThreadRes = await fetchWithTimeout(
+        commitUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: threadDocName,
+                  fields: encodeFsFields(threadFields),
+                },
+                currentDocument: { exists: false },
+                updateTransforms: [
+                  { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                  { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
+                ],
+              },
+            ],
+          }),
+        },
+        10000
+      );
+      if (!createThreadRes.ok) return { ok: false };
+    } else {
+      const nextUnreadByStaff = Math.min(
+        999,
+        Math.max(1, (existingThread.unreadByStaff || 0) + 1)
+      );
+      const patchFields: Record<string, unknown> = {
+        customerName: cleanName,
+        lastMessage: previewText,
+        lastSender: "customer",
+        lastMessageAtLabel: nowLabel,
+        lastMessageAtMillis: nowMillis,
+        unreadByStaff: nextUnreadByStaff,
+        unreadByCustomer: 0,
+      };
+      const fieldPaths = [
+        "customerName",
+        "lastMessage",
+        "lastSender",
+        "lastMessageAtLabel",
+        "lastMessageAtMillis",
+        "unreadByStaff",
+        "unreadByCustomer",
+      ];
+      if (cleanPhone) {
+        patchFields.customerPhone = cleanPhone;
+        fieldPaths.push("customerPhone");
+      }
+
+      const updateThreadRes = await fetchWithTimeout(
+        commitUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: threadDocName,
+                  fields: encodeFsFields(patchFields),
+                },
+                updateMask: { fieldPaths },
+                currentDocument: { exists: true },
+                updateTransforms: [
+                  { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
+                ],
+              },
+            ],
+          }),
+        },
+        10000
+      );
+      if (!updateThreadRes.ok) return { ok: false };
+    }
+
+    const msgFields: Record<string, unknown> = {
+      messageId,
+      chatToken,
+      shopToken,
+      ownerUid: cleanOwnerUid,
+      sender: "customer",
+      senderName: cleanName,
+      text: cleanText,
+      createdAtLabel: nowLabel,
+      createdAtMillis: nowMillis,
+    };
+    if (cleanProductSku) msgFields.productSku = cleanProductSku;
+    if (cleanProductName) msgFields.productName = cleanProductName;
+
+    const createMsgRes = await fetchWithTimeout(
+      commitUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: msgDocName,
+                fields: encodeFsFields(msgFields),
+              },
+              currentDocument: { exists: false },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+              ],
+            },
+          ],
+        }),
+      },
+      10000
+    );
+    if (!createMsgRes.ok) return { ok: false };
+
+    return {
+      ok: true,
+      message: {
+        messageId,
+        chatToken,
+        shopToken,
+        ownerUid: cleanOwnerUid,
+        sender: "customer",
+        senderName: cleanName,
+        text: cleanText,
+        productSku: cleanProductSku,
+        productName: cleanProductName,
+        createdAtLabel: nowLabel,
+        createdAtMillis: nowMillis,
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function markShopChatReadByCustomerViaRest(
+  shopToken: string,
+  chatToken: string
+): Promise<boolean> {
+  if (
+    !isValidShareToken(shopToken) ||
+    !isValidShareToken(chatToken) ||
+    !PROJECT_ID ||
+    !API_KEY
+  ) {
+    return false;
+  }
+  const commitUrl = `${DOCS_BASE}:commit?key=${encodeURIComponent(API_KEY)}`;
+  const threadDocName = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/publicShops/${shopToken}/chats/${chatToken}`;
+  try {
+    const res = await fetchWithTimeout(
+      commitUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: threadDocName,
+                fields: encodeFsFields({ unreadByCustomer: 0 }),
+              },
+              updateMask: { fieldPaths: ["unreadByCustomer"] },
+              currentDocument: { exists: true },
+              updateTransforms: [
+                { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
+              ],
+            },
+          ],
+        }),
+      },
+      8000
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+

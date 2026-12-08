@@ -617,6 +617,57 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidShopChatThread(data, shopToken, chatToken) {
+      return data.keys().hasAll([
+          'chatToken', 'shopToken', 'ownerUid', 'customerName',
+          'lastMessage', 'lastSender', 'lastMessageAtLabel', 'lastMessageAtMillis',
+          'unreadByStaff', 'unreadByCustomer', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'chatToken', 'shopToken', 'ownerUid', 'customerName', 'customerPhone',
+          'lastMessage', 'lastSender', 'lastMessageAtLabel', 'lastMessageAtMillis',
+          'unreadByStaff', 'unreadByCustomer', 'createdAt', 'updatedAt'
+        ]) &&
+        data.chatToken is string && data.chatToken == chatToken && isValidShareToken(data.chatToken) &&
+        data.shopToken is string && data.shopToken == shopToken && isValidShareToken(data.shopToken) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        isOptionalString(data, 'customerPhone', 40) &&
+        data.lastMessage is string && data.lastMessage.size() >= 1 && data.lastMessage.size() <= 300 &&
+        data.lastSender is string && data.lastSender in ['customer', 'staff'] &&
+        data.lastMessageAtLabel is string && data.lastMessageAtLabel.size() >= 1 && data.lastMessageAtLabel.size() <= 60 &&
+        data.lastMessageAtMillis is number && data.lastMessageAtMillis >= 0 && data.lastMessageAtMillis <= 9999999999999 &&
+        data.unreadByStaff is number && data.unreadByStaff >= 0 && data.unreadByStaff <= 999 &&
+        data.unreadByCustomer is number && data.unreadByCustomer >= 0 && data.unreadByCustomer <= 999 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShopChatMessage(data, shopToken, chatToken, messageId) {
+      return data.keys().hasAll([
+          'messageId', 'chatToken', 'shopToken', 'ownerUid',
+          'sender', 'senderName', 'text',
+          'createdAtLabel', 'createdAtMillis', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'messageId', 'chatToken', 'shopToken', 'ownerUid',
+          'sender', 'senderName', 'text', 'productSku', 'productName',
+          'createdAtLabel', 'createdAtMillis', 'createdAt'
+        ]) &&
+        data.messageId is string && data.messageId == messageId && isValidId(data.messageId) &&
+        data.chatToken is string && data.chatToken == chatToken && isValidShareToken(data.chatToken) &&
+        data.shopToken is string && data.shopToken == shopToken && isValidShareToken(data.shopToken) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.sender is string && data.sender in ['customer', 'staff'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        isOptionalString(data, 'productSku', 64) &&
+        isOptionalString(data, 'productName', 160) &&
+        data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 60 &&
+        data.createdAtMillis is number && data.createdAtMillis >= 0 && data.createdAtMillis <= 9999999999999 &&
+        data.createdAt is timestamp;
+    }
+
     // --- Admin Records ---
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
@@ -1299,6 +1350,107 @@ service cloud.firestore {
           isValidShareToken(shopToken) &&
           isValidId(orderId) &&
           (existing().ownerUid == request.auth.uid || isAdmin());
+      }
+
+      // --- Customer-to-Staff Live Chat Threads (Single-doc get by secret chatToken; list strictly owner-only) ---
+      match /chats/{chatToken} {
+        allow get: if isValidShareToken(shopToken) && isValidShareToken(chatToken);
+        allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidShareToken(shopToken) &&
+          isValidShareToken(chatToken) &&
+          isValidShopChatThread(incoming(), shopToken, chatToken) &&
+          incoming().lastSender == 'customer' &&
+          incoming().unreadByStaff == 1 &&
+          incoming().unreadByCustomer == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/publicShops/$(shopToken)) &&
+          get(/databases/$(database)/documents/publicShops/$(shopToken)).data.enabled == true &&
+          get(/databases/$(database)/documents/publicShops/$(shopToken)).data.ownerUid == incoming().ownerUid;
+        allow update: if isValidShareToken(shopToken) &&
+          isValidShareToken(chatToken) &&
+          isValidShopChatThread(incoming(), shopToken, chatToken) &&
+          incoming().chatToken == existing().chatToken &&
+          incoming().shopToken == existing().shopToken &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              // Action 1: Customer posts a new message or updates contact info (only while storefront is enabled)
+              get(/databases/$(database)/documents/publicShops/$(shopToken)).data.enabled == true &&
+              incoming().lastSender == 'customer' &&
+              incoming().unreadByCustomer == 0 &&
+              (
+                incoming().unreadByStaff == existing().unreadByStaff + 1 ||
+                (existing().unreadByStaff == 999 && incoming().unreadByStaff == 999)
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'customerName', 'customerPhone', 'lastMessage', 'lastSender',
+                'lastMessageAtLabel', 'lastMessageAtMillis',
+                'unreadByStaff', 'unreadByCustomer', 'updatedAt'
+              ])
+            ) || (
+              // Action 2: Customer marks staff replies as read
+              incoming().unreadByCustomer == 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unreadByCustomer', 'updatedAt'
+              ])
+            ) || (
+              // Action 3: Verified store owner/staff replies to customer
+              isSignedIn() &&
+              request.auth.uid == existing().ownerUid &&
+              incoming().lastSender == 'staff' &&
+              incoming().unreadByStaff == 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastMessage', 'lastSender', 'lastMessageAtLabel',
+                'lastMessageAtMillis', 'unreadByStaff', 'unreadByCustomer', 'updatedAt'
+              ])
+            ) || (
+              // Action 4: Verified store owner/staff marks customer messages as read
+              isSignedIn() &&
+              request.auth.uid == existing().ownerUid &&
+              incoming().unreadByStaff == 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unreadByStaff', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isSignedIn() &&
+          isValidShareToken(shopToken) &&
+          isValidShareToken(chatToken) &&
+          (existing().ownerUid == request.auth.uid || isAdmin());
+
+        // --- Immutable Chat Messages Subcollection ---
+        match /messages/{messageId} {
+          allow get: if isValidShareToken(shopToken) &&
+            isValidShareToken(chatToken) &&
+            isValidId(messageId);
+          allow list: if isValidShareToken(shopToken) &&
+            isValidShareToken(chatToken) &&
+            existing().chatToken == chatToken;
+          allow create: if isValidShareToken(shopToken) &&
+            isValidShareToken(chatToken) &&
+            isValidId(messageId) &&
+            isValidShopChatMessage(incoming(), shopToken, chatToken, messageId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/publicShops/$(shopToken)/chats/$(chatToken)) &&
+            get(/databases/$(database)/documents/publicShops/$(shopToken)/chats/$(chatToken)).data.ownerUid == incoming().ownerUid && (
+              (
+                incoming().sender == 'customer' &&
+                get(/databases/$(database)/documents/publicShops/$(shopToken)).data.enabled == true
+              ) || (
+                incoming().sender == 'staff' &&
+                isSignedIn() &&
+                (request.auth.uid == incoming().ownerUid || isAdmin())
+              )
+            );
+          allow update: if false;
+          allow delete: if isSignedIn() &&
+            isValidShareToken(shopToken) &&
+            isValidShareToken(chatToken) &&
+            isValidId(messageId) &&
+            (existing().ownerUid == request.auth.uid || isAdmin());
+        }
       }
     }
   }

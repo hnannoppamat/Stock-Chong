@@ -1673,6 +1673,187 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ShopChatThread": {
+      "title": "ShopChatThread",
+      "description": "Customer-to-staff chat conversation metadata thread under a public storefront, isolated per customer by high-entropy chatToken and readable in list form strictly by the verified store owner.",
+      "type": "object",
+      "properties": {
+        "chatToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "High-entropy unguessable customer thread token matching the document ID."
+        },
+        "shopToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent storefront token."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional customer phone number."
+        },
+        "lastMessage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Preview of the most recent message in this thread."
+        },
+        "lastSender": {
+          "type": "string",
+          "enum": ["customer", "staff"],
+          "description": "Who sent the most recent message."
+        },
+        "lastMessageAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable time label of the latest message."
+        },
+        "lastMessageAtMillis": {
+          "type": "number",
+          "description": "Epoch milliseconds of the latest message for sorting."
+        },
+        "unreadByStaff": {
+          "type": "number",
+          "description": "Number of unread customer messages waiting for staff reply (0-999)."
+        },
+        "unreadByCustomer": {
+          "type": "number",
+          "description": "Number of unread staff replies waiting for customer view (0-999)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when thread was started."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when thread was last updated."
+        }
+      },
+      "required": [
+        "chatToken",
+        "shopToken",
+        "ownerUid",
+        "customerName",
+        "lastMessage",
+        "lastSender",
+        "lastMessageAtLabel",
+        "lastMessageAtMillis",
+        "unreadByStaff",
+        "unreadByCustomer",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShopChatMessage": {
+      "title": "ShopChatMessage",
+      "description": "Immutable chat message between a storefront customer and authenticated store staff/owner.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Message identifier matching the document ID."
+        },
+        "chatToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent customer thread token."
+        },
+        "shopToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent storefront token."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["customer", "staff"],
+          "description": "Sender role (staff messages strictly require verified owner authentication)."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the customer or staff member."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Message body text."
+        },
+        "productSku": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional referenced product SKU."
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional referenced product name."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable time label."
+        },
+        "createdAtMillis": {
+          "type": "number",
+          "description": "Epoch milliseconds for chronological ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent."
+        }
+      },
+      "required": [
+        "messageId",
+        "chatToken",
+        "shopToken",
+        "ownerUid",
+        "sender",
+        "senderName",
+        "text",
+        "createdAtLabel",
+        "createdAtMillis",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1739,6 +1920,14 @@
     "/publicShops/{shopToken}/incomingOrders/{orderId}": {
       "schema": { "$ref": "#/entities/IncomingShopOrder" },
       "description": "Write-only customer order submissions readable and importable strictly by the verified store owner."
+    },
+    "/publicShops/{shopToken}/chats/{chatToken}": {
+      "schema": { "$ref": "#/entities/ShopChatThread" },
+      "description": "Customer-to-staff chat threads accessible individually by unguessable chatToken or listed strictly by verified store owner."
+    },
+    "/publicShops/{shopToken}/chats/{chatToken}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ShopChatMessage" },
+      "description": "Immutable chat messages scoped strictly to one unguessable customer chat thread."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

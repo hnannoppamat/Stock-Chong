@@ -9,6 +9,7 @@ import {
 import {
   createIncomingShopOrderViaRest,
   fetchPublicShopViaRest,
+  fetchShopChatThreadViaRest,
 } from "../utils/publicFirestoreRest";
 import {
   matchesColorSearchQuery,
@@ -34,6 +35,20 @@ import {
 import { useLanguage } from "../utils/i18n";
 import { useIosScrollLock } from "../utils/iosScrollLock";
 import { ResilientImage } from "./ResilientImage";
+import {
+  getOrCreateCustomerChatToken,
+  loadCustomerProfile,
+  loadFavoriteProductIds,
+  loadProductOrderCounts,
+  loadSavedCustomerOrders,
+  recordOrderedProducts,
+  saveCustomerPlacedOrder,
+  saveCustomerProfile,
+  SavedCustomerOrder,
+  saveFavoriteProductIds,
+} from "./shop/customerShopStorage";
+import { ShopCustomerChatTab } from "./shop/ShopCustomerChatTab";
+import { ShopCustomerOrdersTab } from "./shop/ShopCustomerOrdersTab";
 
 const SHOP_INITIAL_BATCH = 24;
 const SHOP_SCROLL_STEP = 24;
@@ -385,10 +400,27 @@ export function PublicShopOrderView({
   const [cart, setCart] = useState<CartItem[]>(() =>
     isPreview ? [] : loadSavedShopCart(shopToken)
   );
-  const [showCheckout, setShowCheckout] = useState(false);
+  const [shopTab, setShopTab] = useState<"home" | "chat" | "cart" | "orders">("home");
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
+    isPreview ? [] : loadFavoriteProductIds(shopToken)
+  );
+  const [productOrderCounts, setProductOrderCounts] = useState<
+    Record<string, number>
+  >(() => (isPreview ? {} : loadProductOrderCounts(shopToken)));
+  const [savedOrders, setSavedOrders] = useState<SavedCustomerOrder[]>(() =>
+    isPreview ? [] : loadSavedCustomerOrders(shopToken)
+  );
+  const [chatToken] = useState<string>(() =>
+    getOrCreateCustomerChatToken(shopToken)
+  );
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [chatAttachedProduct, setChatAttachedProduct] =
+    useState<PublicShopProduct | null>(null);
+  const [showFavoritesWindow, setShowFavoritesWindow] = useState<boolean>(true);
+  const favoritesScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Lock background page scroll on iOS/iPadOS whenever product popup or checkout sheet is open
-  useIosScrollLock(Boolean(activeProductModal || showCheckout));
+  // Lock background page scroll on iOS/iPadOS whenever product popup is open
+  useIosScrollLock(Boolean(activeProductModal));
 
   // Persist customer's own cart on this device so items stay if they leave and reopen the link
   useEffect(() => {
@@ -457,9 +489,13 @@ export function PublicShopOrderView({
     });
   }, [catalog]);
 
-  // Checkout customer form
-  const [customerName, setCustomerName] = useState("");
-  const [customerPhone, setCustomerPhone] = useState("");
+  // Checkout customer form (pre-filled from saved device profile if available)
+  const [customerName, setCustomerName] = useState(() =>
+    isPreview ? "" : loadCustomerProfile(shopToken).name
+  );
+  const [customerPhone, setCustomerPhone] = useState(() =>
+    isPreview ? "" : loadCustomerProfile(shopToken).phone
+  );
   const [customerLineId, setCustomerLineId] = useState("");
   const [shippingOption, setShippingOption] =
     useState<ShippingOption>("carrier");
@@ -467,6 +503,56 @@ export function PublicShopOrderView({
   const [orderNote, setOrderNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Lightly check unread staff replies when customer is browsing other tabs
+  useEffect(() => {
+    if (isPreview || !isValidShareToken(shopToken) || !isValidShareToken(chatToken)) {
+      return;
+    }
+    let cancelled = false;
+    const checkUnread = async () => {
+      if (shopTab === "chat") return;
+      const thread = await fetchShopChatThreadViaRest(shopToken, chatToken);
+      if (!cancelled && thread) {
+        setUnreadChatCount(thread.unreadByCustomer || 0);
+      }
+    };
+    void checkUnread();
+    const timer = window.setInterval(() => {
+      void checkUnread();
+    }, 25_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [shopToken, chatToken, shopTab, isPreview]);
+
+  const toggleFavoriteProduct = useCallback(
+    (productId: string) => {
+      setFavoriteIds((prev) => {
+        const exists = prev.includes(productId);
+        const next = exists
+          ? prev.filter((id) => id !== productId)
+          : [productId, ...prev];
+        if (!isPreview) {
+          saveFavoriteProductIds(shopToken, next);
+        }
+        return next;
+      });
+    },
+    [shopToken, isPreview]
+  );
+
+  const switchShopTab = useCallback(
+    (nextTab: "home" | "chat" | "cart" | "orders") => {
+      setShopTab(nextTab);
+      if (nextTab === "chat") {
+        setUnreadChatCount(0);
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    []
+  );
 
   // Order confirmation receipt state
   const [confirmedOrder, setConfirmedOrder] = useState<{
@@ -1200,6 +1286,18 @@ export function PublicShopOrderView({
         promptPayNameOut = result.promptPayName || promptPayNameOut;
       }
 
+      if (!isPreview) {
+        saveCustomerProfile(shopToken, { name: cleanName, phone: cleanPhone });
+        const nextOrders = saveCustomerPlacedOrder(shopToken, confirmed, {
+          storeName: storeNameOut,
+          promptPayId: promptPayIdOut,
+          promptPayName: promptPayNameOut,
+        });
+        setSavedOrders(nextOrders);
+        const nextFreq = recordOrderedProducts(shopToken, confirmed.items);
+        setProductOrderCounts(nextFreq);
+      }
+
       setConfirmedOrder({
         order: confirmed,
         storeName: storeNameOut,
@@ -1208,7 +1306,7 @@ export function PublicShopOrderView({
       });
       setCart([]);
       clearSavedShopCart(shopToken);
-      setShowCheckout(false);
+      setShopTab("home");
     } finally {
       setSubmitting(false);
     }
@@ -1504,16 +1602,32 @@ export function PublicShopOrderView({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setConfirmedOrder(null);
-              void loadCatalog(true);
-            }}
-            className="h-10 rounded-xl border border-outline-variant/50 text-on-surface-variant hover:text-on-surface text-[13px] font-semibold cursor-pointer"
-          >
-            กลับไปเลือกสินค้าเพิ่ม
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmedOrder(null);
+                switchShopTab("orders");
+              }}
+              className="h-10 rounded-xl bg-primary-fixed/70 hover:bg-primary-fixed text-on-primary-fixed text-[13px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                receipt_long
+              </span>
+              <span>{t("ดูในออเดอร์ของฉัน", "查看我的订单")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmedOrder(null);
+                switchShopTab("home");
+                void loadCatalog(true);
+              }}
+              className="h-10 rounded-xl border border-outline-variant/50 text-on-surface-variant hover:text-on-surface text-[13px] font-semibold cursor-pointer"
+            >
+              {t("กลับไปเลือกสินค้าเพิ่ม", "继续选购商品")}
+            </button>
+          </div>
         </main>
       </div>
     );
@@ -1740,8 +1854,12 @@ export function PublicShopOrderView({
             )}
             <button
               type="button"
-              onClick={() => setShowCheckout(true)}
-              className="h-9 px-2.5 sm:px-3 rounded-xl bg-primary text-on-primary hover:bg-primary-dim text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1 sm:gap-1.5 shadow-xs cursor-pointer transition-colors whitespace-nowrap"
+              onClick={() => switchShopTab("cart")}
+              className={`h-9 px-2.5 sm:px-3 rounded-xl text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1 sm:gap-1.5 shadow-xs cursor-pointer transition-colors whitespace-nowrap ${
+                shopTab === "cart"
+                  ? "bg-primary-dim text-on-primary ring-2 ring-primary/30"
+                  : "bg-primary text-on-primary hover:bg-primary-dim"
+              }`}
             >
               <span className="material-symbols-outlined text-[18px]">
                 shopping_cart
@@ -1765,8 +1883,10 @@ export function PublicShopOrderView({
         </div>
       )}
 
-      {/* Main Catalog Area */}
+      {/* Main Storefront Area */}
       <main className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-4 flex flex-col gap-4">
+        {shopTab === "home" && (
+          <>
         {/* Top All-Categories Showcase Window ("หมวดหมู่สินค้าทุกหมวด") — 1 newest-arrival photo per category */}
         {newArrivalShowcase.length > 0 && (
           <section
@@ -1944,6 +2064,204 @@ export function PublicShopOrderView({
             )}
           </section>
         )}
+
+        {/* Frequent & Favorite Products Showcase Window ("สินค้าที่สั่งบ่อย / ชื่นชอบ") */}
+        {(() => {
+          const favSet = new Set(favoriteIds);
+          const personalMatches = catalog.products
+            .filter((p) => favSet.has(p.id) || (productOrderCounts[p.id] || 0) > 0)
+            .sort((a, b) => {
+              const freqDiff =
+                (productOrderCounts[b.id] || 0) - (productOrderCounts[a.id] || 0);
+              if (freqDiff !== 0) return freqDiff;
+              const favDiff = Number(favSet.has(b.id)) - Number(favSet.has(a.id));
+              if (favDiff !== 0) return favDiff;
+              return b.stock - a.stock;
+            });
+          const hasPersonalItems = personalMatches.length > 0;
+          const displayItems = hasPersonalItems
+            ? personalMatches.slice(0, 12)
+            : catalog.products.filter((p) => p.stock > 0).slice(0, 8);
+
+          if (displayItems.length === 0) return null;
+
+          return (
+            <section
+              aria-label={t("สินค้าที่สั่งบ่อยหรือชื่นชอบ", "常购与收藏商品")}
+              className="rounded-2xl border border-[#f5bfd6] bg-gradient-to-br from-[#fff7fa] via-white to-[#fffaf5] p-3.5 sm:p-4 shadow-xs flex flex-col gap-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-[#ffe0ec] text-primary flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined material-symbols-filled text-[19px]">
+                      favorite
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h2
+                        className={`${fontClasses.sectionHeading} font-bold text-on-surface leading-tight`}
+                      >
+                        {t("สินค้าที่สั่งบ่อย / ชื่นชอบ", "常购与收藏商品")}
+                      </h2>
+                      <span className="px-1.5 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed text-[10px] font-bold tabular-nums">
+                        {hasPersonalItems
+                          ? `${personalMatches.length} ${t("รายการ", "款")}`
+                          : t("แนะนำยอดนิยม", "人气推荐")}
+                      </span>
+                    </div>
+                    <p
+                      className={`${fontClasses.meta} text-on-surface-variant truncate`}
+                    >
+                      {hasPersonalItems
+                        ? t(
+                            "รวมรุ่นที่คุณสั่งบ่อยและกดหัวใจถูกใจไว้ · แตะเพื่อสั่งซ้ำได้ทันที",
+                            "汇集您常买与点赞收藏的款式 · 点击快速复购"
+                          )
+                        : t(
+                            "แตะไอคอนหัวใจที่สินค้าเพื่อเก็บเป็นรายการโปรด หรือเมื่อสั่งซื้อระบบจะจำรุ่นที่สั่งบ่อยให้",
+                            "点击商品爱心即可收藏，下单后系统会自动记录您的常购款式"
+                          )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowFavoritesWindow((prev) => !prev)}
+                  className="h-8 px-2.5 rounded-lg bg-white border border-outline-variant/50 text-[11.5px] font-semibold text-on-surface-variant hover:text-primary flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <span>
+                    {showFavoritesWindow
+                      ? t("พับเก็บ", "收起")
+                      : t("แสดง", "展开")}
+                  </span>
+                  <span className="material-symbols-outlined text-[16px]">
+                    {showFavoritesWindow ? "expand_less" : "expand_more"}
+                  </span>
+                </button>
+              </div>
+
+              {showFavoritesWindow && (
+                <>
+                  {displayItems.length > 2 && (
+                    <div className="flex items-center justify-end -mt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          favoritesScrollRef.current?.scrollBy({
+                            left: 220,
+                            behavior: "smooth",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/10 hover:bg-primary/15 border border-primary/25 text-primary text-[11.5px] font-bold shrink-0 cursor-pointer transition-colors"
+                      >
+                        <span>
+                          {t("เลื่อนดูเพิ่มเติม", "向右滑动查看更多")}
+                        </span>
+                        <span className="material-symbols-outlined text-[15px]">
+                          arrow_forward
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                  <div
+                    ref={favoritesScrollRef}
+                    className="flex items-stretch gap-2.5 overflow-x-auto pb-1 -mx-1 px-1 snap-x snap-mandatory"
+                  >
+                    {displayItems.map((product) => {
+                      const thumb =
+                        product.thumbUrl ||
+                        product.mediumUrl ||
+                        product.imageUrl ||
+                        product.image ||
+                        "";
+                      const isFav = favSet.has(product.id);
+                      const orderQty = productOrderCounts[product.id] || 0;
+                      const outOfStock = product.stock <= 0;
+
+                      return (
+                        <div
+                          key={`fav-showcase-${product.id}`}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openProductPopup(product)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openProductPopup(product);
+                            }
+                          }}
+                          className="w-[156px] sm:w-[178px] shrink-0 snap-start rounded-xl bg-white border border-outline-variant/45 hover:border-primary/60 hover:shadow-sm overflow-hidden flex flex-col justify-between transition-all cursor-pointer group"
+                        >
+                          <div>
+                            <div className="relative aspect-square bg-surface-container-low overflow-hidden">
+                              <ResilientImage
+                                src={thumb}
+                                alt={product.name}
+                                className={`w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-200 ${
+                                  outOfStock ? "opacity-55 grayscale-[30%]" : ""
+                                }`}
+                              />
+                              {orderQty > 0 && (
+                                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-primary text-on-primary text-[10px] font-bold shadow-xs tabular-nums">
+                                  {t(`สั่งแล้ว ${orderQty}`, `已购 ${orderQty}`)}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleFavoriteProduct(product.id);
+                                }}
+                                aria-label={
+                                  isFav
+                                    ? t("นำออกจากรายการโปรด", "取消收藏")
+                                    : t("เพิ่มในรายการโปรด", "加入收藏")
+                                }
+                                className={`absolute top-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center shadow-xs transition-colors cursor-pointer ${
+                                  isFav
+                                    ? "bg-primary text-on-primary"
+                                    : "bg-white/95 text-on-surface-variant hover:text-primary border border-outline-variant/40"
+                                }`}
+                              >
+                                <span
+                                  className={`material-symbols-outlined text-[17px] ${
+                                    isFav ? "material-symbols-filled" : ""
+                                  }`}
+                                >
+                                  favorite
+                                </span>
+                              </button>
+                            </div>
+                            <div className="px-2.5 pt-2 pb-2 flex flex-col gap-0.5">
+                              <p
+                                className={`${fontClasses.newArrivalTitle} font-semibold text-on-surface truncate leading-snug`}
+                              >
+                                {product.name}
+                              </p>
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`${fontClasses.meta} font-mono text-on-surface-variant truncate`}
+                                >
+                                  {product.sku}
+                                </span>
+                                <span
+                                  className={`${fontClasses.body} font-extrabold text-primary tabular-nums shrink-0`}
+                                >
+                                  ฿{product.sellPriceThb.toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Search & Stock Filter Bar */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -2475,6 +2793,36 @@ export function PublicShopOrderView({
                           </span>
                         </div>
                       )}
+                      {(() => {
+                        const isFav = favoriteIds.includes(product.id);
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavoriteProduct(product.id);
+                            }}
+                            aria-label={
+                              isFav
+                                ? t("นำออกจากรายการโปรด", "取消收藏")
+                                : t("เพิ่มในรายการโปรด", "加入收藏")
+                            }
+                            className={`absolute bottom-2 right-2 w-8 h-8 rounded-full flex items-center justify-center shadow-xs transition-colors cursor-pointer ${
+                              isFav
+                                ? "bg-primary text-on-primary"
+                                : "bg-white/90 text-on-surface-variant hover:text-primary border border-outline-variant/40"
+                            }`}
+                          >
+                            <span
+                              className={`material-symbols-outlined text-[17px] ${
+                                isFav ? "material-symbols-filled" : ""
+                              }`}
+                            >
+                              favorite
+                            </span>
+                          </button>
+                        );
+                      })()}
                       {qtyInCart > 0 && (
                         <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-primary text-on-primary text-[10.5px] font-bold shadow-xs tabular-nums">
                           {t(`ในตะกร้า ${qtyInCart}`, `已选 ${qtyInCart}`)}
@@ -2612,6 +2960,385 @@ export function PublicShopOrderView({
             )}
           </div>
         )}
+          </>
+        )}
+
+        {/* Tab 2: Customer-to-Staff Live Chat ("แชทกับร้านค้า") */}
+        {shopTab === "chat" && (
+          <ShopCustomerChatTab
+            shopToken={shopToken}
+            ownerUid={catalog.ownerUid}
+            storeName={catalog.storeName}
+            chatToken={chatToken}
+            lang={lang}
+            isPreview={isPreview}
+            customerName={customerName}
+            customerPhone={customerPhone}
+            onUpdateCustomerProfile={(name, phone) => {
+              setCustomerName(name);
+              setCustomerPhone(phone);
+            }}
+            attachedProduct={chatAttachedProduct}
+            onClearAttachedProduct={() => setChatAttachedProduct(null)}
+            onUnreadCountChange={setUnreadChatCount}
+          />
+        )}
+
+        {/* Tab 3: Customer Cart & Checkout ("ตะกร้าสินค้า") */}
+        {shopTab === "cart" && (
+          <section
+            aria-label={t("ตะกร้าสินค้า", "购物车")}
+            className="max-w-2xl mx-auto w-full flex flex-col gap-3.5"
+          >
+            <div className="rounded-2xl border border-outline-variant/45 bg-white p-3.5 shadow-2xs flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">
+                    shopping_cart_checkout
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-[15px] font-bold text-on-surface truncate leading-tight">
+                    {t("ตะกร้าสินค้า & ยืนยันสั่งซื้อ", "购物车与确认订单")}
+                  </h2>
+                  <p className="text-[11.5px] text-on-surface-variant tabular-nums">
+                    {t(
+                      `${totalCartItems} ชิ้น · ยอดรวม ฿${totalCartThb.toLocaleString()}`,
+                      `共 ${totalCartItems} 件 · 合计 ฿${totalCartThb.toLocaleString()}`
+                    )}
+                  </p>
+                </div>
+              </div>
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => switchShopTab("home")}
+                  className="h-9 px-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface cursor-pointer shrink-0"
+                >
+                  {t("+ เลือกเพิ่ม", "+ 继续加购")}
+                </button>
+              )}
+            </div>
+
+            {cart.length === 0 ? (
+              <div className="rounded-2xl border border-outline-variant/45 bg-surface-container-low/40 p-10 text-center flex flex-col items-center gap-3">
+                <div className="w-14 h-14 rounded-2xl bg-primary-fixed/60 text-on-primary-fixed flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[30px]">
+                    shopping_cart
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[15px] font-bold text-on-surface">
+                    {t("ยังไม่มีสินค้าในตะกร้า", "购物车还是空的")}
+                  </p>
+                  <p className="text-[12.5px] text-on-surface-variant mt-1">
+                    {t(
+                      "กลับไปหน้าหลักเพื่อเลือกชมกระเป๋าพร้อมส่งและหยิบลงตะกร้าได้เลย",
+                      "返回首页浏览现货款式并加入购物车"
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchShopTab("home")}
+                  className="mt-1 h-11 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13.5px] font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    storefront
+                  </span>
+                  <span>{t("ไปเลือกสินค้า", "去选购商品")}</span>
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => void handleSubmitOrder(e)}
+                className="rounded-2xl border border-outline-variant/45 bg-white p-4 shadow-2xs flex flex-col gap-4"
+              >
+                {/* Cart Items List */}
+                <div className="flex flex-col gap-2">
+                  {cart.map((item) => (
+                    <div
+                      key={item.key}
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-surface-container-low/70 border border-outline-variant/35"
+                    >
+                      <ResilientImage
+                        src={item.imageUrl}
+                        alt={item.name}
+                        className="w-14 h-14 rounded-lg object-cover shrink-0 bg-white"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[13px] font-semibold text-on-surface truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-[11px] text-on-surface-variant">
+                          {item.sku}
+                          {item.colorName
+                            ? ` · ${t("สี", "颜色")}${translateColorName(
+                                item.colorName,
+                                lang
+                              )}`
+                            : ""}{" "}
+                          · ฿{item.unitPriceThb.toLocaleString()}
+                        </p>
+                        <p className="text-[12.5px] font-bold text-primary tabular-nums mt-0.5">
+                          ฿{(item.unitPriceThb * item.quantity).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateCartQty(item.key, -1)}
+                          aria-label={t("ลดจำนวน", "减少数量")}
+                          className="w-8 h-8 rounded-lg bg-white border border-outline-variant/50 font-bold text-[14px] cursor-pointer"
+                        >
+                          −
+                        </button>
+                        <span className="w-7 text-center text-[13px] font-bold tabular-nums">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={item.quantity >= item.maxStock}
+                          onClick={() => handleUpdateCartQty(item.key, 1)}
+                          aria-label={t("เพิ่มจำนวน", "增加数量")}
+                          className="w-8 h-8 rounded-lg bg-primary text-on-primary font-bold text-[14px] cursor-pointer disabled:opacity-40"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Customer Info Form */}
+                <div className="flex flex-col gap-3 pt-3 border-t border-surface-container">
+                  <h3 className="text-[13.5px] font-bold text-on-surface">
+                    {t("ข้อมูลผู้สั่งซื้อ", "收货人信息")}
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11.5px] font-semibold text-on-surface-variant">
+                        {t("ชื่อผู้สั่ง / ชื่อร้าน *", "姓名 / 店名 *")}
+                      </span>
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder={t(
+                          "เช่น คุณแนน / ร้านส้มโอ",
+                          "例如：王先生 / 店铺名称"
+                        )}
+                        className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11.5px] font-semibold text-on-surface-variant">
+                        {t("เบอร์โทรศัพท์ *", "联系电话 *")}
+                      </span>
+                      <input
+                        type="tel"
+                        required
+                        maxLength={32}
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        placeholder="08x-xxx-xxxx"
+                        className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11.5px] font-semibold text-on-surface-variant">
+                      {t("LINE ID (ไม่บังคับ)", "LINE ID / 微信号（选填）")}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={customerLineId}
+                      onChange={(e) => setCustomerLineId(e.target.value)}
+                      placeholder={t(
+                        "@lineid ของลูกค้า",
+                        "输入 LINE ID 或微信号"
+                      )}
+                      className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
+                    />
+                  </label>
+
+                  {/* Shipping Method */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11.5px] font-semibold text-on-surface-variant">
+                      {t("วิธีรับสินค้า", "配送方式")}
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {SHIPPING_CHOICES.map((opt) => {
+                        const active = shippingOption === opt.id;
+                        const optLabel =
+                          opt.id === "carrier"
+                            ? t("ส่งขนส่งพัสดุ", "快递配送")
+                            : opt.id === "store_delivery"
+                              ? t("ร้านส่งให้ถึงที่", "商家送货")
+                              : t("มารับที่หน้าร้าน", "到店自提");
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setShippingOption(opt.id)}
+                            className={`p-2 rounded-xl border text-center flex flex-col items-center gap-1 cursor-pointer transition-all ${
+                              active
+                                ? "bg-primary-fixed/55 border-primary text-on-primary-fixed font-bold"
+                                : "bg-white border-outline-variant/50 text-on-surface-variant"
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[18px]">
+                              {opt.icon}
+                            </span>
+                            <span className="text-[11px] leading-tight">
+                              {optLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {shippingOption !== "store_pickup" && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11.5px] font-semibold text-on-surface-variant">
+                        {t("ที่อยู่สำหรับจัดส่ง *", "收货地址 *")}
+                      </span>
+                      <textarea
+                        rows={2}
+                        required
+                        maxLength={400}
+                        value={shippingAddress}
+                        onChange={(e) => setShippingAddress(e.target.value)}
+                        placeholder={t(
+                          "บ้านเลขที่ ถนน ตำบล อำเภอ จังหวัด รหัสไปรษณีย์",
+                          "请填写详细收货地址及邮编"
+                        )}
+                        className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary resize-none"
+                      />
+                    </label>
+                  )}
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11.5px] font-semibold text-on-surface-variant">
+                      {t("หมายเหตุถึงร้าน (ไม่บังคับ)", "给商家的留言（选填）")}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={orderNote}
+                      onChange={(e) => setOrderNote(e.target.value)}
+                      placeholder={t(
+                        "เช่น ขอส่งวันพรุ่งนี้ หรือรายละเอียดเพิ่มเติม",
+                        "例如：明天发货或其他备注"
+                      )}
+                      className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
+                    />
+                  </label>
+                </div>
+
+                {submitError && (
+                  <div className="rounded-xl bg-error-container text-on-error-container px-3 py-2.5 text-[12px] font-medium">
+                    {submitError}
+                  </div>
+                )}
+
+                {/* Submit Bar */}
+                <div className="pt-3 border-t border-surface-container flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] text-on-surface-variant">
+                      {t("ยอดรวมทั้งหมด", "订单总额")}
+                    </p>
+                    <p className="text-[20px] font-extrabold text-primary tabular-nums">
+                      ฿{totalCartThb.toLocaleString()}
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="h-12 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[14px] font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
+                  >
+                    {submitting && (
+                      <span className="material-symbols-outlined text-[18px] animate-spin">
+                        progress_activity
+                      </span>
+                    )}
+                    <span>
+                      {submitting
+                        ? t("กำลังส่งคำสั่งซื้อ...", "正在提交订单...")
+                        : t("ยืนยันส่งคำสั่งซื้อ", "确认提交订单")}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        )}
+
+        {/* Tab 4: Customer Orders & Live Status ("ออเดอร์ของฉัน") */}
+        {shopTab === "orders" && (
+          <ShopCustomerOrdersTab
+            orders={savedOrders}
+            catalogProducts={catalog.products}
+            lang={lang}
+            onGoToShop={() => switchShopTab("home")}
+            onAskStaffAboutOrder={(orderId) => {
+              setChatAttachedProduct(null);
+              switchShopTab("chat");
+              setAddedToast(
+                t(
+                  `เปิดแชทสอบถามเกี่ยวกับออเดอร์ #${orderId}`,
+                  `已打开关于订单 #${orderId} 的客服聊天`
+                )
+              );
+              window.setTimeout(() => setAddedToast(null), 2400);
+            }}
+            onReorderItems={(ord) => {
+              let addedCount = 0;
+              for (const item of ord.items) {
+                const matchedProd = catalog.products.find(
+                  (p) => p.id === item.productId || p.sku === item.sku
+                );
+                if (!matchedProd || matchedProd.stock <= 0) continue;
+                const matchedColor = item.colorName
+                  ? matchedProd.colors?.find(
+                      (c) =>
+                        c.name.trim().toLowerCase() ===
+                        item.colorName?.trim().toLowerCase()
+                    ) || {
+                      name: item.colorName,
+                      hex: item.colorHex || "#94a3b8",
+                    }
+                  : undefined;
+                handleAddToCart(matchedProd, matchedColor, item.quantity);
+                addedCount += item.quantity;
+              }
+              if (addedCount > 0) {
+                setAddedToast(
+                  t(
+                    `เพิ่มสินค้า ${addedCount} ชิ้นลงตะกร้าแล้ว`,
+                    `已将 ${addedCount} 件商品加入购物车`
+                  )
+                );
+                window.setTimeout(() => setAddedToast(null), 2200);
+                switchShopTab("cart");
+              } else {
+                setAddedToast(
+                  t(
+                    "สินค้าในออเดอร์นี้หมดสต็อกชั่วคราว",
+                    "此订单中的商品暂时缺货"
+                  )
+                );
+                window.setTimeout(() => setAddedToast(null), 2200);
+              }
+            }}
+          />
+        )}
       </main>
 
       {/* Product Detail Popup Modal (with structured specs + direct per-color quantity steppers) */}
@@ -2723,6 +3450,49 @@ export function PublicShopOrderView({
                   variant="full"
                   className="w-full h-full object-contain bg-white"
                 />
+                <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleFavoriteProduct(prod.id)}
+                    aria-label={
+                      favoriteIds.includes(prod.id)
+                        ? t("นำออกจากรายการโปรด", "取消收藏")
+                        : t("เพิ่มในรายการโปรด", "加入收藏")
+                    }
+                    className={`h-9 px-3 rounded-full text-[12px] font-bold flex items-center gap-1 shadow-xs cursor-pointer transition-colors ${
+                      favoriteIds.includes(prod.id)
+                        ? "bg-primary text-on-primary"
+                        : "bg-white/95 text-on-surface hover:text-primary"
+                    }`}
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[17px] ${
+                        favoriteIds.includes(prod.id) ? "material-symbols-filled" : ""
+                      }`}
+                    >
+                      favorite
+                    </span>
+                    <span>
+                      {favoriteIds.includes(prod.id)
+                        ? t("ชื่นชอบ", "已收藏")
+                        : t("ถูกใจ", "收藏")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatAttachedProduct(prod);
+                      setActiveProductModal(null);
+                      switchShopTab("chat");
+                    }}
+                    className="h-9 px-3 rounded-full bg-white/95 hover:bg-primary-fixed text-on-surface text-[12px] font-bold flex items-center gap-1 shadow-xs cursor-pointer transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[16px] text-primary">
+                      chat
+                    </span>
+                    <span>{t("ถามร้าน", "问客服")}</span>
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => setActiveProductModal(null)}
@@ -3206,316 +3976,78 @@ export function PublicShopOrderView({
         );
       })()}
 
-      {/* Sticky Bottom Cart Bar */}
-      {totalCartItems > 0 && !showCheckout && (
-        <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-outline-variant/45 px-4 pt-3 pb-safe-3 shadow-md">
-          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className={`${fontClasses.meta} text-on-surface-variant tabular-nums`}>
-                {t(
-                  `เลือกแล้ว ${totalCartItems} ชิ้น (${cart.length} รายการ)`,
-                  `已选 ${totalCartItems} 件（${cart.length} 款）`
-                )}
-              </p>
-              <p className={`${fontClasses.price} font-bold text-primary tabular-nums leading-tight`}>
-                ฿{totalCartThb.toLocaleString()}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowCheckout(true)}
-              className={`h-11 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary ${fontClasses.actionBtn} font-semibold flex items-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] transition-all shrink-0`}
-            >
-              <span>{t("สรุปตะกร้า & สั่งซื้อ", "去结算下单")}</span>
-              <span className="material-symbols-outlined text-[18px]">
-                arrow_forward
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Cart & Checkout Drawer / Modal */}
-      {showCheckout && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShowCheckout(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-md border border-outline-variant/50 max-h-[92dvh] flex flex-col overflow-hidden pb-safe"
-          >
-            {/* Header */}
-            <div className="px-4 py-3.5 border-b border-surface-container flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-primary-fixed text-on-primary-fixed flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]">
-                    shopping_cart_checkout
-                  </span>
-                </div>
-                <div className="min-w-0">
-                  <h2 className={`${fontClasses.sectionHeading} font-bold text-on-surface truncate`}>
-                    {t("ตะกร้าสินค้า & ยืนยันสั่งซื้อ", "购物车与确认订单")}
-                  </h2>
-                  <p className={`${fontClasses.meta} text-on-surface-variant tabular-nums`}>
-                    {t(
-                      `${totalCartItems} ชิ้น · ยอดรวม ฿${totalCartThb.toLocaleString()}`,
-                      `共 ${totalCartItems} 件 · 合计 ฿${totalCartThb.toLocaleString()}`
-                    )}
-                  </p>
-                </div>
-              </div>
+      {/* Fixed Bottom Navigation Bar (4 Tabs: หน้าหลัก · แชทกับร้านค้า · ตะกร้าสินค้า · ออเดอร์ของฉัน) */}
+      <nav
+        aria-label={t("เมนูหลักร้านค้า", "商店底部导航")}
+        className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-outline-variant/55 pb-safe select-none shadow-[0_-2px_12px_rgba(15,23,42,0.06)]"
+      >
+        <div className="max-w-3xl mx-auto grid grid-cols-4 items-center h-[62px] px-1">
+          {[
+            {
+              id: "home" as const,
+              label: t("หน้าหลัก", "首页"),
+              icon: "home",
+              badge: 0,
+            },
+            {
+              id: "chat" as const,
+              label: t("แชทกับร้านค้า", "联系客服"),
+              icon: "chat",
+              badge: unreadChatCount,
+            },
+            {
+              id: "cart" as const,
+              label: t("ตะกร้าสินค้า", "购物车"),
+              icon: "shopping_cart",
+              badge: totalCartItems,
+            },
+            {
+              id: "orders" as const,
+              label: t("ออเดอร์ของฉัน", "我的订单"),
+              icon: "receipt_long",
+              badge: savedOrders.length,
+            },
+          ].map((tab) => {
+            const active = shopTab === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                aria-label={t("ปิดตะกร้าสินค้า", "关闭购物车")}
-                onClick={() => setShowCheckout(false)}
-                className="w-8 h-8 rounded-lg text-on-surface-variant hover:bg-surface-container flex items-center justify-center cursor-pointer"
+                onClick={() => switchShopTab(tab.id)}
+                aria-current={active ? "page" : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] px-1 transition-colors active:scale-95 cursor-pointer ${
+                  active
+                    ? "text-primary font-bold"
+                    : "text-on-surface-variant hover:text-on-surface font-medium"
+                }`}
               >
-                <span className="material-symbols-outlined text-[19px]">
-                  close
+                <span
+                  className={`relative flex items-center justify-center w-11 h-7 rounded-full transition-colors ${
+                    active ? "bg-primary-fixed/85" : "bg-transparent"
+                  }`}
+                >
+                  <span
+                    className={`material-symbols-outlined text-[22px] ${
+                      active ? "material-symbols-filled" : ""
+                    }`}
+                  >
+                    {tab.icon}
+                  </span>
+                  {tab.badge > 0 && (
+                    <span className="absolute -top-1 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-error text-on-error ring-2 ring-white text-[9.5px] font-extrabold flex items-center justify-center tabular-nums">
+                      {tab.badge > 99 ? "99+" : tab.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10.5px] leading-[13px] whitespace-nowrap truncate max-w-full">
+                  {tab.label}
                 </span>
               </button>
-            </div>
-
-            {cart.length === 0 ? (
-              <div className="p-8 text-center flex flex-col items-center gap-2">
-                <span className="material-symbols-outlined text-[38px] text-on-surface-variant">
-                  remove_shopping_cart
-                </span>
-                <p className="text-[14px] font-semibold text-on-surface">
-                  {t("ยังไม่มีสินค้าในตะกร้า", "购物车还是空的")}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowCheckout(false)}
-                  className="mt-2 h-10 px-4 rounded-xl bg-primary text-on-primary text-[13px] font-semibold cursor-pointer"
-                >
-                  {t("เลือกสินค้าต่อ", "继续选购")}
-                </button>
-              </div>
-            ) : (
-              <form
-                onSubmit={(e) => void handleSubmitOrder(e)}
-                className="flex-1 overflow-y-auto p-4 flex flex-col gap-4"
-              >
-                {/* Cart Items List */}
-                <div className="flex flex-col gap-2">
-                  {cart.map((item) => (
-                    <div
-                      key={item.key}
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-surface-container-low/70 border border-outline-variant/35"
-                    >
-                      <ResilientImage
-                        src={item.imageUrl}
-                        alt={item.name}
-                        className="w-12 h-12 rounded-lg object-cover shrink-0 bg-white"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-[13px] font-semibold text-on-surface truncate">
-                          {item.name}
-                        </p>
-                        <p className="text-[11px] text-on-surface-variant">
-                          {item.sku}
-                          {item.colorName
-                            ? ` · ${t("สี", "颜色")}${translateColorName(
-                                item.colorName,
-                                lang
-                              )}`
-                            : ""}{" "}
-                          · ฿
-                          {item.unitPriceThb.toLocaleString()}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateCartQty(item.key, -1)}
-                          className="w-7 h-7 rounded-lg bg-white border border-outline-variant/50 font-bold text-[13px] cursor-pointer"
-                        >
-                          −
-                        </button>
-                        <span className="w-7 text-center text-[12.5px] font-bold tabular-nums">
-                          {item.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={item.quantity >= item.maxStock}
-                          onClick={() => handleUpdateCartQty(item.key, 1)}
-                          className="w-7 h-7 rounded-lg bg-primary text-on-primary font-bold text-[13px] cursor-pointer disabled:opacity-40"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Customer Info Form */}
-                <div className="flex flex-col gap-3 pt-2 border-t border-surface-container">
-                  <h3 className="text-[13.5px] font-bold text-on-surface">
-                    {t("ข้อมูลผู้สั่งซื้อ", "收货人信息")}
-                  </h3>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                        {t("ชื่อผู้สั่ง / ชื่อร้าน *", "姓名 / 店名 *")}
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        maxLength={120}
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder={t("เช่น คุณแนน / ร้านส้มโอ", "例如：王先生 / 店铺名称")}
-                        className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                        {t("เบอร์โทรศัพท์ *", "联系电话 *")}
-                      </span>
-                      <input
-                        type="tel"
-                        required
-                        maxLength={32}
-                        value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="08x-xxx-xxxx"
-                        className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
-                      />
-                    </label>
-                  </div>
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                      {t("LINE ID (ไม่บังคับ)", "LINE ID / 微信号（选填）")}
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={80}
-                      value={customerLineId}
-                      onChange={(e) => setCustomerLineId(e.target.value)}
-                      placeholder={t("@lineid ของลูกค้า", "输入 LINE ID 或微信号")}
-                      className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
-                    />
-                  </label>
-
-                  {/* Shipping Method */}
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                      {t("วิธีรับสินค้า", "配送方式")}
-                    </span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {SHIPPING_CHOICES.map((opt) => {
-                        const active = shippingOption === opt.id;
-                        const optLabel =
-                          opt.id === "carrier"
-                            ? t("ส่งขนส่งพัสดุ", "快递配送")
-                            : opt.id === "store_delivery"
-                              ? t("ร้านส่งให้ถึงที่", "商家送货")
-                              : t("มารับที่หน้าร้าน", "到店自提");
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setShippingOption(opt.id)}
-                            className={`p-2 rounded-xl border text-center flex flex-col items-center gap-1 cursor-pointer transition-all ${
-                              active
-                                ? "bg-primary-fixed/55 border-primary text-on-primary-fixed font-bold"
-                                : "bg-white border-outline-variant/50 text-on-surface-variant"
-                            }`}
-                          >
-                            <span className="material-symbols-outlined text-[18px]">
-                              {opt.icon}
-                            </span>
-                            <span className="text-[11px] leading-tight">
-                              {optLabel}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {shippingOption !== "store_pickup" && (
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                        {t("ที่อยู่สำหรับจัดส่ง *", "收货地址 *")}
-                      </span>
-                      <textarea
-                        rows={2}
-                        required
-                        maxLength={400}
-                        value={shippingAddress}
-                        onChange={(e) => setShippingAddress(e.target.value)}
-                        placeholder={t(
-                          "บ้านเลขที่ ถนน ตำบล อำเภอ จังหวัด รหัสไปรษณีย์",
-                          "请填写详细收货地址及邮编"
-                        )}
-                        className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary resize-none"
-                      />
-                    </label>
-                  )}
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11.5px] font-semibold text-on-surface-variant">
-                      {t("หมายเหตุถึงร้าน (ไม่บังคับ)", "给商家的留言（选填）")}
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={300}
-                      value={orderNote}
-                      onChange={(e) => setOrderNote(e.target.value)}
-                      placeholder={t(
-                        "เช่น ขอส่งวันพรุ่งนี้ หรือรายละเอียดเพิ่มเติม",
-                        "例如：明天发货或其他备注"
-                      )}
-                      className="h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/55 text-[13px] text-on-surface focus:outline-none focus:bg-white focus:border-primary"
-                    />
-                  </label>
-                </div>
-
-                {submitError && (
-                  <div className="rounded-xl bg-error-container text-on-error-container px-3 py-2.5 text-[12px] font-medium">
-                    {submitError}
-                  </div>
-                )}
-
-                {/* Submit Bar */}
-                <div className="pt-2 border-t border-surface-container flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] text-on-surface-variant">
-                      {t("ยอดรวมทั้งหมด", "订单总额")}
-                    </p>
-                    <p className="text-[19px] font-bold text-primary tabular-nums">
-                      ฿{totalCartThb.toLocaleString()}
-                    </p>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="h-11 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13.5px] font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
-                  >
-                    {submitting && (
-                      <span className="material-symbols-outlined text-[18px] animate-spin">
-                        progress_activity
-                      </span>
-                    )}
-                    <span>
-                      {submitting
-                        ? t("กำลังส่งคำสั่งซื้อ...", "正在提交订单...")
-                        : t("ยืนยันส่งคำสั่งซื้อ", "确认提交订单")}
-                    </span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
+            );
+          })}
         </div>
-      )}
+      </nav>
     </div>
   );
 }
+
