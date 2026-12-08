@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
-import { analyzeAndUploadProductPhoto } from "../../utils/tempBatchPhotoAnalyzer";
+import { uploadPhoto } from "../../utils/image";
 import { PRESET_COLORS } from "./modalConstants";
 
 interface TempBatchPhotoImportModalProps {
@@ -9,17 +9,8 @@ interface TempBatchPhotoImportModalProps {
   categories: string[];
   staffNames?: string[];
   onAddCategory: (categoryName: string) => void;
-  onGetAuthToken: () => Promise<string | null>;
   onSaveBatch: (items: Omit<ProductItem, "id" | "updatedAt">[]) => void;
   onClose: () => void;
-}
-
-interface AiDetectedFlags {
-  sku: boolean;
-  name: boolean;
-  sellPrice: boolean;
-  colors: boolean;
-  size: boolean;
 }
 
 interface DraftPhotoItem {
@@ -27,13 +18,12 @@ interface DraftPhotoItem {
   file: File;
   previewUrl: string;
   uploadedImageUrl: string;
-  status: "queued" | "analyzing" | "ready" | "error";
-  errorMessage?: string;
+  uploadStatus: "queued" | "uploading" | "done" | "error";
+  uploadError?: string;
   selected: boolean;
-  expanded: boolean;
-  /** True when photo had no printed product name, so name auto-tracks "<category> <sku>" */
+  showExtra: boolean;
+  /** Automatically tracks "<category> <sku>" until user edits product name manually */
   nameAutoFromCategorySku: boolean;
-  aiDetected: AiDetectedFlags;
   sku: string;
   name: string;
   category: string;
@@ -45,7 +35,13 @@ interface DraftPhotoItem {
   material: string;
   usageStyle: string;
   targetGender: string;
-  searchTags: string;
+}
+
+const MAX_BATCH_PHOTOS = 30;
+const UPLOAD_CONCURRENCY = 4;
+
+function normalizeSku(raw: string): string {
+  return raw.trim().replace(/#/g, "").toLowerCase();
 }
 
 function buildFallbackName(category: string, sku: string): string {
@@ -53,13 +49,6 @@ function buildFallbackName(category: string, sku: string): string {
   const cleanSku = sku.trim();
   if (cleanCat && cleanSku) return `${cleanCat} ${cleanSku}`;
   return cleanCat || cleanSku;
-}
-
-const MAX_BATCH_PHOTOS = 30;
-const ANALYZE_CONCURRENCY = 3;
-
-function normalizeSku(raw: string): string {
-  return raw.trim().replace(/#/g, "").toLowerCase();
 }
 
 function resolveColorHex(colorName: string): string {
@@ -91,7 +80,7 @@ function parseColorList(colorsText: string): string[] {
     .split(/[,/]+/)
     .map((c) => c.trim().replace(/^สี/, "").trim())
     .filter(Boolean)
-    .slice(0, 10);
+    .slice(0, 12);
 }
 
 export function TempBatchPhotoImportModal({
@@ -100,7 +89,6 @@ export function TempBatchPhotoImportModal({
   categories,
   staffNames = [],
   onAddCategory,
-  onGetAuthToken,
   onSaveBatch,
   onClose,
 }: TempBatchPhotoImportModalProps) {
@@ -126,8 +114,9 @@ export function TempBatchPhotoImportModal({
   const [newCategoryError, setNewCategoryError] = useState("");
 
   const [drafts, setDrafts] = useState<DraftPhotoItem[]>([]);
-  const [globalError, setGlobalError] = useState<string | null>(null);
-  const [isAnalyzingBatch, setIsAnalyzingBatch] = useState(false);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
+  const [isUploadingBatch, setIsUploadingBatch] = useState(false);
+  const [zoomedPreviewUrl, setZoomedPreviewUrl] = useState<string | null>(null);
 
   const existingSkuSet = useMemo(() => {
     const set = new Set<string>();
@@ -186,154 +175,81 @@ export function TempBatchPhotoImportModal({
     setShowInlineAddCat(false);
   };
 
-  const analyzeSingleDraft = async (
-    draftId: string,
-    file: File,
-    idToken: string
-  ) => {
+  const uploadSingleDraft = async (draftId: string, file: File) => {
     if (!mountedRef.current) return;
     setDrafts((prev) =>
       prev.map((d) =>
         d.id === draftId
-          ? { ...d, status: "analyzing", errorMessage: undefined }
+          ? { ...d, uploadStatus: "uploading", uploadError: undefined }
           : d
       )
     );
-
-    const activeCat = batchCategoryRef.current;
-    const prioritizedCategories = [
-      activeCat,
-      ...categories.filter((c) => c !== activeCat),
-    ];
-
-    const outcome = await analyzeAndUploadProductPhoto(
-      file,
-      prioritizedCategories,
-      idToken
-    );
-
-    if (!mountedRef.current) return;
-
-    if (!outcome.ok) {
-      if (
-        outcome.errorCode === "API_KEY_INVALID" ||
-        outcome.errorCode === "API_KEY_MISSING"
-      ) {
-        setGlobalError(outcome.error);
-      }
+    try {
+      const res = await uploadPhoto(file, {
+        folder: "products",
+        maxDimension: 800,
+        quality: 0.72,
+      });
+      if (!mountedRef.current) return;
       setDrafts((prev) =>
         prev.map((d) =>
           d.id === draftId
             ? {
                 ...d,
-                status: "error",
-                uploadedImageUrl: outcome.imageUrl || d.uploadedImageUrl,
-                errorMessage: outcome.error,
+                uploadStatus: "done",
+                uploadedImageUrl: res.url,
+                uploadError: undefined,
               }
             : d
         )
       );
-      return;
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === draftId
+            ? {
+                ...d,
+                uploadStatus: "error",
+                uploadError:
+                  err instanceof Error && err.message
+                    ? err.message
+                    : "อัปโหลดรูปไม่สำเร็จ กรุณากดลองใหม่",
+              }
+            : d
+        )
+      );
     }
-
-    const detectedSku = Boolean(outcome.data.sku.trim());
-    const detectedName = Boolean(outcome.data.name.trim());
-    const detectedPrice = outcome.data.sellPriceThb > 0;
-    const detectedColors = outcome.data.colors.length > 0;
-    const detectedSize = Boolean(outcome.data.size.trim());
-
-    setDrafts((prev) =>
-      prev.map((d) => {
-        if (d.id !== draftId) return d;
-        const nextCategory = batchCategoryRef.current || d.category;
-        const nextSku = outcome.data.sku.trim() || d.sku;
-        const printedName = outcome.data.name.trim();
-        const autoName = !printedName;
-        const nextName = printedName
-          ? printedName
-          : buildFallbackName(nextCategory, nextSku);
-
-        return {
-          ...d,
-          status: "ready",
-          selected: true,
-          uploadedImageUrl: outcome.imageUrl,
-          errorMessage: undefined,
-          nameAutoFromCategorySku: autoName,
-          aiDetected: {
-            sku: detectedSku,
-            name: detectedName,
-            sellPrice: detectedPrice,
-            colors: detectedColors,
-            size: detectedSize,
-          },
-          sku: nextSku,
-          name: nextName,
-          category: nextCategory,
-          sellPrice:
-            outcome.data.sellPriceThb > 0
-              ? String(outcome.data.sellPriceThb)
-              : d.sellPrice,
-          colorsText:
-            outcome.data.colors.length > 0
-              ? outcome.data.colors.join(", ")
-              : d.colorsText,
-          size: outcome.data.size || d.size,
-          material: outcome.data.material || d.material,
-          usageStyle: outcome.data.usageStyle || d.usageStyle,
-          targetGender: outcome.data.targetGender || d.targetGender,
-          searchTags: outcome.data.searchTags || d.searchTags,
-        };
-      })
-    );
   };
 
-  const runQueueAnalysis = async (itemsToProcess: { id: string; file: File }[]) => {
-    if (itemsToProcess.length === 0) return;
-    setIsAnalyzingBatch(true);
-    setGlobalError(null);
+  const runQueueUpload = async (itemsToUpload: { id: string; file: File }[]) => {
+    if (itemsToUpload.length === 0) return;
+    setIsUploadingBatch(true);
     try {
-      const idToken = (await onGetAuthToken()) || "";
-      if (!idToken) {
-        setGlobalError("กรุณาเข้าสู่ระบบร้านค้าก่อนใช้งาน AI วิเคราะห์รูปสินค้า");
-        setDrafts((prev) =>
-          prev.map((d) =>
-            itemsToProcess.some((it) => it.id === d.id)
-              ? {
-                  ...d,
-                  status: "error",
-                  errorMessage: "ยังไม่ได้เข้าสู่ระบบร้านค้า",
-                }
-              : d
-          )
-        );
-        return;
-      }
-
       let cursor = 0;
       const worker = async () => {
-        while (cursor < itemsToProcess.length && mountedRef.current) {
+        while (cursor < itemsToUpload.length && mountedRef.current) {
           const idx = cursor;
           cursor += 1;
-          const target = itemsToProcess[idx];
-          await analyzeSingleDraft(target.id, target.file, idToken);
+          const target = itemsToUpload[idx];
+          await uploadSingleDraft(target.id, target.file);
         }
       };
-
-      const workerCount = Math.min(ANALYZE_CONCURRENCY, itemsToProcess.length);
+      const workerCount = Math.min(UPLOAD_CONCURRENCY, itemsToUpload.length);
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
     } finally {
       if (mountedRef.current) {
-        setIsAnalyzingBatch(false);
+        setIsUploadingBatch(false);
       }
     }
   };
 
   const handleSelectFiles = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    setLimitNotice(null);
     const remainingSlots = Math.max(0, MAX_BATCH_PHOTOS - drafts.length);
     if (remainingSlots <= 0) {
-      setGlobalError(`อัปโหลดได้สูงสุด ${MAX_BATCH_PHOTOS} รูปต่อครั้ง`);
+      setLimitNotice(`อัปโหลดได้สูงสุด ${MAX_BATCH_PHOTOS} รูปต่อครั้ง`);
       return;
     }
 
@@ -347,17 +263,10 @@ export function TempBatchPhotoImportModal({
         file,
         previewUrl,
         uploadedImageUrl: "",
-        status: "queued",
+        uploadStatus: "queued",
         selected: true,
-        expanded: false,
+        showExtra: false,
         nameAutoFromCategorySku: true,
-        aiDetected: {
-          sku: false,
-          name: false,
-          sellPrice: false,
-          colors: false,
-          size: false,
-        },
         sku: "",
         name: activeCat,
         category: activeCat,
@@ -369,12 +278,11 @@ export function TempBatchPhotoImportModal({
         material: "",
         usageStyle: "",
         targetGender: "",
-        searchTags: "",
       };
     });
 
     setDrafts((prev) => [...prev, ...newDrafts]);
-    void runQueueAnalysis(newDrafts.map((d) => ({ id: d.id, file: d.file })));
+    void runQueueUpload(newDrafts.map((d) => ({ id: d.id, file: d.file })));
   };
 
   const handleUpdateDraft = (id: string, patch: Partial<DraftPhotoItem>) => {
@@ -382,7 +290,6 @@ export function TempBatchPhotoImportModal({
       prev.map((d) => {
         if (d.id !== id) return d;
         const next: DraftPhotoItem = { ...d, ...patch };
-        // If user manually edits the name, stop auto-overwriting it
         if (patch.name !== undefined && patch.nameAutoFromCategorySku === undefined) {
           next.nameAutoFromCategorySku = false;
         } else if (
@@ -396,6 +303,17 @@ export function TempBatchPhotoImportModal({
     );
   };
 
+  const handleTogglePresetColor = (draft: DraftPhotoItem, colorName: string) => {
+    const existing = parseColorList(draft.colorsText);
+    const hasIt = existing.some(
+      (c) => c.toLowerCase() === colorName.toLowerCase()
+    );
+    const nextList = hasIt
+      ? existing.filter((c) => c.toLowerCase() !== colorName.toLowerCase())
+      : [...existing, colorName];
+    handleUpdateDraft(draft.id, { colorsText: nextList.join(", ") });
+  };
+
   const handleRemoveDraft = (id: string) => {
     setDrafts((prev) => {
       const target = prev.find((d) => d.id === id);
@@ -407,26 +325,21 @@ export function TempBatchPhotoImportModal({
     });
   };
 
-  const handleRetryDraft = (draft: DraftPhotoItem) => {
-    void runQueueAnalysis([{ id: draft.id, file: draft.file }]);
-  };
-
   const stats = useMemo(() => {
-    let analyzing = 0;
-    let ready = 0;
-    let errored = 0;
+    let uploading = 0;
+    let uploaded = 0;
     let selectedReady = 0;
     drafts.forEach((d) => {
-      if (d.status === "queued" || d.status === "analyzing") analyzing += 1;
-      else if (d.status === "ready") {
-        ready += 1;
+      if (d.uploadStatus === "queued" || d.uploadStatus === "uploading") {
+        uploading += 1;
+      } else if (d.uploadStatus === "done") {
+        uploaded += 1;
         if (d.selected) selectedReady += 1;
-      } else if (d.status === "error") {
-        errored += 1;
-        if (d.selected && (d.name.trim() || d.sku.trim())) selectedReady += 1;
+      } else if (d.selected && (d.sku.trim() || d.name.trim())) {
+        selectedReady += 1;
       }
     });
-    return { analyzing, ready, errored, selectedReady };
+    return { uploading, uploaded, selectedReady };
   }, [drafts]);
 
   const handleSaveSelected = () => {
@@ -440,9 +353,9 @@ export function TempBatchPhotoImportModal({
     const toSave = drafts.filter(
       (d) =>
         d.selected &&
-        d.status !== "analyzing" &&
-        d.status !== "queued" &&
-        (d.name.trim() || d.sku.trim() || d.uploadedImageUrl)
+        d.uploadStatus !== "uploading" &&
+        d.uploadStatus !== "queued" &&
+        (d.uploadedImageUrl || d.sku.trim() || d.name.trim())
     );
     if (toSave.length === 0) return;
 
@@ -485,7 +398,6 @@ export function TempBatchPhotoImportModal({
           material: d.material.trim().slice(0, 100) || undefined,
           usageStyle: d.usageStyle.trim().slice(0, 100) || undefined,
           targetGender: d.targetGender.trim().slice(0, 60) || undefined,
-          searchTags: d.searchTags.trim().slice(0, 300) || undefined,
           addedBy: cleanAddedBy,
         };
       }
@@ -503,7 +415,7 @@ export function TempBatchPhotoImportModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="อัปโหลดหลายรูปให้ AI วิเคราะห์และเพิ่มสินค้า"
+        aria-label="อัปโหลดหลายรูปเพื่อเพิ่มสินค้า"
         className="w-full max-w-4xl bg-surface-container-lowest rounded-t-3xl md:rounded-2xl shadow-xl border border-outline-variant/40 max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -518,14 +430,14 @@ export function TempBatchPhotoImportModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-[16px] font-bold text-on-surface truncate">
-                  อัปโหลดหลายรูปให้ AI วิเคราะห์ข้อมูลสินค้า
+                  อัปโหลดหลายรูปเพื่อเพิ่มสินค้า
                 </h2>
                 <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-bold">
                   ฟีเจอร์ชั่วคราว
                 </span>
               </div>
               <p className="text-[12px] text-on-surface-variant truncate">
-                เลือกหมวดหมู่แล้วอัปโหลดหลายรูป AI วิเคราะห์รายละเอียดให้ทั้งหมด กรอกเพิ่มเฉพาะส่วนที่ไม่มีในรูป
+                เลือกหมวดหมู่แล้วอัปโหลดรูปพร้อมกันหลายรูป คีย์รหัส ราคา ขนาด สี แล้วบันทึกเข้าคลังทีเดียว (ไม่ใช้ AI ไม่มีค่าใช้จ่าย)
               </p>
             </div>
           </div>
@@ -555,7 +467,7 @@ export function TempBatchPhotoImportModal({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto flex-1 flex flex-col gap-3.5">
-          {/* Top Setup Row: Added By + Batch Category (import one category at a time) */}
+          {/* Top Setup Row: Added By + Batch Category */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {/* Mandatory Added By */}
             <div
@@ -713,8 +625,9 @@ export function TempBatchPhotoImportModal({
                 </div>
               )}
               <p className="text-[11px] text-on-surface-variant">
-                รูปทั้งหมดที่อัปโหลดในชุดนี้จะถูกจัดอยู่ในหมวด{" "}
-                <span className="font-bold text-on-surface">{batchCategory}</span>
+                ทุกรูปในชุดนี้จะจัดอยู่ในหมวด{" "}
+                <span className="font-bold text-on-surface">{batchCategory}</span>{" "}
+                และตั้งชื่อเป็นหมวดหมู่ตามด้วยรหัสสินค้าอัตโนมัติ
               </p>
             </div>
           </div>
@@ -729,16 +642,16 @@ export function TempBatchPhotoImportModal({
               </div>
               <div className="min-w-0">
                 <p className="text-[13.5px] font-bold text-on-surface">
-                  อัปโหลดรูปสินค้าหมวด &ldquo;{batchCategory}&rdquo; (สูงสุด{" "}
+                  เลือกรูปสินค้าหมวด &ldquo;{batchCategory}&rdquo; (สูงสุด{" "}
                   {MAX_BATCH_PHOTOS} รูปต่อครั้ง)
                 </p>
                 <p className="text-[11.5px] text-on-surface-variant">
-                  อัปโหลดแล้ว {drafts.length}/{MAX_BATCH_PHOTOS} รูป ·{" "}
-                  {stats.analyzing > 0
-                    ? `AI กำลังวิเคราะห์อีก ${stats.analyzing} รูป...`
-                    : stats.ready > 0
-                      ? `AI วิเคราะห์ครบแล้ว ${stats.ready} รูป (กรอกเพิ่มเฉพาะช่องที่ไม่มีในรูป)`
-                      : "AI จะอ่านรายละเอียด ชื่อ สี ขนาด วัสดุ ให้อัตโนมัติ"}
+                  เลือกแล้ว {drafts.length}/{MAX_BATCH_PHOTOS} รูป ·{" "}
+                  {stats.uploading > 0
+                    ? `กำลังอัปโหลดรูปอีก ${stats.uploading} รูป...`
+                    : stats.uploaded > 0
+                      ? `อัปโหลดรูปพร้อมแล้ว ${stats.uploaded} รูป (แตะที่รูปเพื่อซูมดูรายละเอียดได้)`
+                      : "อัปโหลดรูปขึ้นคลังภาพอัตโนมัติ แล้วคีย์ข้อมูลแต่ละรายการได้เลย"}
                 </p>
               </div>
             </div>
@@ -757,106 +670,71 @@ export function TempBatchPhotoImportModal({
             </button>
           </div>
 
-          {/* Global AI Error Banner */}
-          {globalError && (
+          {limitNotice && (
             <div
               role="alert"
-              className="rounded-xl bg-error-container/70 border border-error/45 px-3.5 py-2.5 text-[12px] font-medium text-on-error-container flex items-start gap-2"
+              className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2 text-[12px] font-medium text-amber-900"
             >
-              <span className="material-symbols-outlined text-[18px] text-error shrink-0 mt-0.5">
-                error
-              </span>
-              <span>{globalError}</span>
+              {limitNotice}
             </div>
           )}
 
-          {/* Live Batch Progress Bar */}
-          {drafts.length > 0 && stats.analyzing > 0 && (
-            <div className="rounded-xl bg-surface-container-low border border-outline-variant/40 px-3.5 py-2.5 flex items-center gap-3">
-              <span className="material-symbols-outlined text-[20px] text-primary animate-spin shrink-0">
-                progress_activity
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between text-[12px] font-semibold text-on-surface mb-1 tabular-nums">
-                  <span>AI กำลังวิเคราะห์รายละเอียดจากรูปภาพ...</span>
-                  <span>
-                    {drafts.length - stats.analyzing} / {drafts.length} รูป
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-surface-container overflow-hidden">
-                  <div
-                    className="h-full bg-primary transition-all duration-300"
-                    style={{
-                      width: `${Math.max(
-                        8,
-                        Math.round(
-                          ((drafts.length - stats.analyzing) / drafts.length) *
-                            100
-                        )
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Analyzed Product Draft Cards */}
+          {/* Product Entry Cards */}
           {drafts.length > 0 && (
             <div className="flex flex-col gap-3">
               {drafts.map((draft, idx) => {
-                const isBusy =
-                  draft.status === "queued" || draft.status === "analyzing";
+                const isUploading =
+                  draft.uploadStatus === "queued" ||
+                  draft.uploadStatus === "uploading";
                 const isDupSku =
                   Boolean(draft.sku.trim()) &&
                   existingSkuSet.has(normalizeSku(draft.sku));
-                const colorChips = parseColorList(draft.colorsText);
-                const aiSpecs = [
-                  draft.size && `ขนาด: ${draft.size}`,
-                  draft.material && `วัสดุ: ${draft.material}`,
-                  draft.usageStyle && `ใช้งาน: ${draft.usageStyle}`,
-                  draft.targetGender && draft.targetGender,
-                ].filter(Boolean) as string[];
-
-                const missingSku = !draft.aiDetected.sku;
-                const missingPrice = !draft.aiDetected.sellPrice;
-                const missingSize = !draft.aiDetected.size;
-                const missingColors = !draft.aiDetected.colors;
+                const activeColors = parseColorList(draft.colorsText);
 
                 return (
                   <div
                     key={draft.id}
                     className={`rounded-xl border p-3 transition-colors flex flex-col gap-2.5 ${
-                      draft.status === "error"
-                        ? "bg-error-container/20 border-error/45"
+                      draft.uploadStatus === "error"
+                        ? "bg-error-container/15 border-error/45"
                         : !draft.selected
                           ? "bg-surface-container-low/50 border-outline-variant/40 opacity-65"
                           : "bg-surface-container-lowest border-outline-variant/55"
                     }`}
                   >
                     <div className="flex items-start gap-3">
-                      {/* Select Checkbox + Photo Preview */}
+                      {/* Click-to-Zoom Photo Preview + Select Checkbox */}
                       <div className="flex flex-col items-center gap-1.5 shrink-0">
-                        <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/45">
+                        <button
+                          type="button"
+                          onClick={() => setZoomedPreviewUrl(draft.previewUrl)}
+                          title="แตะเพื่อขยายดูรูปใหญ่"
+                          className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/50 cursor-pointer group"
+                        >
                           <img
                             src={draft.previewUrl}
                             alt={draft.name || `รูปที่ ${idx + 1}`}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                           />
-                          {isBusy && (
+                          {isUploading && (
                             <div className="absolute inset-0 bg-black/50 flex flex-col items-center justify-center text-white gap-1">
-                              <span className="material-symbols-outlined text-[22px] animate-spin">
+                              <span className="material-symbols-outlined text-[20px] animate-spin">
                                 progress_activity
                               </span>
                               <span className="text-[10px] font-bold">
-                                AI อ่านรูป...
+                                กำลังอัปโหลด...
                               </span>
                             </div>
                           )}
                           <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono font-bold">
                             #{idx + 1}
                           </span>
-                        </div>
+                          <span className="absolute bottom-1 right-1 w-6 h-6 rounded-md bg-black/60 text-white flex items-center justify-center">
+                            <span className="material-symbols-outlined text-[15px]">
+                              zoom_in
+                            </span>
+                          </span>
+                        </button>
                         <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-on-surface cursor-pointer select-none">
                           <input
                             type="checkbox"
@@ -872,54 +750,46 @@ export function TempBatchPhotoImportModal({
                         </label>
                       </div>
 
-                      {/* Card Content */}
+                      {/* Fast Manual Key-In Form */}
                       <div className="flex-1 min-w-0 flex flex-col gap-2">
-                        {/* Status + Actions Header */}
+                        {/* Card Top Status & Auto Name Preview */}
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {draft.status === "ready" && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10.5px] font-bold">
-                                <span className="material-symbols-outlined text-[13px]">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span className="text-[13px] font-bold text-on-surface truncate">
+                              {draft.name || batchCategory}
+                            </span>
+                            {draft.uploadStatus === "done" && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px]">
                                   check_circle
                                 </span>
-                                <span>AI วิเคราะห์แล้ว</span>
+                                <span>อัปโหลดรูปแล้ว</span>
                               </span>
                             )}
-                            {draft.status === "analyzing" && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed text-[10.5px] font-bold">
-                                <span className="material-symbols-outlined text-[13px] animate-spin">
-                                  progress_activity
-                                </span>
-                                <span>กำลังวิเคราะห์...</span>
-                              </span>
-                            )}
-                            {draft.status === "queued" && (
-                              <span className="px-2 py-0.5 rounded-md bg-surface-container text-on-surface-variant text-[10.5px] font-semibold">
-                                รอคิววิเคราะห์...
-                              </span>
-                            )}
-                            {draft.status === "error" && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-error-container text-error text-[10.5px] font-bold">
-                                <span className="material-symbols-outlined text-[13px]">
+                            {draft.uploadStatus === "error" && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-error-container text-error text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px]">
                                   error
                                 </span>
-                                <span>
-                                  {draft.errorMessage || "วิเคราะห์ไม่สำเร็จ"}
-                                </span>
+                                <span>{draft.uploadError || "อัปโหลดไม่สำเร็จ"}</span>
                               </span>
                             )}
                             {isDupSku && (
-                              <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-bold">
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
                                 รหัสซ้ำในคลัง
                               </span>
                             )}
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            {draft.status === "error" && (
+                            {draft.uploadStatus === "error" && (
                               <button
                                 type="button"
-                                onClick={() => handleRetryDraft(draft)}
+                                onClick={() =>
+                                  void runQueueUpload([
+                                    { id: draft.id, file: draft.file },
+                                  ])
+                                }
                                 className="h-7 px-2 rounded-lg bg-surface-container hover:bg-primary-fixed text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <span className="material-symbols-outlined text-[14px]">
@@ -928,24 +798,20 @@ export function TempBatchPhotoImportModal({
                                 <span>ลองใหม่</span>
                               </button>
                             )}
-                            {!isBusy && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateDraft(draft.id, {
-                                    expanded: !draft.expanded,
-                                  })
-                                }
-                                className="h-7 px-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <span className="material-symbols-outlined text-[14px]">
-                                  {draft.expanded ? "expand_less" : "edit"}
-                                </span>
-                                <span>
-                                  {draft.expanded ? "ย่อ" : "แก้ไขทั้งหมด"}
-                                </span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateDraft(draft.id, {
+                                  showExtra: !draft.showExtra,
+                                })
+                              }
+                              className="h-7 px-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <span>เพิ่มเติม</span>
+                              <span className="material-symbols-outlined text-[15px]">
+                                {draft.showExtra ? "expand_less" : "expand_more"}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveDraft(draft.id)}
@@ -959,252 +825,175 @@ export function TempBatchPhotoImportModal({
                           </div>
                         </div>
 
-                        {/* COMPACT AUTO-FILLED SUMMARY (Default Mode — user doesn't have to fill every box!) */}
-                        {!draft.expanded && !isBusy && (
-                          <>
-                            {/* AI-extracted summary */}
-                            <div className="flex flex-col gap-1.5">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                {draft.name && (
-                                  <span className="text-[13.5px] font-bold text-on-surface">
-                                    {draft.name}
-                                  </span>
-                                )}
-                                {draft.sku && draft.aiDetected.sku && (
-                                  <span className="px-1.5 py-0.5 rounded bg-surface-container text-on-surface font-mono text-[11px] font-semibold">
-                                    #{draft.sku}
-                                  </span>
-                                )}
-                                {draft.sellPrice && draft.aiDetected.sellPrice && (
-                                  <span className="px-2 py-0.5 rounded bg-primary/10 text-primary text-[11.5px] font-bold tabular-nums">
-                                    ฿{Number(draft.sellPrice).toLocaleString()}
-                                  </span>
-                                )}
-                                <span className="px-1.5 py-0.5 rounded bg-secondary/10 text-secondary text-[10.5px] font-semibold">
-                                  {draft.category}
-                                </span>
-                              </div>
-
-                              {/* Colors + Specs detected from image */}
-                              {(colorChips.length > 0 || aiSpecs.length > 0) && (
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  {colorChips.map((c) => (
-                                    <span
-                                      key={c}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40 text-[11px] text-on-surface"
-                                    >
-                                      <span
-                                        className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
-                                        style={{
-                                          backgroundColor: resolveColorHex(c),
-                                        }}
-                                      />
-                                      <span>{c}</span>
-                                    </span>
-                                  ))}
-                                  {aiSpecs.map((spec) => (
-                                    <span
-                                      key={spec}
-                                      className="px-2 py-0.5 rounded-md bg-surface-container-low text-on-surface-variant text-[11px]"
-                                    >
-                                      {spec}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Only Missing / Not-in-Photo Fields + Stock/Cost */}
-                            <div
-                              className={`rounded-lg border p-2 flex flex-col gap-1.5 ${
-                                missingSku || missingPrice || missingSize || missingColors
-                                  ? "bg-amber-50/70 border-amber-300/70"
-                                  : "bg-surface-container-low/70 border-outline-variant/40"
+                        {/* Essential Row 1: SKU, Sell Price, Stock, Cost (Owner) */}
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+                          <div className={isOwner ? "sm:col-span-3" : "sm:col-span-4"}>
+                            <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                              รหัสสินค้า (SKU)
+                            </label>
+                            <input
+                              type="text"
+                              value={draft.sku}
+                              maxLength={64}
+                              placeholder="เช่น 3085"
+                              onChange={(e) =>
+                                handleUpdateDraft(draft.id, {
+                                  sku: e.target.value,
+                                })
+                              }
+                              className={`w-full h-9 px-2.5 rounded-lg border text-[12.5px] font-mono text-on-surface focus:outline-none focus:border-primary ${
+                                isDupSku
+                                  ? "bg-amber-50 border-amber-400"
+                                  : "bg-surface-container-low border-outline-variant/55"
                               }`}
-                            >
-                              <span
-                                className={`text-[10.5px] font-bold flex items-center gap-1 ${
-                                  missingSku || missingPrice || missingSize || missingColors
-                                    ? "text-amber-900"
-                                    : "text-on-surface-variant"
+                            />
+                          </div>
+                          <div className={isOwner ? "sm:col-span-3" : "sm:col-span-4"}>
+                            <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                              ราคาขาย (฿)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={draft.sellPrice}
+                              placeholder="เช่น 290"
+                              onChange={(e) =>
+                                handleUpdateDraft(draft.id, {
+                                  sellPrice: e.target.value,
+                                })
+                              }
+                              className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/55 text-[12.5px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary"
+                            />
+                          </div>
+                          <div className={isOwner ? "sm:col-span-3" : "sm:col-span-4"}>
+                            <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                              จำนวน (ใบ)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={draft.stock}
+                              onChange={(e) =>
+                                handleUpdateDraft(draft.id, {
+                                  stock: e.target.value,
+                                })
+                              }
+                              className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/55 text-[12.5px] font-bold text-secondary tabular-nums focus:outline-none focus:border-primary"
+                            />
+                          </div>
+                          {isOwner && (
+                            <div className="sm:col-span-3">
+                              <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                                ต้นทุน (฿)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={draft.cost}
+                                placeholder="ไม่ระบุ"
+                                onChange={(e) =>
+                                  handleUpdateDraft(draft.id, {
+                                    cost: e.target.value,
+                                  })
+                                }
+                                className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/55 text-[12.5px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Essential Row 2: Size + Colors */}
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-4">
+                            <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                              ขนาด / ไซส์
+                            </label>
+                            <input
+                              type="text"
+                              value={draft.size}
+                              maxLength={100}
+                              placeholder="เช่น 25×18 ซม. / 8 นิ้ว"
+                              onChange={(e) =>
+                                handleUpdateDraft(draft.id, {
+                                  size: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/55 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                            />
+                          </div>
+                          <div className="sm:col-span-8">
+                            <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                              สีสินค้า (พิมพ์คั่นด้วย , หรือแตะเลือกด้านล่าง)
+                            </label>
+                            <input
+                              type="text"
+                              value={draft.colorsText}
+                              placeholder="เช่น ดำ, ครีม, น้ำตาล"
+                              onChange={(e) =>
+                                handleUpdateDraft(draft.id, {
+                                  colorsText: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/55 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Quick Color Chips */}
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {PRESET_COLORS.slice(0, 10).map((preset) => {
+                            const selected = activeColors.some(
+                              (c) =>
+                                c.toLowerCase() === preset.name.toLowerCase()
+                            );
+                            return (
+                              <button
+                                key={preset.name}
+                                type="button"
+                                onClick={() =>
+                                  handleTogglePresetColor(draft, preset.name)
+                                }
+                                className={`h-6 px-2 rounded-full text-[10.5px] font-medium border inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                  selected
+                                    ? "bg-primary text-on-primary border-primary"
+                                    : "bg-surface-container-low text-on-surface-variant border-outline-variant/45 hover:border-primary/50"
                                 }`}
                               >
-                                <span className="material-symbols-outlined text-[13px]">
-                                  edit
-                                </span>
-                                <span>
-                                  {missingSku || missingPrice || missingSize || missingColors
-                                    ? "ส่วนที่ไม่มีในรูป (กรอกเพิ่มเติมได้ · เว้นว่างได้)"
-                                    : "กำหนดจำนวนสต็อก / ต้นทุนเพิ่มเติม"}
-                                </span>
-                              </span>
-                              <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
-                                {missingSku && (
-                                  <div className="sm:col-span-3">
-                                    <label className="block text-[10px] font-semibold text-amber-950 mb-0.5">
-                                      รหัสสินค้า (SKU)
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={draft.sku}
-                                      maxLength={64}
-                                      placeholder="ไม่พบในรูป"
-                                      onChange={(e) =>
-                                        handleUpdateDraft(draft.id, {
-                                          sku: e.target.value,
-                                        })
-                                      }
-                                      className={`w-full h-8 px-2 rounded-lg bg-white border text-[12px] font-mono text-on-surface focus:outline-none focus:border-primary ${
-                                        isDupSku
-                                          ? "border-amber-500"
-                                          : "border-amber-300"
-                                      }`}
-                                    />
-                                  </div>
-                                )}
-                                {missingPrice && (
-                                  <div className="sm:col-span-3">
-                                    <label className="block text-[10px] font-semibold text-amber-950 mb-0.5">
-                                      ราคาขาย (฿)
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="1"
-                                      value={draft.sellPrice}
-                                      placeholder="กรอกราคาขาย"
-                                      onChange={(e) =>
-                                        handleUpdateDraft(draft.id, {
-                                          sellPrice: e.target.value,
-                                        })
-                                      }
-                                      className="w-full h-8 px-2 rounded-lg bg-white border border-amber-300 text-[12px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary"
-                                    />
-                                  </div>
-                                )}
-                                {missingSize && (
-                                  <div className="sm:col-span-3">
-                                    <label className="block text-[10px] font-semibold text-amber-950 mb-0.5">
-                                      ขนาด / ไซส์
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={draft.size}
-                                      maxLength={100}
-                                      placeholder="เช่น 25×18 ซม. / ไซส์ M"
-                                      onChange={(e) =>
-                                        handleUpdateDraft(draft.id, {
-                                          size: e.target.value,
-                                        })
-                                      }
-                                      className="w-full h-8 px-2 rounded-lg bg-white border border-amber-300 text-[12px] text-on-surface focus:outline-none focus:border-primary"
-                                    />
-                                  </div>
-                                )}
-                                {missingColors && (
-                                  <div className="sm:col-span-3">
-                                    <label className="block text-[10px] font-semibold text-amber-950 mb-0.5">
-                                      สีสินค้า
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={draft.colorsText}
-                                      placeholder="เช่น ดำ, ครีม"
-                                      onChange={(e) =>
-                                        handleUpdateDraft(draft.id, {
-                                          colorsText: e.target.value,
-                                        })
-                                      }
-                                      className="w-full h-8 px-2 rounded-lg bg-white border border-amber-300 text-[12px] text-on-surface focus:outline-none focus:border-primary"
-                                    />
-                                  </div>
-                                )}
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[10px] font-semibold text-amber-950 mb-0.5">
-                                    จำนวน (ใบ)
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={draft.stock}
-                                    onChange={(e) =>
-                                      handleUpdateDraft(draft.id, {
-                                        stock: e.target.value,
-                                      })
-                                    }
-                                    className="w-full h-8 px-2 rounded-lg bg-white border border-amber-300/80 text-[12px] font-bold text-secondary tabular-nums focus:outline-none focus:border-primary"
-                                  />
-                                </div>
-                                {isOwner && (
-                                  <div className="sm:col-span-2">
-                                    <label className="block text-[10px] font-semibold text-amber-950 mb-0.5">
-                                      ต้นทุน (฿)
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.01"
-                                      value={draft.cost}
-                                      placeholder="ไม่ระบุ"
-                                      onChange={(e) =>
-                                        handleUpdateDraft(draft.id, {
-                                          cost: e.target.value,
-                                        })
-                                      }
-                                      className="w-full h-8 px-2 rounded-lg bg-white border border-amber-300/80 text-[12px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
-                                    />
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          </>
-                        )}
-
-                        {/* FULL EDITABLE VIEW (Only when user taps "แก้ไขทั้งหมด") */}
-                        {draft.expanded && !isBusy && (
-                          <div className="flex flex-col gap-2 pt-1 border-t border-outline-variant/30">
-                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                              <div className="sm:col-span-3">
-                                <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  รหัสสินค้า (SKU)
-                                </label>
-                                <input
-                                  type="text"
-                                  value={draft.sku}
-                                  maxLength={64}
-                                  placeholder="สร้างอัตโนมัติถ้าว่าง"
-                                  onChange={(e) =>
-                                    handleUpdateDraft(draft.id, {
-                                      sku: e.target.value,
-                                    })
-                                  }
-                                  className={`w-full h-8 px-2 rounded-lg border text-[12px] font-mono text-on-surface focus:outline-none focus:border-primary ${
-                                    isDupSku
-                                      ? "bg-amber-50 border-amber-400"
-                                      : "bg-surface-container-low border-outline-variant/50"
-                                  }`}
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                                  style={{ backgroundColor: preset.hex }}
                                 />
-                              </div>
-                              <div className="sm:col-span-5">
+                                <span>{preset.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Optional Extra Details */}
+                        {draft.showExtra && (
+                          <div className="pt-2 border-t border-outline-variant/30 flex flex-col gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
                                 <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  ชื่อสินค้า
+                                  ชื่อสินค้า (แก้เองได้ · ปกติใช้ หมวดหมู่ + รหัส)
                                 </label>
                                 <input
                                   type="text"
                                   value={draft.name}
                                   maxLength={140}
-                                  placeholder="ชื่อสินค้า"
                                   onChange={(e) =>
                                     handleUpdateDraft(draft.id, {
                                       name: e.target.value,
                                     })
                                   }
-                                  className="w-full h-8 px-2 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                                  className="w-full h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
                                 />
                               </div>
-                              <div className="sm:col-span-4">
+                              <div>
                                 <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  หมวดหมู่
+                                  หมวดหมู่เฉพาะรายการนี้
                                 </label>
                                 <select
                                   value={draft.category}
@@ -1213,7 +1002,7 @@ export function TempBatchPhotoImportModal({
                                       category: e.target.value,
                                     })
                                   }
-                                  className="w-full h-8 px-2 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                                  className="w-full h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
                                 >
                                   {!categories.includes(draft.category) &&
                                     draft.category && (
@@ -1229,134 +1018,39 @@ export function TempBatchPhotoImportModal({
                                 </select>
                               </div>
                             </div>
-
-                            <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
-                              <div className="sm:col-span-2">
-                                <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  จำนวน (ใบ)
-                                </label>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  value={draft.stock}
-                                  onChange={(e) =>
-                                    handleUpdateDraft(draft.id, {
-                                      stock: e.target.value,
-                                    })
-                                  }
-                                  className="w-full h-8 px-2 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] font-bold text-secondary tabular-nums focus:outline-none focus:border-primary"
-                                />
-                              </div>
-                              <div className="sm:col-span-3">
-                                <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  ราคาขาย (฿)
-                                </label>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="1"
-                                  value={draft.sellPrice}
-                                  placeholder="กรอกราคาขาย"
-                                  onChange={(e) =>
-                                    handleUpdateDraft(draft.id, {
-                                      sellPrice: e.target.value,
-                                    })
-                                  }
-                                  className="w-full h-8 px-2 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary"
-                                />
-                              </div>
-                              {isOwner && (
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                    ต้นทุน (฿)
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="0.01"
-                                    value={draft.cost}
-                                    placeholder="ไม่ระบุ"
-                                    onChange={(e) =>
-                                      handleUpdateDraft(draft.id, {
-                                        cost: e.target.value,
-                                      })
-                                    }
-                                    className="w-full h-8 px-2 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface tabular-nums focus:outline-none focus:border-primary"
-                                  />
-                                </div>
-                              )}
-                              <div
-                                className={
-                                  isOwner
-                                    ? "col-span-2 sm:col-span-5"
-                                    : "col-span-2 sm:col-span-7"
-                                }
-                              >
-                                <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  สีที่พบ (คั่นด้วย ,)
-                                </label>
-                                <input
-                                  type="text"
-                                  value={draft.colorsText}
-                                  placeholder="เช่น ดำ, ครีม, น้ำตาล"
-                                  onChange={(e) =>
-                                    handleUpdateDraft(draft.id, {
-                                      colorsText: e.target.value,
-                                    })
-                                  }
-                                  className="w-full h-8 px-2 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
-                                />
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                              <input
-                                type="text"
-                                value={draft.size}
-                                placeholder="ขนาด"
-                                aria-label="ขนาดสินค้า"
-                                onChange={(e) =>
-                                  handleUpdateDraft(draft.id, {
-                                    size: e.target.value,
-                                  })
-                                }
-                                className="h-7 px-2 rounded-md bg-surface-container-low/70 border border-outline-variant/40 text-[11px] text-on-surface focus:outline-none focus:border-primary"
-                              />
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <input
                                 type="text"
                                 value={draft.material}
-                                placeholder="วัสดุ/ผ้า"
-                                aria-label="วัสดุสินค้า"
+                                placeholder="วัสดุ/ผ้า เช่น หนัง PU"
                                 onChange={(e) =>
                                   handleUpdateDraft(draft.id, {
                                     material: e.target.value,
                                   })
                                 }
-                                className="h-7 px-2 rounded-md bg-surface-container-low/70 border border-outline-variant/40 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                                className="h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[11.5px] text-on-surface focus:outline-none focus:border-primary"
                               />
                               <input
                                 type="text"
                                 value={draft.usageStyle}
-                                placeholder="รูปแบบใช้งาน"
-                                aria-label="รูปแบบใช้งาน"
+                                placeholder="รูปแบบใช้งาน เช่น สะพายข้าง"
                                 onChange={(e) =>
                                   handleUpdateDraft(draft.id, {
                                     usageStyle: e.target.value,
                                   })
                                 }
-                                className="h-7 px-2 rounded-md bg-surface-container-low/70 border border-outline-variant/40 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                                className="h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[11.5px] text-on-surface focus:outline-none focus:border-primary"
                               />
                               <input
                                 type="text"
                                 value={draft.targetGender}
-                                placeholder="กลุ่มผู้ใช้/เพศ"
-                                aria-label="กลุ่มผู้ใช้"
+                                placeholder="กลุ่มผู้ใช้ เช่น ผู้หญิง"
                                 onChange={(e) =>
                                   handleUpdateDraft(draft.id, {
                                     targetGender: e.target.value,
                                   })
                                 }
-                                className="h-7 px-2 rounded-md bg-surface-container-low/70 border border-outline-variant/40 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                                className="h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[11.5px] text-on-surface focus:outline-none focus:border-primary"
                               />
                             </div>
                           </div>
@@ -1387,7 +1081,7 @@ export function TempBatchPhotoImportModal({
             </button>
             <button
               type="button"
-              disabled={isAnalyzingBatch || stats.selectedReady === 0}
+              disabled={isUploadingBatch || stats.selectedReady === 0}
               onClick={handleSaveSelected}
               className="h-10 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -1401,6 +1095,36 @@ export function TempBatchPhotoImportModal({
           </div>
         </div>
       </div>
+
+      {/* Tap-to-Zoom Photo Lightbox so user can read No.xxx, price, size & colors easily */}
+      {zoomedPreviewUrl && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoomedPreviewUrl(null);
+          }}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setZoomedPreviewUrl(null);
+            }}
+            aria-label="ปิดภาพขยาย"
+            className="absolute top-4 right-4 h-10 px-3 rounded-xl bg-white/95 text-on-surface text-[13px] font-bold inline-flex items-center gap-1 shadow-md cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span>ปิด</span>
+          </button>
+          <img
+            src={zoomedPreviewUrl}
+            alt="ภาพขยายสินค้า"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[88vh] object-contain rounded-xl shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }

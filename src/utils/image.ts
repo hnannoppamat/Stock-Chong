@@ -372,7 +372,7 @@ async function renderSourceAtDimension(
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "medium";
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, 0, 0, width, height);
 
     return await canvasToJpegBlob(canvas, quality);
@@ -521,10 +521,12 @@ async function decodeAndCompressBlob(
 async function prepareJpegForUpload(
   file: File,
   maxDimension = TARGET_MAX_DIMENSION,
-  quality = TARGET_JPEG_QUALITY
+  quality = TARGET_JPEG_QUALITY,
+  allowHighRes = false
 ): Promise<Blob> {
-  const safeMaxDim = Math.min(maxDimension, TARGET_MAX_DIMENSION);
-  const safeQuality = Math.min(0.9, Math.max(0.4, quality));
+  const cap = allowHighRes ? 2400 : TARGET_MAX_DIMENSION;
+  const safeMaxDim = Math.min(Math.max(320, maxDimension), cap);
+  const safeQuality = Math.min(0.95, Math.max(0.4, quality));
   const heicDetected = await isHeicOrHeifBlob(file);
 
   // Try native browser decode first (iOS Safari decodes HEIC directly onto Canvas -> JPEG)
@@ -658,7 +660,13 @@ export async function compressPhotoToDataUrl(
   maxDimension = TARGET_MAX_DIMENSION,
   quality = TARGET_JPEG_QUALITY
 ): Promise<string> {
-  const blob = await prepareJpegForUpload(file, maxDimension, quality);
+  const allowHighRes = maxDimension > TARGET_MAX_DIMENSION;
+  const blob = await prepareJpegForUpload(
+    file,
+    maxDimension,
+    quality,
+    allowHighRes
+  );
   return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {

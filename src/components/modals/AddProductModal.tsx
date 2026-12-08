@@ -563,7 +563,7 @@ export function AddProductModal({
             </div>
           )}
 
-          {/* [TEMPORARY] Multi-photo AI product importer — easy to remove later */}
+          {/* [TEMPORARY] Multi-photo product importer — easy to remove later */}
           {onSwitchToTempBatchPhoto && (
             <button
               type="button"
@@ -579,14 +579,14 @@ export function AddProductModal({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[12.5px] font-bold text-primary">
-                      อัปโหลดหลายรูปให้ AI วิเคราะห์ข้อมูล
+                      อัปโหลดหลายรูปเพื่อเพิ่มสินค้า
                     </span>
                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300/80">
                       ชั่วคราว
                     </span>
                   </div>
                   <p className="text-[11px] text-on-surface-variant truncate">
-                    เลือกรูปสินค้าหลายรูปพร้อมกัน ระบบวิเคราะห์และกรอกข้อมูลให้อัตโนมัติ
+                    เลือกรูปสินค้าหลายรูปพร้อมกันตามหมวดหมู่ แล้วคีย์ข้อมูลบันทึกเข้าคลังทีเดียว
                   </p>
                 </div>
               </div>

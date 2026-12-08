@@ -2323,7 +2323,7 @@ function DenewStockApp() {
     setProducts((prev) => [...createdList, ...prev]);
     setShowTempBatchPhotoModal(false);
     showToast(
-      `เพิ่มสินค้าเข้าคลังแล้ว ${createdList.length} รายการ (วิเคราะห์จากรูปภาพ)`,
+      `เพิ่มสินค้าเข้าคลังแล้ว ${createdList.length} รายการ (จากการอัปโหลดหลายรูป)`,
       "add_box"
     );
   };
@@ -5877,7 +5877,7 @@ function DenewStockApp() {
         />
       )}
 
-      {/* [TEMPORARY] Multi-photo AI product importer — remove when done importing */}
+      {/* [TEMPORARY] Multi-photo product importer — remove when done importing */}
       {showTempBatchPhotoModal && (
         <TempBatchPhotoImportModal
           role={role}
@@ -5885,9 +5885,6 @@ function DenewStockApp() {
           categories={categories}
           staffNames={activeStaffNames}
           onAddCategory={handleAddCategory}
-          onGetAuthToken={async () =>
-            cloudUser ? await cloudUser.getIdToken() : null
-          }
           onSaveBatch={handleAddProductsBatch}
           onClose={() => setShowTempBatchPhotoModal(false)}
         />
