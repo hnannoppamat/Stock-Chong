@@ -60,7 +60,6 @@ export const Header = memo(function Header({
   onSelectLowStockProduct,
   onMarkProductWaitingRestock,
   onMarkProductNoRestock,
-  onDeleteLowStockProduct,
   notifications,
   onMarkAllRead,
   onDeleteNotification,
@@ -88,28 +87,23 @@ export const Header = memo(function Header({
 }: HeaderProps) {
   const [openNoti, setOpenNoti] = useState(false);
   const [openAccount, setOpenAccount] = useState(false);
-  const [confirmDeleteLowId, setConfirmDeleteLowId] = useState<string | null>(
-    null
-  );
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const noRestockLowProducts = lowStockProducts.filter(
-    (p) => p.restockStatus === "no_restock"
+  const activeLowStockProducts = lowStockProducts.filter(
+    (p) => p.restockStatus !== "no_restock"
   );
-  const undecidedLowStockProducts = lowStockProducts.filter(
-    (p) =>
-      p.restockStatus !== "waiting_restock" && p.restockStatus !== "no_restock"
+  const undecidedLowStockProducts = activeLowStockProducts.filter(
+    (p) => p.restockStatus !== "waiting_restock"
+  );
+  const waitingLowStockProducts = activeLowStockProducts.filter(
+    (p) => p.restockStatus === "waiting_restock"
   );
   const sortedLowStockProducts = [
-    ...noRestockLowProducts,
     ...undecidedLowStockProducts,
-    ...lowStockProducts.filter((p) => p.restockStatus === "waiting_restock"),
+    ...waitingLowStockProducts,
   ];
-  const totalAlertCount =
-    unreadCount +
-    undecidedLowStockProducts.length +
-    noRestockLowProducts.length;
+  const totalAlertCount = unreadCount + sortedLowStockProducts.length;
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
@@ -659,7 +653,7 @@ export const Header = memo(function Header({
                 </div>
               )}
 
-              {/* Low-Stock Owner Decision & Storage-Cleanup Reminder Section inside Notification Bell */}
+              {/* Low-Stock Owner Decision Section inside Notification Bell */}
               {sortedLowStockProducts.length > 0 && (
                 <div className="mt-2 pb-2 border-b border-surface-container flex flex-col gap-1.5">
                   <div className="flex items-center justify-between px-1">
@@ -669,12 +663,8 @@ export const Header = memo(function Header({
                       </span>
                       <span>
                         {role === "owner"
-                          ? `สินค้าใกล้หมด (${undecidedLowStockProducts.length} รอเลือก${
-                              noRestockLowProducts.length > 0
-                                ? ` · ${noRestockLowProducts.length} แนะนำลบ`
-                                : ""
-                            })`
-                          : `สินค้าต่ำกว่าเกณฑ์ (${sortedLowStockProducts.length} รายการ)`}
+                          ? `สินค้าใกล้หมด (${sortedLowStockProducts.length} รายการ)`
+                          : `สินค้าใกล้หมด (${sortedLowStockProducts.length} รายการ)`}
                       </span>
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
@@ -690,20 +680,21 @@ export const Header = memo(function Header({
                       </button>
                     </div>
                   </div>
+                  {role === "owner" && (
+                    <p className="text-[10.5px] text-on-surface-variant px-1">
+                      รับสินค้ารุ่นนี้เข้าคลังเพิ่มหรือไม่? (รับเพิ่ม = แจ้งเตือนต่อ · ไม่รับเพิ่ม = หยุดแจ้งจนกว่าสินค้าจะหมด)
+                    </p>
+                  )}
                   <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto">
                     {sortedLowStockProducts.map((prod) => {
                       const isWaiting = prod.restockStatus === "waiting_restock";
-                      const isNoRestock = prod.restockStatus === "no_restock";
-                      const isConfirmDel = confirmDeleteLowId === prod.id;
                       return (
                         <div
                           key={prod.id}
                           className={`p-2 rounded-lg border flex flex-col gap-1.5 ${
-                            isNoRestock
-                              ? "bg-[#fef2f2] border-error/35"
-                              : isWaiting
-                                ? "bg-surface-container-low/80 border-outline-variant/40"
-                                : "bg-tertiary-fixed/65 border-secondary/25"
+                            isWaiting
+                              ? "bg-[#f0f7ff]/80 border-[#93c5fd]"
+                              : "bg-tertiary-fixed/65 border-secondary/25"
                           }`}
                         >
                           <button
@@ -722,15 +713,14 @@ export const Header = memo(function Header({
                                 {prod.sku} ·{" "}
                                 {prod.stock <= 0 ? (
                                   <span className="font-bold text-error">
-                                    หมดสต็อก
+                                    สินค้าหมด
                                   </span>
                                 ) : (
                                   <>
                                     เหลือ {prod.stock} / ขั้นต่ำ {prod.lowThreshold} ชิ้น
                                   </>
                                 )}
-                                {isWaiting ? " · รอเติมสต็อก" : ""}
-                                {isNoRestock ? " · ไม่เติม (มาแค่รอบเดียว)" : ""}
+                                {isWaiting ? " · รับเพิ่ม (แจ้งเตือนต่อ)" : ""}
                               </p>
                             </div>
                             <span className="text-[11px] font-bold text-primary shrink-0">
@@ -738,77 +728,24 @@ export const Header = memo(function Header({
                             </span>
                           </button>
 
-                          {isNoRestock && role === "owner" && (
-                            <p className="text-[10.5px] font-semibold text-error leading-snug bg-white/80 rounded-md px-2 py-1 border border-error/20">
-                              แจ้งเตือน: แนะนำลบสินค้านี้ออกจากคลังสินค้า เพื่อไม่กินพื้นที่ข้อมูลเยอะไป
-                            </p>
-                          )}
-
                           {role === "owner" && (
                             <div className="flex items-center gap-1.5 pt-1 border-t border-black/5">
-                              {isNoRestock ? (
-                                isConfirmDel ? (
-                                  <>
-                                    <span className="text-[10.5px] font-semibold text-error flex-1 truncate">
-                                      ยืนยันลบออกจากคลัง?
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setConfirmDeleteLowId(null);
-                                        onDeleteLowStockProduct?.(prod.id);
-                                      }}
-                                      className="h-7 px-2.5 rounded-md bg-error text-on-error text-[11px] font-bold cursor-pointer shrink-0"
-                                    >
-                                      ยืนยันลบ
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteLowId(null)}
-                                      className="h-7 px-2 rounded-md bg-surface-container text-on-surface-variant text-[11px] font-semibold cursor-pointer shrink-0"
-                                    >
-                                      ยกเลิก
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteLowId(prod.id)}
-                                      className="h-7 px-2.5 rounded-md bg-error hover:bg-error/90 text-on-error text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center cursor-pointer transition-colors"
-                                    >
-                                      <span className="material-symbols-outlined text-[14px]">
-                                        delete_outline
-                                      </span>
-                                      <span>ลบออกจากคลัง</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onMarkProductWaitingRestock?.(prod.id)
-                                      }
-                                      className="h-7 px-2 rounded-md bg-white hover:bg-[#ebf6ff] border border-outline-variant/60 text-on-surface-variant text-[10.5px] font-semibold cursor-pointer shrink-0"
-                                    >
-                                      เปลี่ยนเป็นรอเติม
-                                    </button>
-                                  </>
-                                )
-                              ) : isWaiting ? (
+                              {isWaiting ? (
                                 <>
-                                  <span className="h-7 px-2.5 rounded-md bg-[#ebf6ff] border border-[#a8d4ff] text-[#144a8c] text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center">
+                                  <span className="h-7 px-2.5 rounded-md bg-[#144a8c] text-white text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center">
                                     <span className="material-symbols-outlined text-[14px]">
-                                      schedule
+                                      notifications_active
                                     </span>
-                                    <span>รอเติมแล้ว</span>
+                                    <span>รับเพิ่ม · แจ้งเตือนต่อ</span>
                                   </span>
                                   <button
                                     type="button"
                                     onClick={() =>
                                       onMarkProductNoRestock?.(prod.id)
                                     }
-                                    className="h-7 px-2.5 rounded-md bg-white hover:bg-error-container/50 border border-error/35 text-error text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                                    className="h-7 px-2.5 rounded-md bg-white hover:bg-surface-container border border-outline-variant/60 text-on-surface-variant text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
                                   >
-                                    <span>ไม่เติม</span>
+                                    <span>ไม่รับเพิ่ม</span>
                                   </button>
                                 </>
                               ) : (
@@ -821,21 +758,21 @@ export const Header = memo(function Header({
                                     className="h-7 px-2.5 rounded-md bg-white hover:bg-[#ebf6ff] border border-[#7fbfff] text-[#144a8c] text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center cursor-pointer transition-colors"
                                   >
                                     <span className="material-symbols-outlined text-[14px]">
-                                      schedule
+                                      notifications_active
                                     </span>
-                                    <span>รอเติม</span>
+                                    <span>รับเพิ่ม</span>
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() =>
                                       onMarkProductNoRestock?.(prod.id)
                                     }
-                                    className="h-7 px-2.5 rounded-md bg-white hover:bg-error-container/50 border border-error/40 text-error text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center cursor-pointer transition-colors"
+                                    className="h-7 px-2.5 rounded-md bg-white hover:bg-surface-container border border-outline-variant/60 text-on-surface-variant text-[11px] font-bold inline-flex items-center gap-1 flex-1 justify-center cursor-pointer transition-colors"
                                   >
                                     <span className="material-symbols-outlined text-[14px]">
-                                      block
+                                      notifications_off
                                     </span>
-                                    <span>ไม่เติม</span>
+                                    <span>ไม่รับเพิ่ม</span>
                                   </button>
                                 </>
                               )}

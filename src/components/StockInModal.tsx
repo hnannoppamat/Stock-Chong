@@ -1,6 +1,8 @@
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { AccountingPaymentMethod, ProductItem, RoleMode } from "../types";
+import { parseSupplierBillImage } from "../utils/billImageParser";
 import { uploadPhoto } from "../utils/image";
+import { DuplicateSkuPickerModal } from "./modals/DuplicateSkuPickerModal";
 
 export interface StockInItemInput {
   sku: string;
@@ -12,6 +14,10 @@ export interface StockInItemInput {
   /** Undefined when hidden in staff mode or left blank so existing product cost is preserved */
   unitCostThb?: number;
   sellPriceThb: number;
+  /** Explicit existing product ID chosen from Duplicate SKU picker */
+  targetProductId?: string;
+  /** True if user explicitly chose to create a separate new product despite matching SKU */
+  forceCreateNew?: boolean;
 }
 
 export interface StockInBatchPayload {
@@ -25,10 +31,11 @@ export interface StockInBatchPayload {
 
 interface StockInModalProps {
   role: RoleMode;
-  initialMode?: "single" | "quick_paste";
+  initialMode?: "single" | "quick_paste" | "ai_bill";
   products: ProductItem[];
   categories: string[];
   staffNames?: string[];
+  onGetAuthToken?: () => Promise<string | null>;
   onSubmitBatch: (payload: StockInBatchPayload) => void;
   onNotify?: (msg: string, icon?: string) => void;
   onClose: () => void;
@@ -286,6 +293,38 @@ function extractNaturalColorCounts(text: string): {
   return { pairs, prefixName: "" };
 }
 
+const INITIAL_BULK_ROWS = 5;
+const MAX_BULK_ROWS = 50;
+
+interface BulkTableRow {
+  id: string;
+  category: string;
+  sku: string;
+  name: string;
+  colorName: string;
+  colorHex: string;
+  quantity: string;
+  sellPrice: string;
+  unitCost: string;
+  targetProductId?: string;
+  forceCreateNew?: boolean;
+  fromAiBill?: boolean;
+}
+
+function createEmptyBulkRow(seq: number): BulkTableRow {
+  return {
+    id: `bulk-row-${Date.now()}-${seq}-${Math.random().toString(36).slice(2, 6)}`,
+    category: "",
+    sku: "",
+    name: "",
+    colorName: "",
+    colorHex: "",
+    quantity: "",
+    sellPrice: "",
+    unitCost: "",
+  };
+}
+
 interface ParsedPasteRow {
   rowKey: string;
   lineNumber: number;
@@ -307,12 +346,15 @@ export function StockInModal({
   products,
   categories,
   staffNames = [],
+  onGetAuthToken,
   onSubmitBatch,
   onNotify,
   onClose,
 }: StockInModalProps) {
   const isOwner = role === "owner";
-  const [mode, setMode] = useState<"single" | "quick_paste">(initialMode);
+  const [mode, setMode] = useState<"single" | "quick_paste">(
+    initialMode === "single" ? "single" : "quick_paste"
+  );
 
   // Shared bill header fields
   const [addedByInput, setAddedByInput] = useState<string>("");
@@ -325,9 +367,40 @@ export function StockInModal({
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [showPasteBillOptions, setShowPasteBillOptions] = useState(false);
 
+  // Owner-only AI Bill Scanner state
+  const [showAiBillPanel, setShowAiBillPanel] = useState<boolean>(
+    isOwner && initialMode === "ai_bill"
+  );
+  const [isScanningAiBill, setIsScanningAiBill] = useState(false);
+  const [aiBillError, setAiBillError] = useState<string | null>(null);
+  const [aiBillResultMeta, setAiBillResultMeta] = useState<{
+    itemCount: number;
+    supplierName?: string;
+    missingOnBill: string[];
+  } | null>(null);
+
+  // Duplicate SKU Picker modal state
+  const [duplicatePickerTarget, setDuplicatePickerTarget] = useState<
+    | {
+        kind: "single";
+        sku: string;
+        candidates: ProductItem[];
+      }
+    | {
+        kind: "bulk";
+        rowId: string;
+        rowNumber: number;
+        sku: string;
+        candidates: ProductItem[];
+      }
+    | null
+  >(null);
+
   const addedByInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const aiBillFileInputRef = useRef<HTMLInputElement | null>(null);
+  const aiBillCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   // Combined category options (existing + suggested presets)
   const categoryOptions = useMemo(() => {
@@ -335,20 +408,36 @@ export function StockInModal({
     return Array.from(set);
   }, [categories]);
 
-  // Existing product SKU map
-  const productBySku = useMemo(() => {
-    const map = new Map<string, ProductItem>();
+  // Existing product SKU maps (both all-matches list & quick lookup by ID)
+  const { productBySku, productsBySku, productById } = useMemo(() => {
+    const firstMap = new Map<string, ProductItem>();
+    const listMap = new Map<string, ProductItem[]>();
+    const idMap = new Map<string, ProductItem>();
     products.forEach((p) => {
+      idMap.set(p.id, p);
       const key = normalizeSku(p.sku);
-      if (key && !map.has(key)) {
-        map.set(key, p);
+      if (key) {
+        if (!firstMap.has(key)) {
+          firstMap.set(key, p);
+        }
+        const existingList = listMap.get(key) ?? [];
+        existingList.push(p);
+        listMap.set(key, existingList);
       }
     });
-    return map;
+    return {
+      productBySku: firstMap,
+      productsBySku: listMap,
+      productById: idMap,
+    };
   }, [products]);
 
   // --- Tab 1: Single Stock-In Form state ---
   const [skuInput, setSkuInput] = useState("");
+  const [selectedSingleProductId, setSelectedSingleProductId] = useState<
+    string | undefined
+  >(undefined);
+  const [forceSingleCreateNew, setForceSingleCreateNew] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [categoryInput, setCategoryInput] = useState(
     categoryOptions[0] || "กระเป๋าแฟชั่น"
@@ -360,26 +449,55 @@ export function StockInModal({
   const [sellPriceInput, setSellPriceInput] = useState("");
   const [singleError, setSingleError] = useState<string | null>(null);
 
-  const matchedSingleProduct = useMemo(() => {
+  const singleSkuCandidates = useMemo(() => {
     const key = normalizeSku(skuInput);
-    if (!key) return undefined;
-    return productBySku.get(key);
-  }, [skuInput, productBySku]);
+    if (!key) return [];
+    return productsBySku.get(key) ?? [];
+  }, [skuInput, productsBySku]);
+
+  const matchedSingleProduct = useMemo(() => {
+    if (forceSingleCreateNew) return undefined;
+    if (selectedSingleProductId) {
+      const explicit = productById.get(selectedSingleProductId);
+      if (explicit) return explicit;
+    }
+    if (singleSkuCandidates.length === 1) return singleSkuCandidates[0];
+    return undefined;
+  }, [
+    forceSingleCreateNew,
+    selectedSingleProductId,
+    productById,
+    singleSkuCandidates,
+  ]);
+
+  const applySingleProductSelection = (matched: ProductItem) => {
+    setSelectedSingleProductId(matched.id);
+    setForceSingleCreateNew(false);
+    setNameInput(matched.name);
+    setCategoryInput(matched.category);
+    setCustomCategoryInput("");
+    if (isOwner && !unitCostInput && matched.landedCostThb > 0) {
+      setUnitCostInput(String(matched.landedCostThb));
+    }
+    if (matched.sellPriceThb > 0) {
+      setSellPriceInput(String(matched.sellPriceThb));
+    }
+  };
 
   const handleSkuChange = (nextSku: string) => {
     setSkuInput(nextSku);
     setSingleError(null);
-    const matched = productBySku.get(normalizeSku(nextSku));
-    if (matched) {
-      setNameInput(matched.name);
-      setCategoryInput(matched.category);
-      setCustomCategoryInput("");
-      if (isOwner && !unitCostInput && matched.landedCostThb > 0) {
-        setUnitCostInput(String(matched.landedCostThb));
-      }
-      if (matched.sellPriceThb > 0) {
-        setSellPriceInput(String(matched.sellPriceThb));
-      }
+    setSelectedSingleProductId(undefined);
+    setForceSingleCreateNew(false);
+    const candidates = productsBySku.get(normalizeSku(nextSku)) ?? [];
+    if (candidates.length === 1) {
+      applySingleProductSelection(candidates[0]);
+    } else if (candidates.length >= 2) {
+      setDuplicatePickerTarget({
+        kind: "single",
+        sku: nextSku.trim(),
+        candidates,
+      });
     }
   };
 
@@ -387,29 +505,22 @@ export function StockInModal({
   const singleUnitCost = isOwner ? Math.max(0, Number(unitCostInput) || 0) : 0;
   const singleTotalCost = singleQty * singleUnitCost;
 
-  // --- Tab 2: Quick Paste state (ประเภท, รหัส, ชื่อสินค้า+รหัส, สี, จำนวน(ใบ), ราคาขาย [+ optional ราคาทุน for owner]) ---
+  // --- Tab 2: Numbered Bulk Table (5 initial rows, expandable up to 50 max) + Smart Multi-Line Paste ---
+  const bulkRowSeqRef = useRef(INITIAL_BULK_ROWS);
+  const [bulkRows, setBulkRows] = useState<BulkTableRow[]>(() =>
+    Array.from({ length: INITIAL_BULK_ROWS }, (_, i) =>
+      createEmptyBulkRow(i + 1)
+    )
+  );
   const [pasteText, setPasteText] = useState("");
-  const [pasteColorOverrides, setPasteColorOverrides] = useState<
-    Record<string, string>
-  >({});
-  const [pasteColorHexOverrides, setPasteColorHexOverrides] = useState<
-    Record<string, string>
-  >({});
-  const [pasteQtyOverrides, setPasteQtyOverrides] = useState<
-    Record<string, string>
-  >({});
-  const [pasteCostOverrides, setPasteCostOverrides] = useState<
-    Record<string, string>
-  >({});
-  const [pasteSellOverrides, setPasteSellOverrides] = useState<
-    Record<string, string>
-  >({});
+  const [showBulkPasteDrawer, setShowBulkPasteDrawer] = useState(false);
   const [pasteError, setPasteError] = useState<string | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [showPasteColorColumn, setShowPasteColorColumn] = useState(false);
 
-  const parsedPasteRows = useMemo<ParsedPasteRow[]>(() => {
-    if (!pasteText.trim()) return [];
-    const lines = pasteText.split(/\r?\n/);
+  const parseBulkText = (rawText: string): ParsedPasteRow[] => {
+    if (!rawText.trim()) return [];
+    const lines = rawText.split(/\r?\n/);
     const rows: ParsedPasteRow[] = [];
     let currentCategory = categoryOptions[0] || "กระเป๋าแฟชั่น";
 
@@ -1150,75 +1261,180 @@ export function StockInModal({
     });
 
     return rows;
-  }, [pasteText, productBySku, isOwner, categoryOptions]);
+  };
 
-  const validPasteRows = useMemo(
-    () => parsedPasteRows.filter((r) => !r.error),
-    [parsedPasteRows]
+  const isBulkRowBlank = (row: BulkTableRow): boolean =>
+    !row.category.trim() &&
+    !row.sku.trim() &&
+    !row.quantity.trim() &&
+    !row.sellPrice.trim() &&
+    !row.unitCost.trim() &&
+    !row.colorName.trim();
+
+  const evaluatedBulkRows = useMemo(() => {
+    return bulkRows.map((row, idx) => {
+      const blank = isBulkRowBlank(row);
+      const cleanSku = cleanSkuToken(row.sku);
+      const skuCandidates = cleanSku
+        ? productsBySku.get(normalizeSku(cleanSku)) ?? []
+        : [];
+      const matchedProduct = row.forceCreateNew
+        ? undefined
+        : row.targetProductId
+          ? productById.get(row.targetProductId)
+          : skuCandidates.length === 1
+            ? skuCandidates[0]
+            : undefined;
+      const needsDuplicateChoice =
+        !blank &&
+        !row.forceCreateNew &&
+        !row.targetProductId &&
+        skuCandidates.length >= 2;
+      const resolvedCategory =
+        row.category.trim() ||
+        matchedProduct?.category ||
+        "";
+      const parsedQty = parseQuantityCount(row.quantity);
+      const parsedSell =
+        row.sellPrice.trim() !== ""
+          ? parseNumericPrice(row.sellPrice)
+          : matchedProduct?.sellPriceThb ?? 0;
+      const parsedCost =
+        isOwner && row.unitCost.trim() !== ""
+          ? parseNumericPrice(row.unitCost)
+          : undefined;
+
+      let error: string | undefined;
+      if (!blank) {
+        if (!cleanSku) {
+          error = "กรุณาระบุรหัสสินค้า";
+        } else if (!resolvedCategory) {
+          error = "กรุณาระบุประเภท";
+        } else if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+          error = "กรุณาระบุจำนวน (>= 1)";
+        } else if (!Number.isFinite(parsedSell) || parsedSell < 0) {
+          error = "ราคาขายไม่ถูกต้อง";
+        } else if (
+          parsedCost !== undefined &&
+          (!Number.isFinite(parsedCost) || parsedCost < 0)
+        ) {
+          error = "ราคาทุนไม่ถูกต้อง";
+        }
+      }
+
+      const resolvedName =
+        row.name.trim() ||
+        matchedProduct?.name ||
+        (cleanSku ? `${resolvedCategory || "สินค้า"} ${cleanSku}` : "");
+
+      return {
+        row,
+        rowNumber: idx + 1,
+        blank,
+        cleanSku,
+        skuCandidates,
+        needsDuplicateChoice,
+        matchedProduct,
+        resolvedCategory,
+        resolvedName,
+        qty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 0,
+        sellPrice: Number.isFinite(parsedSell) && parsedSell >= 0 ? parsedSell : 0,
+        unitCost:
+          parsedCost !== undefined && Number.isFinite(parsedCost) && parsedCost >= 0
+            ? parsedCost
+            : undefined,
+        error,
+        isValid: !blank && !error,
+      };
+    });
+  }, [bulkRows, productsBySku, productById, isOwner]);
+
+  // Compute live checklist of fields missing after AI bill reading so Owner knows exactly what to fill in
+  const aiBillMissingChecklist = useMemo(() => {
+    if (!aiBillResultMeta) return [];
+    const missing: string[] = [];
+    if (!addedByInput.trim()) {
+      missing.push("ชื่อผู้เพิ่มสินค้า / ผู้รับของเข้า");
+    }
+    const missingSkuRows: number[] = [];
+    const missingCatRows: number[] = [];
+    const missingQtyRows: number[] = [];
+    const missingSellRows: number[] = [];
+    const missingCostRows: number[] = [];
+    const dupSkuRows: number[] = [];
+
+    evaluatedBulkRows.forEach((entry) => {
+      if (entry.blank) return;
+      if (!entry.cleanSku) missingSkuRows.push(entry.rowNumber);
+      if (!entry.resolvedCategory) missingCatRows.push(entry.rowNumber);
+      if (entry.qty <= 0) missingQtyRows.push(entry.rowNumber);
+      if (!entry.row.sellPrice.trim() && entry.sellPrice <= 0) {
+        missingSellRows.push(entry.rowNumber);
+      }
+      if (isOwner && !entry.row.unitCost.trim()) {
+        missingCostRows.push(entry.rowNumber);
+      }
+      if (entry.needsDuplicateChoice) {
+        dupSkuRows.push(entry.rowNumber);
+      }
+    });
+
+    const fmtRows = (nums: number[]) =>
+      nums.length <= 4
+        ? `แถว #${nums.join(", #")}`
+        : `แถว #${nums.slice(0, 3).join(", #")} และอีก ${nums.length - 3} แถว`;
+
+    if (missingCatRows.length > 0) {
+      missing.push(`ประเภท/หมวดหมู่ (${fmtRows(missingCatRows)})`);
+    }
+    if (missingSkuRows.length > 0) {
+      missing.push(`รหัสสินค้า SKU (${fmtRows(missingSkuRows)})`);
+    }
+    if (missingQtyRows.length > 0) {
+      missing.push(`จำนวนใบ (${fmtRows(missingQtyRows)})`);
+    }
+    if (missingSellRows.length > 0) {
+      missing.push(`ราคาขาย (${fmtRows(missingSellRows)})`);
+    }
+    if (missingCostRows.length > 0) {
+      missing.push(`ราคาทุน (${fmtRows(missingCostRows)})`);
+    }
+    if (dupSkuRows.length > 0) {
+      missing.push(`เลือกรหัสสินค้าซ้ำ (${fmtRows(dupSkuRows)})`);
+    }
+    return missing;
+  }, [aiBillResultMeta, addedByInput, evaluatedBulkRows, isOwner]);
+
+  const filledBulkRows = useMemo(
+    () => evaluatedBulkRows.filter((e) => !e.blank),
+    [evaluatedBulkRows]
   );
 
-  const getRowColor = (row: ParsedPasteRow): string => {
-    const raw = pasteColorOverrides[row.rowKey];
-    if (raw !== undefined) return raw.trim();
-    return row.colorName;
-  };
+  const validBulkRows = useMemo(
+    () => evaluatedBulkRows.filter((e) => e.isValid),
+    [evaluatedBulkRows]
+  );
 
-  const getRowColorHex = (row: ParsedPasteRow): string => {
-    const colorName = getRowColor(row);
-    if (!colorName) return "";
-    const customHex = pasteColorHexOverrides[row.rowKey];
-    if (customHex) return customHex;
-    return resolveColorHex(colorName);
-  };
+  const invalidBulkRows = useMemo(
+    () => evaluatedBulkRows.filter((e) => !e.blank && Boolean(e.error)),
+    [evaluatedBulkRows]
+  );
 
-  const getRowQty = (row: ParsedPasteRow): number => {
-    const raw = pasteQtyOverrides[row.rowKey];
-    if (raw !== undefined && raw.trim() !== "") {
-      const n = Math.floor(Number(raw));
-      return Number.isFinite(n) && n >= 0 ? n : row.quantity;
-    }
-    return row.quantity;
-  };
-
-  const getRowCost = (row: ParsedPasteRow): number | undefined => {
-    if (!isOwner) return undefined;
-    const raw = pasteCostOverrides[row.rowKey];
-    if (raw !== undefined) {
-      if (raw.trim() === "") return undefined;
-      const n = Number(raw);
-      return Number.isFinite(n) && n >= 0 ? n : undefined;
-    }
-    return row.parsedCostThb;
-  };
-
-  const getRowSell = (row: ParsedPasteRow): number => {
-    const raw = pasteSellOverrides[row.rowKey];
-    if (raw !== undefined && raw.trim() !== "") {
-      const n = Number(raw);
-      return Number.isFinite(n) && n >= 0 ? n : row.sellPriceThb;
-    }
-    return row.sellPriceThb;
-  };
-
-  const pasteTotals = useMemo(() => {
+  const bulkTotals = useMemo(() => {
     let totalUnits = 0;
     let totalCost = 0;
     const skuSet = new Set<string>();
     const existingSkuSet = new Set<string>();
 
-    validPasteRows.forEach((row) => {
-      const qty = getRowQty(row);
-      totalUnits += qty;
-      const key = normalizeSku(row.sku);
+    validBulkRows.forEach((entry) => {
+      totalUnits += entry.qty;
+      const key = normalizeSku(entry.cleanSku);
       if (key) {
         skuSet.add(key);
-        if (row.matchedProduct) existingSkuSet.add(key);
+        if (entry.matchedProduct) existingSkuSet.add(key);
       }
-      if (isOwner) {
-        const cost = getRowCost(row);
-        if (cost !== undefined && cost > 0) {
-          totalCost += qty * cost;
-        }
+      if (isOwner && entry.unitCost !== undefined && entry.unitCost > 0) {
+        totalCost += entry.qty * entry.unitCost;
       }
     });
 
@@ -1229,13 +1445,348 @@ export function StockInModal({
       existingCount: existingSkuSet.size,
       newCount: skuSet.size - existingSkuSet.size,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    validPasteRows,
-    pasteQtyOverrides,
-    pasteCostOverrides,
-    isOwner,
-  ]);
+  }, [validBulkRows, isOwner]);
+
+  const handleAddBulkRows = (count: number) => {
+    setBulkRows((prev) => {
+      const remaining = Math.max(0, MAX_BULK_ROWS - prev.length);
+      const toAdd = Math.min(count, remaining);
+      if (toAdd <= 0) return prev;
+      const next = [...prev];
+      for (let i = 0; i < toAdd; i++) {
+        bulkRowSeqRef.current += 1;
+        next.push(createEmptyBulkRow(bulkRowSeqRef.current));
+      }
+      return next;
+    });
+    setPasteError(null);
+  };
+
+  const handleUpdateBulkRow = (
+    rowId: string,
+    patch: Partial<BulkTableRow>,
+    autoMatchSku = false
+  ) => {
+    setPasteError(null);
+    let duplicateTrigger: {
+      rowId: string;
+      rowNumber: number;
+      sku: string;
+      candidates: ProductItem[];
+    } | null = null;
+
+    setBulkRows((prev) =>
+      prev.map((row, idx) => {
+        if (row.id !== rowId) return row;
+        const nextRow: BulkTableRow = { ...row, ...patch };
+        if (autoMatchSku && patch.sku !== undefined) {
+          nextRow.targetProductId = undefined;
+          nextRow.forceCreateNew = false;
+          const candidates = productsBySku.get(normalizeSku(patch.sku)) ?? [];
+          if (candidates.length === 1) {
+            const matched = candidates[0];
+            nextRow.targetProductId = matched.id;
+            if (!nextRow.category.trim()) nextRow.category = matched.category;
+            if (!nextRow.name.trim()) nextRow.name = matched.name;
+            if (!nextRow.sellPrice.trim() && matched.sellPriceThb > 0) {
+              nextRow.sellPrice = String(matched.sellPriceThb);
+            }
+            if (isOwner && !nextRow.unitCost.trim() && matched.landedCostThb > 0) {
+              nextRow.unitCost = String(matched.landedCostThb);
+            }
+          } else if (candidates.length >= 2) {
+            duplicateTrigger = {
+              rowId: row.id,
+              rowNumber: idx + 1,
+              sku: patch.sku.trim(),
+              candidates,
+            };
+          }
+        }
+        return nextRow;
+      })
+    );
+
+    if (duplicateTrigger) {
+      setDuplicatePickerTarget({
+        kind: "bulk",
+        ...(duplicateTrigger as {
+          rowId: string;
+          rowNumber: number;
+          sku: string;
+          candidates: ProductItem[];
+        }),
+      });
+    }
+  };
+
+  const handleSelectBulkDuplicateProduct = (
+    rowId: string,
+    product: ProductItem
+  ) => {
+    setBulkRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        return {
+          ...row,
+          sku: product.sku,
+          targetProductId: product.id,
+          forceCreateNew: false,
+          category: row.category.trim() || product.category,
+          name: product.name,
+          sellPrice:
+            row.sellPrice.trim() ||
+            (product.sellPriceThb > 0 ? String(product.sellPriceThb) : ""),
+          unitCost:
+            isOwner && !row.unitCost.trim() && product.landedCostThb > 0
+              ? String(product.landedCostThb)
+              : row.unitCost,
+        };
+      })
+    );
+    setDuplicatePickerTarget(null);
+  };
+
+  const handleAiBillFile = async (file: File | null | undefined) => {
+    if (!file || !isOwner) return;
+    setAiBillError(null);
+    setIsScanningAiBill(true);
+    setPasteError(null);
+    setPasteNotice(null);
+
+    try {
+      const idToken = (await onGetAuthToken?.()) || "";
+      const [parsedResult, uploadedReceipt] = await Promise.all([
+        parseSupplierBillImage(file, products, categories, idToken),
+        uploadPhoto(file, {
+          folder: "receipts",
+          maxDimension: 1000,
+          quality: 0.75,
+        }).catch(() => null),
+      ]);
+
+      if (uploadedReceipt?.url) {
+        setReceiptImageUrl(uploadedReceipt.url);
+      }
+
+      if (!parsedResult.ok) {
+        setAiBillError(parsedResult.error);
+        return;
+      }
+
+      if (parsedResult.billNumber) {
+        setBillNumber(parsedResult.billNumber);
+      }
+      if (parsedResult.billDate) {
+        setReceiptDate(parsedResult.billDate);
+      }
+
+      const extracted = parsedResult.items.slice(0, MAX_BULK_ROWS);
+      if (extracted.length === 0) {
+        setAiBillError(
+          "AI ไม่พบรายการสินค้าในรูปบิลนี้ กรุณาถ่ายรูปบิลให้ชัดขึ้นหรือกรอกลงตารางด้านล่าง"
+        );
+        return;
+      }
+
+      const anyColor = extracted.some((it) => Boolean(it.colorName.trim()));
+      if (anyColor) setShowPasteColorColumn(true);
+
+      const newRows: BulkTableRow[] = [];
+      let firstDupTrigger: {
+        rowId: string;
+        rowNumber: number;
+        sku: string;
+        candidates: ProductItem[];
+      } | null = null;
+
+      extracted.forEach((item, idx) => {
+        bulkRowSeqRef.current += 1;
+        const rowId = `bulk-ai-${Date.now()}-${bulkRowSeqRef.current}`;
+        const candidates = item.sku
+          ? productsBySku.get(normalizeSku(item.sku)) ?? []
+          : [];
+        const singleMatched = candidates.length === 1 ? candidates[0] : undefined;
+        if (!firstDupTrigger && candidates.length >= 2) {
+          firstDupTrigger = {
+            rowId,
+            rowNumber: idx + 1,
+            sku: item.sku,
+            candidates,
+          };
+        }
+
+        newRows.push({
+          id: rowId,
+          category: item.category || singleMatched?.category || "",
+          sku: singleMatched?.sku || item.sku,
+          name: item.name || singleMatched?.name || "",
+          colorName: item.colorName,
+          colorHex: item.colorName ? resolveColorHex(item.colorName) : "",
+          quantity: item.quantity > 0 ? String(item.quantity) : "",
+          sellPrice:
+            item.sellPriceThb > 0
+              ? String(item.sellPriceThb)
+              : singleMatched && singleMatched.sellPriceThb > 0
+                ? String(singleMatched.sellPriceThb)
+                : "",
+          unitCost:
+            item.unitCostThb > 0
+              ? String(item.unitCostThb)
+              : singleMatched && singleMatched.landedCostThb > 0
+                ? String(singleMatched.landedCostThb)
+                : "",
+          targetProductId: singleMatched?.id,
+          fromAiBill: true,
+        });
+      });
+
+      while (newRows.length < INITIAL_BULK_ROWS) {
+        bulkRowSeqRef.current += 1;
+        newRows.push(createEmptyBulkRow(bulkRowSeqRef.current));
+      }
+
+      setBulkRows(newRows);
+      setAiBillResultMeta({
+        itemCount: extracted.length,
+        supplierName: parsedResult.supplierName || undefined,
+        missingOnBill: parsedResult.missingOnBill || [],
+      });
+      setPasteNotice(
+        `AI อ่านบิลและกรอกข้อมูลให้อัตโนมัติแล้ว ${extracted.length} รายการ · กรุณาตรวจสอบและกรอกช่องที่เน้นสีเหลืองเพิ่ม`
+      );
+      if (firstDupTrigger) {
+        setDuplicatePickerTarget({
+          kind: "bulk",
+          ...(firstDupTrigger as {
+            rowId: string;
+            rowNumber: number;
+            sku: string;
+            candidates: ProductItem[];
+          }),
+        });
+      }
+    } finally {
+      setIsScanningAiBill(false);
+    }
+  };
+
+  const handleClearOrRemoveBulkRow = (rowId: string) => {
+    setBulkRows((prev) => {
+      if (prev.length <= INITIAL_BULK_ROWS) {
+        return prev.map((r) =>
+          r.id === rowId
+            ? {
+                ...r,
+                category: "",
+                sku: "",
+                name: "",
+                colorName: "",
+                colorHex: "",
+                quantity: "",
+                sellPrice: "",
+                unitCost: "",
+              }
+            : r
+        );
+      }
+      return prev.filter((r) => r.id !== rowId);
+    });
+    setPasteError(null);
+  };
+
+  const handleResetBulkTable = () => {
+    setBulkRows(
+      Array.from({ length: INITIAL_BULK_ROWS }, (_, i) => {
+        bulkRowSeqRef.current += 1;
+        return createEmptyBulkRow(bulkRowSeqRef.current + i);
+      })
+    );
+    setPasteText("");
+    setPasteError(null);
+    setPasteNotice(null);
+  };
+
+  const applyParsedRowsIntoTable = (
+    rawText: string,
+    startIndex: number
+  ): boolean => {
+    const parsed = parseBulkText(rawText).filter((r) => !r.error);
+    if (parsed.length === 0) return false;
+
+    const maxAllowedFromStart = Math.max(0, MAX_BULK_ROWS - startIndex);
+    const usable = parsed.slice(0, maxAllowedFromStart);
+    if (usable.length === 0) {
+      setPasteNotice(`ตารางครบสูงสุด ${MAX_BULK_ROWS} รายการแล้ว`);
+      return true;
+    }
+
+    const anyHasColor = usable.some((r) => Boolean(r.colorName.trim()));
+    if (anyHasColor) setShowPasteColorColumn(true);
+
+    setBulkRows((prev) => {
+      const targetLen = Math.min(
+        MAX_BULK_ROWS,
+        Math.max(prev.length, startIndex + usable.length)
+      );
+      const next = [...prev];
+      while (next.length < targetLen) {
+        bulkRowSeqRef.current += 1;
+        next.push(createEmptyBulkRow(bulkRowSeqRef.current));
+      }
+      usable.forEach((pRow, offset) => {
+        const idx = startIndex + offset;
+        if (idx >= MAX_BULK_ROWS) return;
+        const existingId = next[idx]?.id || createEmptyBulkRow(idx + 1).id;
+        next[idx] = {
+          id: existingId,
+          category: pRow.category,
+          sku: pRow.sku,
+          name: pRow.name,
+          colorName: pRow.colorName,
+          colorHex: pRow.colorName ? resolveColorHex(pRow.colorName) : "",
+          quantity: String(pRow.quantity),
+          sellPrice: pRow.sellPriceThb > 0 ? String(pRow.sellPriceThb) : "",
+          unitCost:
+            isOwner && pRow.parsedCostThb !== undefined
+              ? String(pRow.parsedCostThb)
+              : "",
+        };
+      });
+      return next;
+    });
+
+    setPasteError(null);
+    if (parsed.length > usable.length) {
+      setPasteNotice(
+        `วางข้อมูล ${usable.length} รายการ (แถว #${startIndex + 1}–#${startIndex + usable.length}) · จำกัดสูงสุด ${MAX_BULK_ROWS} รายการต่อครั้ง`
+      );
+    } else {
+      setPasteNotice(
+        `วางข้อมูล ${usable.length} รายการลงตารางแล้ว (ถึงแถว #${startIndex + usable.length})`
+      );
+    }
+    return true;
+  };
+
+  const handleSmartCellPaste = (
+    e: React.ClipboardEvent<HTMLInputElement>,
+    rowIdx: number
+  ) => {
+    const pasted = e.clipboardData.getData("text");
+    if (!pasted) return;
+    const isMultiLineOrDelimited =
+      /[\r\n]/.test(pasted) ||
+      pasted.includes("\t") ||
+      pasted.includes("/") ||
+      (pasted.includes(",") && pasted.split(",").length >= 3);
+    if (!isMultiLineOrDelimited) return;
+
+    const handled = applyParsedRowsIntoTable(pasted, rowIdx);
+    if (handled) {
+      e.preventDefault();
+    }
+  };
 
   const handleImageFile = async (file: File | null | undefined) => {
     if (!file) return;
@@ -1316,6 +1867,19 @@ export function StockInModal({
       return;
     }
 
+    if (
+      singleSkuCandidates.length >= 2 &&
+      !selectedSingleProductId &&
+      !forceSingleCreateNew
+    ) {
+      setDuplicatePickerTarget({
+        kind: "single",
+        sku: cleanSku,
+        candidates: singleSkuCandidates,
+      });
+      return;
+    }
+
     const parsedCostForSubmit =
       isOwner && unitCostInput.trim() !== ""
         ? Number(singleUnitCost.toFixed(2))
@@ -1326,10 +1890,10 @@ export function StockInModal({
       billNumber: billNumber.trim() || makeDefaultBillNumber(),
       recordedBy: cleanAddedBy,
       paymentMethod,
-      receiptImageUrl: receiptImageUrl || undefined,
+      receiptImageUrl: isOwner ? receiptImageUrl || undefined : undefined,
       items: [
         {
-          sku: cleanSku,
+          sku: matchedSingleProduct?.sku || cleanSku,
           name: cleanName,
           category: resolvedCategory,
           colorName: cleanColor,
@@ -1340,6 +1904,8 @@ export function StockInModal({
             sellPrice > 0
               ? Number(sellPrice.toFixed(2))
               : matchedSingleProduct?.sellPriceThb || 0,
+          targetProductId: matchedSingleProduct?.id,
+          forceCreateNew: forceSingleCreateNew || undefined,
         },
       ],
     });
@@ -1358,40 +1924,64 @@ export function StockInModal({
       return;
     }
 
-    if (validPasteRows.length === 0) {
+    if (invalidBulkRows.length > 0) {
+      const firstBad = invalidBulkRows[0];
       setPasteError(
-        "ยังไม่มีรายการที่ถูกต้อง กรุณาวางในรูปแบบ: ประเภท / รหัสสินค้า / จำนวน / ราคาขาย (เช่น เป้สีหวาน / 3085 / 10 / 200)"
+        `แถวที่ ${firstBad.rowNumber}: ${firstBad.error} (กรุณาแก้ไขหรือล้างแถวที่ไม่ครบก่อนบันทึก)`
       );
       return;
     }
 
-    const items: StockInItemInput[] = validPasteRows.map((row) => {
-      const colorName = getRowColor(row);
-      const qty = getRowQty(row);
-      const sellPrice = getRowSell(row);
-      const costPrice = getRowCost(row);
+    if (validBulkRows.length === 0) {
+      setPasteError(
+        "ยังไม่มีรายการในตาราง กรุณากรอกข้อมูลในแถวหรือก๊อปปี้ข้อความมาวางในช่องได้เลย"
+      );
+      return;
+    }
 
+    // Enforce Duplicate SKU selection popup before saving when any row matches >= 2 existing products
+    const unresolvedDup = validBulkRows.find((e) => e.needsDuplicateChoice);
+    if (unresolvedDup) {
+      setDuplicatePickerTarget({
+        kind: "bulk",
+        rowId: unresolvedDup.row.id,
+        rowNumber: unresolvedDup.rowNumber,
+        sku: unresolvedDup.cleanSku,
+        candidates: unresolvedDup.skuCandidates,
+      });
+      return;
+    }
+
+    const items: StockInItemInput[] = validBulkRows.map((entry) => {
+      const colorName = entry.row.colorName.trim();
+      const colorHex = colorName
+        ? entry.row.colorHex || resolveColorHex(colorName)
+        : "";
       return {
-        sku: row.matchedProduct?.sku || row.sku,
-        name: row.name,
-        category: row.category,
+        sku: entry.matchedProduct?.sku || entry.cleanSku,
+        name: entry.resolvedName,
+        category: entry.resolvedCategory,
         colorName,
-        colorHex: getRowColorHex(row),
-        quantity: qty,
+        colorHex,
+        quantity: entry.qty,
         unitCostThb:
-          isOwner && costPrice !== undefined
-            ? Number(costPrice.toFixed(2))
+          isOwner && entry.unitCost !== undefined
+            ? Number(entry.unitCost.toFixed(2))
             : undefined,
-        sellPriceThb: Number(sellPrice.toFixed(2)),
+        sellPriceThb: Number(entry.sellPrice.toFixed(2)),
+        targetProductId: entry.matchedProduct?.id,
+        forceCreateNew: entry.row.forceCreateNew || undefined,
       };
     });
 
     onSubmitBatch({
       date: receiptDate || getTodayIso(),
-      billNumber: billNumber.trim() || makeDefaultBillNumber(),
+      billNumber: isOwner
+        ? billNumber.trim() || makeDefaultBillNumber()
+        : makeDefaultBillNumber(),
       recordedBy: cleanAddedBy,
       paymentMethod,
-      receiptImageUrl: receiptImageUrl || undefined,
+      receiptImageUrl: isOwner ? receiptImageUrl || undefined : undefined,
       items,
     });
     onClose();
@@ -1416,9 +2006,11 @@ export function StockInModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-[16.5px] font-bold text-on-surface truncate">
-                {mode === "quick_paste"
-                  ? "วางรายการสินค้าด่วน"
-                  : "รับสินค้าเข้าสต็อก (รับของเข้าคลัง)"}
+                {showAiBillPanel && isOwner
+                  ? "AI อ่านบิลรับสินค้าเข้าคลัง"
+                  : mode === "quick_paste"
+                    ? "วางหลายรายการ"
+                    : "รับสินค้าเข้าสต็อก (รับของเข้าคลัง)"}
               </h2>
               <p className="text-[12px] text-on-surface-variant truncate">
                 {isOwner
@@ -1463,47 +2055,76 @@ export function StockInModal({
             void handleImageFile(f);
           }}
         />
+        {isOwner && (
+          <>
+            <input
+              ref={aiBillFileInputRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.currentTarget.value = "";
+                void handleAiBillFile(f);
+              }}
+            />
+            <input
+              ref={aiBillCameraInputRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.currentTarget.value = "";
+                void handleAiBillFile(f);
+              }}
+            />
+          </>
+        )}
 
         {/* Body */}
         <div className="p-5 overflow-y-auto flex flex-col gap-4">
-          {/* Mode Switcher Tabs */}
-          <div
-            role="tablist"
-            className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-container"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "single"}
-              onClick={() => setMode("single")}
-              className={`min-h-[42px] px-3 rounded-lg text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mode === "single"
-                  ? "bg-surface-container-lowest text-primary shadow-sm"
-                  : "text-on-surface-variant hover:text-on-surface"
-              }`}
+          {/* Mode Switcher Tabs (only shown when opened in single stock-in mode; hidden for วางหลายรายการ / AI อ่านบิล) */}
+          {initialMode === "single" && (
+            <div
+              role="tablist"
+              className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-container"
             >
-              <span className="material-symbols-outlined text-[18px]">
-                add_box
-              </span>
-              <span>กรอกรับเข้าทีละรายการ</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "quick_paste"}
-              onClick={() => setMode("quick_paste")}
-              className={`min-h-[42px] px-3 rounded-lg text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mode === "quick_paste"
-                  ? "bg-surface-container-lowest text-primary shadow-sm"
-                  : "text-on-surface-variant hover:text-on-surface"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                content_paste_go
-              </span>
-              <span>วางรายการสินค้าด่วน</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "single"}
+                onClick={() => setMode("single")}
+                className={`min-h-[42px] px-3 rounded-lg text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  mode === "single"
+                    ? "bg-surface-container-lowest text-primary shadow-sm"
+                    : "text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  add_box
+                </span>
+                <span>กรอกรับเข้าทีละรายการ</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "quick_paste"}
+                onClick={() => setMode("quick_paste")}
+                className={`min-h-[42px] px-3 rounded-lg text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  mode === "quick_paste"
+                    ? "bg-surface-container-lowest text-primary shadow-sm"
+                    : "text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  content_paste_go
+                </span>
+                <span>วางหลายรายการ</span>
+              </button>
+            </div>
+          )}
 
           {/* Mandatory Adder Name Field (Applies to both Single & Quick Paste) */}
           <div
@@ -1737,17 +2358,35 @@ export function StockInModal({
                       รหัสสินค้า (SKU) <span className="text-error">*</span>
                     </label>
                     {skuInput.trim() && (
-                      <span
-                        className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
-                          matchedSingleProduct
-                            ? "bg-secondary-container text-on-secondary-container"
-                            : "bg-primary-fixed text-on-primary-fixed"
-                        }`}
-                      >
-                        {matchedSingleProduct
-                          ? `พบในคลังแล้ว · เดิม ${matchedSingleProduct.stock} ชิ้น`
-                          : "รหัสใหม่ · สร้างสินค้าใหม่"}
-                      </span>
+                      singleSkuCandidates.length >= 2 &&
+                      !selectedSingleProductId &&
+                      !forceSingleCreateNew ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDuplicatePickerTarget({
+                              kind: "single",
+                              sku: skuInput.trim(),
+                              candidates: singleSkuCandidates,
+                            })
+                          }
+                          className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-900 cursor-pointer"
+                        >
+                          ซ้ำในคลัง {singleSkuCandidates.length} ตัว · เลือก
+                        </button>
+                      ) : (
+                        <span
+                          className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
+                            matchedSingleProduct
+                              ? "bg-secondary-container text-on-secondary-container"
+                              : "bg-primary-fixed text-on-primary-fixed"
+                          }`}
+                        >
+                          {matchedSingleProduct
+                            ? `พบในคลังแล้ว · เดิม ${matchedSingleProduct.stock} ชิ้น`
+                            : "รหัสใหม่ · สร้างสินค้าใหม่"}
+                        </span>
+                      )
                     )}
                   </div>
                   <input
@@ -2058,413 +2697,763 @@ export function StockInModal({
               </div>
             </form>
           ) : (
-            /* --- TAB 2: ULTRA-SIMPLE QUICK PASTE --- */
-            <div className="flex flex-col gap-3.5">
-              {/* Simple Format Hint */}
-              <div className="rounded-xl bg-secondary-container/45 border border-secondary/30 p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+            /* --- TAB 2: NUMBERED TABLE (5 INITIAL ROWS, EXPANDABLE UP TO 50) + SMART PASTE --- */
+            <div className="flex flex-col gap-3">
+              {/* Top Progress & Quick Action Bar */}
+              <div className="rounded-xl bg-surface-container-low/80 border border-outline-variant/45 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[12.5px] font-bold text-on-secondary-container">
-                    {isOwner
-                      ? "กรอกแค่ ประเภท / รหัสสินค้า / จำนวน / ราคาขาย / ทุน (ทุนมีหรือไม่มีก็ได้ · ไม่จำเป็นกรอกสี)"
-                      : "กรอกแค่ ประเภท / รหัสสินค้า / จำนวน / ราคาขาย (ไม่จำเป็นกรอกสี)"}
-                  </p>
-                  <div className="mt-1.5 rounded-lg bg-surface-container-lowest/80 border border-outline-variant/35 px-2.5 py-2 text-[12px] font-mono text-on-surface leading-relaxed">
-                    <div>
-                      เป้สีหวาน / 3085 / 10 / 200{isOwner ? " / 85" : ""}
-                    </div>
-                    <div>กระเป๋าแฟชั่น / 3086 / 15 / 250</div>
+                  <div className="flex items-center gap-2 flex-wrap text-[12.5px]">
+                    <span className="font-bold text-on-surface flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[17px] text-primary">
+                        table_rows
+                      </span>
+                      <span>ตารางเพิ่มหลายรายการ</span>
+                    </span>
+                    <span className="text-on-surface-variant" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-bold text-primary tabular-nums">
+                      กรอกแล้ว {filledBulkRows.length} รายการ
+                    </span>
+                    <span className="text-on-surface-variant" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-[12px] text-on-surface-variant tabular-nums">
+                      แสดง {bulkRows.length} / {MAX_BULK_ROWS} ช่อง
+                    </span>
                   </div>
-                  <p className="text-[11px] text-on-surface-variant mt-1">
-                    คั่นด้วย{" "}
-                    <span className="font-mono font-semibold text-on-surface">
-                      /
-                    </span>{" "}
-                    หรือ{" "}
-                    <span className="font-mono font-semibold text-on-surface">
-                      ,
-                    </span>{" "}
-                    หรือเว้นวรรค หรือก๊อปวางจาก Excel/Google Sheets ได้เลย ·
-                    ไม่ต้องใส่สี (ค่อยเพิ่มสีทีหลังในหน้าคลังสินค้าได้)
+                  <p className="text-[11px] text-on-surface-variant mt-0.5">
+                    พิมพ์ทีละแถว หรือก๊อปปี้ข้อความ (เช่น เป้สีหวาน / 3085 / 10 / 200) มาวางในช่องใดก็ได้ ระบบจะแยกใส่แถวถัดไปให้อัตโนมัติ
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPasteText(
-                      isOwner
-                        ? QUICK_PASTE_SAMPLE_OWNER
-                        : QUICK_PASTE_SAMPLE_STAFF
-                    );
-                    setPasteColorOverrides({});
-                    setPasteColorHexOverrides({});
-                    setPasteQtyOverrides({});
-                    setPasteCostOverrides({});
-                    setPasteSellOverrides({});
-                    setPasteError(null);
-                  }}
-                  className="h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-primary hover:bg-primary-fixed/40 text-[11.5px] font-semibold shrink-0 cursor-pointer whitespace-nowrap"
-                >
-                  วางตัวอย่าง
-                </button>
-              </div>
 
-              {/* Textarea */}
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label
-                    htmlFor="stockin-quick-paste"
-                    className="text-[12px] font-semibold text-on-surface"
-                  >
-                    {isOwner
-                      ? "กรอกหรือวางรายการสินค้า (ประเภท / รหัสสินค้า / จำนวน / ราคาขาย / ทุน)"
-                      : "กรอกหรือวางรายการสินค้า (ประเภท / รหัสสินค้า / จำนวน / ราคาขาย)"}
-                  </label>
-                  {pasteText && (
+                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                  {isOwner && (
                     <button
                       type="button"
                       onClick={() => {
-                        setPasteText("");
-                        setPasteColorOverrides({});
-                        setPasteColorHexOverrides({});
-                        setPasteQtyOverrides({});
-                        setPasteCostOverrides({});
-                        setPasteSellOverrides({});
-                        setPasteError(null);
+                        setShowAiBillPanel((prev) => !prev);
+                        setAiBillError(null);
                       }}
-                      className="text-[11.5px] font-semibold text-error hover:underline cursor-pointer"
+                      className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                        showAiBillPanel
+                          ? "bg-primary text-on-primary border-primary shadow-2xs"
+                          : "bg-primary-fixed/75 border-primary/40 text-on-primary-fixed hover:bg-primary-fixed"
+                      }`}
                     >
-                      ล้าง
+                      <span className="material-symbols-outlined text-[15px]">
+                        auto_awesome
+                      </span>
+                      <span>AI อ่านบิล</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkPasteDrawer((prev) => !prev)}
+                    className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      showBulkPasteDrawer
+                        ? "bg-primary text-on-primary border-primary"
+                        : "bg-surface-container-lowest border-outline-variant/55 text-on-surface hover:border-primary/50"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      content_paste_go
+                    </span>
+                    <span>วางหลายบรรทัดทีเดียว</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowPasteColorColumn((prev) => !prev)
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/55 text-on-surface-variant hover:text-primary hover:border-primary/45 text-[11.5px] font-semibold cursor-pointer"
+                  >
+                    {showPasteColorColumn ? "ซ่อนช่องสี" : "+ ระบุสี"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sample = isOwner
+                        ? QUICK_PASTE_SAMPLE_OWNER
+                        : QUICK_PASTE_SAMPLE_STAFF;
+                      applyParsedRowsIntoTable(sample, 0);
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/55 text-primary hover:bg-primary-fixed/35 text-[11.5px] font-semibold cursor-pointer"
+                  >
+                    วางตัวอย่าง
+                  </button>
+                  {filledBulkRows.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleResetBulkTable();
+                        setAiBillResultMeta(null);
+                      }}
+                      className="h-8 px-2 rounded-lg text-[11.5px] font-semibold text-error hover:bg-error-container/30 cursor-pointer"
+                    >
+                      ล้างตาราง
                     </button>
                   )}
                 </div>
-                <textarea
-                  id="stockin-quick-paste"
-                  rows={5}
-                  value={pasteText}
-                  onChange={(e) => {
-                    setPasteText(e.target.value);
-                    setPasteError(null);
-                  }}
-                  placeholder={
-                    isOwner
-                      ? QUICK_PASTE_SAMPLE_OWNER
-                      : QUICK_PASTE_SAMPLE_STAFF
-                  }
-                  className="w-full p-3 rounded-xl bg-surface-container-low border border-outline-variant/60 text-[13px] font-mono text-on-surface placeholder:text-on-surface-variant/55 focus:outline-none focus:border-primary focus:bg-surface-container-lowest resize-y"
-                />
               </div>
 
-              {/* Parsed Preview Table */}
-              {parsedPasteRows.length > 0 && (() => {
-                const anyRowHasColor = validPasteRows.some((r) =>
-                  Boolean(getRowColor(r))
-                );
-                const shouldShowPasteColorColumn =
-                  showPasteColorColumn || anyRowHasColor;
-                const pasteErrorColSpan =
-                  (isOwner ? 5 : 4) + (shouldShowPasteColorColumn ? 1 : 0);
-
-                return (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div>
-                        <p className="text-[12.5px] font-bold text-on-surface">
-                          ตรวจสอบรายการ ({validPasteRows.length}/
-                          {parsedPasteRows.length} รายการพร้อมนำเข้า)
-                        </p>
-                        <p className="text-[11px] text-on-surface-variant">
-                          {shouldShowPasteColorColumn
-                            ? "คลิกแก้ไขชื่อสี จุดสี จำนวน หรือราคาในตารางก่อนนำเข้าได้ทันที"
-                            : "คลิกแก้ไขจำนวนหรือราคาในตารางก่อนนำเข้าได้ทันที (ไม่จำเป็นต้องกรอกสี)"}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11.5px] tabular-nums flex-wrap">
-                        {!anyRowHasColor && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShowPasteColorColumn((prev) => !prev)
-                            }
-                            className="h-7 px-2.5 rounded-lg border border-outline-variant/55 bg-surface-container-lowest text-on-surface-variant hover:text-primary hover:border-primary/40 text-[11px] font-semibold cursor-pointer"
-                          >
-                            {showPasteColorColumn
-                              ? "ซ่อนช่องสี"
-                              : "+ ระบุสี (ไม่บังคับ)"}
-                          </button>
-                        )}
-                        {pasteTotals.existingCount > 0 && (
-                          <span className="px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-semibold">
-                            เพิ่มสต็อกเดิม {pasteTotals.existingCount}
-                          </span>
-                        )}
-                        {pasteTotals.newCount > 0 && (
-                          <span className="px-2 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed font-semibold">
-                            สร้างใหม่ {pasteTotals.newCount}
-                          </span>
-                        )}
-                      </div>
+              {/* Owner-Only AI Bill Scanner Panel */}
+              {isOwner && showAiBillPanel && (
+                <div className="rounded-xl bg-primary-fixed/35 border border-primary/40 p-3.5 flex flex-col gap-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-bold text-on-primary-fixed flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[18px] text-primary">
+                          auto_awesome
+                        </span>
+                        <span>AI อ่านบิลและกรอกตารางให้อัตโนมัติ (เฉพาะเจ้าของร้าน)</span>
+                      </p>
+                      <p className="text-[11.5px] text-on-surface-variant mt-0.5">
+                        ถ่ายรูปหรืออัปโหลดรูปบิลรับของ ระบบจะแยก SKU จำนวน ราคาทุน และแจ้งเตือนส่วนที่ไม่มีในบิลให้เจ้าของร้านกรอกเพิ่ม
+                      </p>
                     </div>
-
-                    {shouldShowPasteColorColumn && (
-                      <datalist id="quick-paste-color-presets">
-                        {PRESET_COLORS.map((c) => (
-                          <option key={c.name} value={c.name} />
-                        ))}
-                      </datalist>
-                    )}
-
-                    <div className="border border-outline-variant/45 rounded-xl overflow-hidden bg-surface-container-lowest">
-                      <div className="overflow-x-auto max-h-64">
-                        <table
-                          className={`w-full text-left border-collapse text-[12px] ${
-                            shouldShowPasteColorColumn
-                              ? "min-w-[620px]"
-                              : "min-w-[480px]"
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={isScanningAiBill}
+                        onClick={() => aiBillCameraInputRef.current?.click()}
+                        className="h-9 px-3 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[12px] font-bold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60"
+                      >
+                        <span
+                          className={`material-symbols-outlined text-[16px] ${
+                            isScanningAiBill ? "animate-spin" : ""
                           }`}
                         >
-                          <thead className="sticky top-0 bg-surface-container-low border-b border-outline-variant/40 text-[11px] font-semibold text-on-surface-variant">
-                            <tr>
-                              <th className="py-2 px-3">สถานะ</th>
-                              <th className="py-2 px-2.5">ประเภท</th>
-                              <th className="py-2 px-2.5">รหัสสินค้า</th>
-                              {shouldShowPasteColorColumn && (
-                                <th className="py-2 px-2.5">
-                                  สี (ไม่บังคับ)
-                                </th>
-                              )}
-                              <th className="py-2 px-2.5 text-right">
-                                จำนวน (ใบ)
-                              </th>
-                              <th className="py-2 px-2.5 text-right">
-                                ราคาขาย (฿)
-                              </th>
-                              {isOwner && (
-                                <th className="py-2 px-3 text-right">
-                                  ทุน (฿ · ไม่บังคับ)
-                                </th>
-                              )}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-surface-container">
-                            {parsedPasteRows.map((row) => {
-                              if (row.error) {
-                                return (
-                                  <tr
-                                    key={row.rowKey}
-                                    className="bg-error-container/35 text-error"
-                                  >
-                                    <td className="py-2 px-3 font-bold whitespace-nowrap">
-                                      บรรทัด {row.lineNumber}
-                                    </td>
-                                    <td
-                                      colSpan={pasteErrorColSpan}
-                                      className="py-2 px-2.5"
-                                    >
-                                      <span className="font-semibold">
-                                        {row.error}
-                                      </span>{" "}
-                                      <span className="font-mono text-[11px] opacity-80">
-                                        ({row.rawLine})
-                                      </span>
-                                    </td>
-                                  </tr>
-                                );
-                              }
-
-                              const colorVal =
-                                pasteColorOverrides[row.rowKey] ??
-                                row.colorName;
-                              const colorHexVal =
-                                pasteColorHexOverrides[row.rowKey] ??
-                                resolveColorHex(colorVal);
-                              const qtyVal =
-                                pasteQtyOverrides[row.rowKey] ??
-                                String(row.quantity);
-                              const costVal =
-                                pasteCostOverrides[row.rowKey] ??
-                                (row.parsedCostThb !== undefined
-                                  ? String(row.parsedCostThb)
-                                  : "");
-                              const sellVal =
-                                pasteSellOverrides[row.rowKey] ??
-                                String(row.sellPriceThb);
-
-                              return (
-                                <tr
-                                  key={row.rowKey}
-                                  className="hover:bg-surface-container-low/50"
-                                >
-                                  <td className="py-2 px-3 whitespace-nowrap">
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold ${
-                                        row.matchedProduct
-                                          ? "bg-secondary-container text-on-secondary-container"
-                                          : "bg-primary-fixed text-on-primary-fixed"
-                                      }`}
-                                    >
-                                      {row.matchedProduct ? "มีเดิม" : "ใหม่"}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-2.5 text-on-surface-variant whitespace-nowrap">
-                                    {row.category}
-                                  </td>
-                                  <td className="py-2 px-2.5 font-mono font-semibold text-on-surface whitespace-nowrap">
-                                    {row.sku}
-                                  </td>
-                                  {shouldShowPasteColorColumn && (
-                                    <td className="py-2 px-2.5 whitespace-nowrap">
-                                      <div className="inline-flex items-center gap-1.5">
-                                        {colorVal.trim() ? (
-                                          <label
-                                            title="เปลี่ยนเฉดสี"
-                                            className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden shadow-xs"
-                                            style={{
-                                              backgroundColor: colorHexVal,
-                                            }}
-                                          >
-                                            <input
-                                              type="color"
-                                              aria-label={`เฉดสี ${row.sku}`}
-                                              value={colorHexVal}
-                                              onChange={(e) =>
-                                                setPasteColorHexOverrides(
-                                                  (prev) => ({
-                                                    ...prev,
-                                                    [row.rowKey]:
-                                                      e.target.value,
-                                                  })
-                                                )
-                                              }
-                                              className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                                            />
-                                          </label>
-                                        ) : (
-                                          <span
-                                            title="ยังไม่ระบุสี"
-                                            className="w-5 h-5 rounded-full border border-dashed border-outline-variant bg-surface-container-low shrink-0"
-                                          />
-                                        )}
-                                        <input
-                                          type="text"
-                                          list="quick-paste-color-presets"
-                                          placeholder="ไม่ระบุสี (ใส่ทีหลัง)"
-                                          aria-label={`ชื่อสี ${row.sku}`}
-                                          value={colorVal}
-                                          onChange={(e) => {
-                                            const nextName = e.target.value;
-                                            setPasteColorOverrides((prev) => ({
-                                              ...prev,
-                                              [row.rowKey]: nextName,
-                                            }));
-                                          }}
-                                          className="w-28 sm:w-36 h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/65 text-[12px] font-semibold text-on-surface placeholder:font-normal placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary"
-                                        />
-                                      </div>
-                                    </td>
-                                  )}
-                                  <td className="py-2 px-2.5 text-right whitespace-nowrap">
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      step="1"
-                                      aria-label={`จำนวนใบ ${row.sku}`}
-                                      value={qtyVal}
-                                      onChange={(e) =>
-                                        setPasteQtyOverrides((prev) => ({
-                                          ...prev,
-                                          [row.rowKey]: e.target.value,
-                                        }))
-                                      }
-                                      className="w-16 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-bold text-secondary tabular-nums focus:outline-none focus:border-primary"
-                                    />
-                                  </td>
-                                  <td className="py-2 px-2.5 text-right whitespace-nowrap">
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="1"
-                                      aria-label={`ราคาขาย ${row.sku}`}
-                                      value={sellVal}
-                                      onChange={(e) =>
-                                        setPasteSellOverrides((prev) => ({
-                                          ...prev,
-                                          [row.rowKey]: e.target.value,
-                                        }))
-                                      }
-                                      className="w-20 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-bold text-primary tabular-nums focus:outline-none focus:border-primary"
-                                    />
-                                  </td>
-                                  {isOwner && (
-                                    <td className="py-2 px-3 text-right whitespace-nowrap">
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        step="0.01"
-                                        placeholder="ไม่ระบุ"
-                                        aria-label={`ราคาทุนต่อหน่วย ${row.sku}`}
-                                        value={costVal}
-                                        onChange={(e) =>
-                                          setPasteCostOverrides((prev) => ({
-                                            ...prev,
-                                            [row.rowKey]: e.target.value,
-                                          }))
-                                        }
-                                        className="w-20 h-7 px-2 text-right rounded-md bg-surface-container-low border border-outline-variant/45 text-[12px] font-semibold text-on-surface placeholder:font-normal placeholder:text-on-surface-variant/60 tabular-nums focus:outline-none focus:border-primary"
-                                      />
-                                    </td>
-                                  )}
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                          {isScanningAiBill ? "progress_activity" : "photo_camera"}
+                        </span>
+                        <span>
+                          {isScanningAiBill ? "AI กำลังอ่านบิล..." : "ถ่ายรูปบิล"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isScanningAiBill}
+                        onClick={() => aiBillFileInputRef.current?.click()}
+                        className="h-9 px-3 rounded-lg bg-surface-container-lowest hover:bg-surface-container border border-primary/40 text-primary text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">
+                          upload_file
+                        </span>
+                        <span>อัปโหลดรูปบิล</span>
+                      </button>
                     </div>
                   </div>
-                );
-              })()}
 
-              {/* Optional Collapsible Bill Info & Photo Attachment */}
-              <div className="rounded-xl border border-outline-variant/35 bg-surface-container-low/50 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setShowPasteBillOptions((prev) => !prev)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-[12px] font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className="material-symbols-outlined text-[16px]">
-                      receipt_long
-                    </span>
-                    <span>
-                      ข้อมูลบิล / แนบรูปหลักฐาน (ไม่บังคับ · {billNumber})
-                    </span>
-                  </span>
-                  <span className="material-symbols-outlined text-[18px]">
-                    {showPasteBillOptions ? "expand_less" : "expand_more"}
-                  </span>
-                </button>
-                {showPasteBillOptions && (
-                  <div className="px-3.5 pb-3.5 pt-1 border-t border-outline-variant/25 flex flex-col gap-2.5">
+                  {aiBillError && (
                     <div
-                      className={`grid grid-cols-1 gap-2.5 ${
-                        isOwner ? "sm:grid-cols-3" : "sm:grid-cols-2"
-                      }`}
+                      role="alert"
+                      className="rounded-lg bg-error-container/70 border border-error/40 px-3 py-2 text-[12px] font-medium text-on-error-container flex items-start gap-2"
                     >
-                      <input
-                        type="date"
-                        value={receiptDate}
-                        onChange={(e) => setReceiptDate(e.target.value)}
-                        className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[12.5px] text-on-surface"
-                      />
-                      <input
-                        type="text"
-                        maxLength={64}
-                        value={billNumber}
-                        onChange={(e) => setBillNumber(e.target.value)}
-                        placeholder="เลขที่บิล"
-                        className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[12.5px] font-mono text-on-surface"
-                      />
-                      {isOwner && (
+                      <span className="material-symbols-outlined text-[16px] text-error shrink-0 mt-0.5">
+                        error
+                      </span>
+                      <span>{aiBillError}</span>
+                    </div>
+                  )}
+
+                  {aiBillResultMeta && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2.5 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <p className="text-[12px] font-bold text-amber-950 flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-[16px] text-amber-700">
+                            warning
+                          </span>
+                          <span>
+                            {aiBillMissingChecklist.length > 0
+                              ? "ข้อมูลที่ไม่มีในบิล — เจ้าของร้านต้องกรอกเพิ่ม:"
+                              : "กรอกข้อมูลครบทุกรายการจากบิลแล้ว!"}
+                          </span>
+                        </p>
+                        {aiBillResultMeta.supplierName && (
+                          <span className="text-[11px] font-semibold text-amber-900 bg-white/80 px-2 py-0.5 rounded border border-amber-200">
+                            ร้าน/บิล: {aiBillResultMeta.supplierName}
+                          </span>
+                        )}
+                      </div>
+                      {aiBillMissingChecklist.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {aiBillMissingChecklist.map((itemLabel) => (
+                            <span
+                              key={itemLabel}
+                              className="px-2 py-0.5 rounded-md bg-white border border-amber-400 text-[11px] font-bold text-amber-900"
+                            >
+                              • {itemLabel}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11.5px] text-emerald-800 font-semibold">
+                          พร้อมกดปุ่ม “ยืนยันนำเข้าทั้งหมด” ด้านล่างได้เลย
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Optional Collapsible Multi-Line Paste Box (parses directly into the numbered table) */}
+              {showBulkPasteDrawer && (
+                <div className="rounded-xl bg-secondary-container/35 border border-secondary/35 p-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label
+                      htmlFor="stockin-quick-paste"
+                      className="text-[12px] font-bold text-on-secondary-container"
+                    >
+                      {isOwner
+                        ? "วางข้อความหลายบรรทัดทีเดียว (ประเภท / รหัสสินค้า / จำนวน / ราคาขาย / ทุน)"
+                        : "วางข้อความหลายบรรทัดทีเดียว (ประเภท / รหัสสินค้า / จำนวน / ราคาขาย)"}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkPasteDrawer(false)}
+                      className="text-[11px] font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer"
+                    >
+                      ปิดช่องวางข้อความ
+                    </button>
+                  </div>
+                  <textarea
+                    id="stockin-quick-paste"
+                    rows={4}
+                    value={pasteText}
+                    onChange={(e) => {
+                      setPasteText(e.target.value);
+                      setPasteError(null);
+                    }}
+                    placeholder={
+                      isOwner
+                        ? QUICK_PASTE_SAMPLE_OWNER
+                        : QUICK_PASTE_SAMPLE_STAFF
+                    }
+                    className="w-full p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-[12.5px] font-mono text-on-surface placeholder:text-on-surface-variant/55 focus:outline-none focus:border-primary resize-y"
+                  />
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] text-on-surface-variant">
+                      วางได้สูงสุด {MAX_BULK_ROWS} รายการต่อครั้ง · คั่นด้วย / หรือ , หรือก๊อปจาก Excel/LINE
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!pasteText.trim()}
+                      onClick={() => {
+                        const firstEmptyIdx = bulkRows.findIndex((r) =>
+                          isBulkRowBlank(r)
+                        );
+                        const startIdx =
+                          firstEmptyIdx >= 0 ? firstEmptyIdx : bulkRows.length;
+                        const ok = applyParsedRowsIntoTable(pasteText, startIdx);
+                        if (ok) {
+                          setPasteText("");
+                          setShowBulkPasteDrawer(false);
+                        } else {
+                          setPasteError(
+                            "ไม่สามารถแยกข้อความได้ กรุณาวางในรูปแบบ: ประเภท / รหัสสินค้า / จำนวน / ราคาขาย"
+                          );
+                        }
+                      }}
+                      className="h-8 px-3 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[12px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">
+                        content_paste_go
+                      </span>
+                      <span>นำเข้าลงตาราง</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {pasteNotice && (
+                <div className="rounded-lg bg-secondary-container/45 border border-secondary/35 px-3 py-1.5 text-[11.5px] font-semibold text-on-secondary-container flex items-center justify-between gap-2">
+                  <span>{pasteNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPasteNotice(null)}
+                    aria-label="ปิดข้อความแจ้งเตือน"
+                    className="text-on-secondary-container/70 hover:text-on-secondary-container cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      close
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* Shared datalists for fast category & color entry */}
+              <datalist id="bulk-table-categories">
+                {categoryOptions.map((cat) => (
+                  <option key={cat} value={cat} />
+                ))}
+              </datalist>
+              {showPasteColorColumn && (
+                <datalist id="quick-paste-color-presets">
+                  {PRESET_COLORS.map((c) => (
+                    <option key={c.name} value={c.name} />
+                  ))}
+                </datalist>
+              )}
+
+              {/* Numbered Editable Table (Starts at 5 rows, expandable up to 50) */}
+              <div className="border border-outline-variant/50 rounded-xl overflow-hidden bg-surface-container-lowest">
+                <div className="overflow-x-auto max-h-[380px]">
+                  <table
+                    className={`w-full text-left border-collapse text-[12px] ${
+                      showPasteColorColumn ? "min-w-[700px]" : "min-w-[560px]"
+                    }`}
+                  >
+                    <thead className="sticky top-0 z-10 bg-surface-container-low border-b border-outline-variant/45 text-[11px] font-semibold text-on-surface-variant">
+                      <tr>
+                        <th className="py-2 px-2.5 w-16 text-center">ลำดับ</th>
+                        <th className="py-2 px-2">ประเภท / หมวดหมู่</th>
+                        <th className="py-2 px-2">รหัสสินค้า (SKU)</th>
+                        {showPasteColorColumn && (
+                          <th className="py-2 px-2">สี (ไม่บังคับ)</th>
+                        )}
+                        <th className="py-2 px-2 text-right w-24">จำนวน (ใบ)</th>
+                        <th className="py-2 px-2 text-right w-28">ราคาขาย (฿)</th>
+                        {isOwner && (
+                          <th className="py-2 px-2 text-right w-28">
+                            ทุน (฿ · ไม่บังคับ)
+                          </th>
+                        )}
+                        <th className="py-2 px-2 w-9" aria-label="ลบแถว" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-surface-container">
+                      {evaluatedBulkRows.map((entry, idx) => {
+                        const {
+                          row,
+                          rowNumber,
+                          blank,
+                          matchedProduct,
+                          skuCandidates,
+                          needsDuplicateChoice,
+                          error,
+                          isValid,
+                        } = entry;
+                        const colorHexVal =
+                          row.colorHex || resolveColorHex(row.colorName);
+                        const highlightMissingCat =
+                          Boolean(row.fromAiBill) &&
+                          !blank &&
+                          !entry.resolvedCategory;
+                        const highlightMissingSku =
+                          Boolean(row.fromAiBill) && !blank && !entry.cleanSku;
+                        const highlightMissingQty =
+                          Boolean(row.fromAiBill) && !blank && entry.qty <= 0;
+                        const highlightMissingSell =
+                          Boolean(row.fromAiBill) &&
+                          !blank &&
+                          !row.sellPrice.trim() &&
+                          entry.sellPrice <= 0;
+                        const highlightMissingCost =
+                          isOwner &&
+                          Boolean(row.fromAiBill) &&
+                          !blank &&
+                          !row.unitCost.trim();
+
+                        return (
+                          <tr
+                            key={row.id}
+                            className={`transition-colors ${
+                              needsDuplicateChoice
+                                ? "bg-amber-50/80"
+                                : error
+                                  ? "bg-error-container/20"
+                                  : isValid
+                                    ? "bg-secondary-container/12"
+                                    : "hover:bg-surface-container-low/45"
+                            }`}
+                          >
+                            {/* Row Number + Quiet Status */}
+                            <td className="py-1.5 px-2 text-center align-middle whitespace-nowrap">
+                              <div className="flex flex-col items-center leading-tight">
+                                <span
+                                  className={`font-mono text-[12px] font-bold tabular-nums ${
+                                    needsDuplicateChoice
+                                      ? "text-amber-800"
+                                      : error
+                                        ? "text-error"
+                                        : isValid
+                                          ? "text-primary"
+                                          : "text-on-surface-variant"
+                                  }`}
+                                >
+                                  #{rowNumber}
+                                </span>
+                                {!blank && (
+                                  <span
+                                    className={`text-[9.5px] font-semibold ${
+                                      needsDuplicateChoice
+                                        ? "text-amber-800"
+                                        : error
+                                          ? "text-error"
+                                          : matchedProduct
+                                            ? "text-secondary"
+                                            : "text-primary"
+                                    }`}
+                                  >
+                                    {needsDuplicateChoice
+                                      ? "รหัสซ้ำ"
+                                      : error
+                                        ? "ไม่ครบ"
+                                        : matchedProduct
+                                          ? "มีเดิม"
+                                          : "ใหม่"}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            {/* Category */}
+                            <td className="py-1.5 px-1.5">
+                              <input
+                                type="text"
+                                list="bulk-table-categories"
+                                value={row.category}
+                                maxLength={80}
+                                placeholder={
+                                  highlightMissingCat
+                                    ? "ต้องกรอกประเภท"
+                                    : idx === 0
+                                      ? "เช่น เป้สีหวาน"
+                                      : "ประเภทสินค้า"
+                                }
+                                aria-label={`ประเภทสินค้า แถวที่ ${rowNumber}`}
+                                onPaste={(e) => handleSmartCellPaste(e, idx)}
+                                onChange={(e) =>
+                                  handleUpdateBulkRow(row.id, {
+                                    category: e.target.value,
+                                  })
+                                }
+                                className={`w-full min-w-[115px] h-8 px-2 rounded-lg border text-[12.5px] text-on-surface focus:outline-none focus:border-primary focus:bg-surface-container-lowest ${
+                                  highlightMissingCat
+                                    ? "bg-amber-50 border-amber-400 placeholder:text-amber-800/80"
+                                    : "bg-surface-container-low/70 border-outline-variant/45 placeholder:text-on-surface-variant/50"
+                                }`}
+                              />
+                            </td>
+
+                            {/* SKU + Duplicate SKU Selector Chip */}
+                            <td className="py-1.5 px-1.5">
+                              <div className="flex flex-col gap-1">
+                                <input
+                                  type="text"
+                                  value={row.sku}
+                                  maxLength={64}
+                                  placeholder={
+                                    highlightMissingSku
+                                      ? "ต้องกรอก SKU"
+                                      : idx === 0
+                                        ? "เช่น 3085"
+                                        : "รหัสสินค้า"
+                                  }
+                                  aria-label={`รหัสสินค้า แถวที่ ${rowNumber}`}
+                                  onPaste={(e) => handleSmartCellPaste(e, idx)}
+                                  onChange={(e) =>
+                                    handleUpdateBulkRow(
+                                      row.id,
+                                      { sku: e.target.value },
+                                      true
+                                    )
+                                  }
+                                  className={`w-full min-w-[100px] h-8 px-2 rounded-lg border text-[12.5px] font-mono font-semibold text-on-surface placeholder:font-sans placeholder:font-normal focus:outline-none focus:border-primary focus:bg-surface-container-lowest ${
+                                    needsDuplicateChoice || highlightMissingSku
+                                      ? "bg-amber-50 border-amber-400 placeholder:text-amber-800/80"
+                                      : "bg-surface-container-low/70 border-outline-variant/45 placeholder:text-on-surface-variant/50"
+                                  }`}
+                                />
+                                {skuCandidates.length >= 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDuplicatePickerTarget({
+                                        kind: "bulk",
+                                        rowId: row.id,
+                                        rowNumber,
+                                        sku: entry.cleanSku,
+                                        candidates: skuCandidates,
+                                      })
+                                    }
+                                    className={`text-left text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer truncate max-w-[155px] ${
+                                      needsDuplicateChoice
+                                        ? "bg-amber-100 hover:bg-amber-200 border-amber-400 text-amber-900"
+                                        : "bg-secondary-container/60 border-secondary/40 text-on-secondary-container"
+                                    }`}
+                                  >
+                                    {needsDuplicateChoice
+                                      ? `ซ้ำ ${skuCandidates.length} ตัว · กดเลือกตัวไหน`
+                                      : matchedProduct
+                                        ? `เลือก: ${matchedProduct.name}`
+                                        : "สร้างเป็นตัวใหม่ (เปลี่ยน)"}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+
+                            {/* Optional Color */}
+                            {showPasteColorColumn && (
+                              <td className="py-1.5 px-1.5 whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {row.colorName.trim() ? (
+                                    <label
+                                      title="เปลี่ยนเฉดสี"
+                                      className="relative w-5 h-5 rounded-full border border-black/20 shrink-0 cursor-pointer overflow-hidden"
+                                      style={{ backgroundColor: colorHexVal }}
+                                    >
+                                      <input
+                                        type="color"
+                                        aria-label={`เฉดสี แถวที่ ${rowNumber}`}
+                                        value={colorHexVal}
+                                        onChange={(e) =>
+                                          handleUpdateBulkRow(row.id, {
+                                            colorHex: e.target.value,
+                                          })
+                                        }
+                                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                      />
+                                    </label>
+                                  ) : (
+                                    <span className="w-5 h-5 rounded-full border border-dashed border-outline-variant bg-surface-container-low shrink-0" />
+                                  )}
+                                  <input
+                                    type="text"
+                                    list="quick-paste-color-presets"
+                                    value={row.colorName}
+                                    maxLength={40}
+                                    placeholder="ไม่ระบุ"
+                                    aria-label={`ชื่อสี แถวที่ ${rowNumber}`}
+                                    onPaste={(e) => handleSmartCellPaste(e, idx)}
+                                    onChange={(e) =>
+                                      handleUpdateBulkRow(row.id, {
+                                        colorName: e.target.value,
+                                      })
+                                    }
+                                    className="w-24 h-8 px-2 rounded-lg bg-surface-container-low/70 border border-outline-variant/45 text-[12px] text-on-surface placeholder:text-on-surface-variant/50 focus:outline-none focus:border-primary focus:bg-surface-container-lowest"
+                                  />
+                                </div>
+                              </td>
+                            )}
+
+                            {/* Quantity */}
+                            <td className="py-1.5 px-1.5 text-right">
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={row.quantity}
+                                placeholder={
+                                  highlightMissingQty
+                                    ? "ระบุจำนวน"
+                                    : idx === 0
+                                      ? "10"
+                                      : "0"
+                                }
+                                aria-label={`จำนวนใบ แถวที่ ${rowNumber}`}
+                                onPaste={(e) => handleSmartCellPaste(e, idx)}
+                                onChange={(e) =>
+                                  handleUpdateBulkRow(row.id, {
+                                    quantity: e.target.value,
+                                  })
+                                }
+                                className={`w-20 h-8 px-2 text-right rounded-lg border text-[12.5px] font-bold text-secondary tabular-nums placeholder:font-normal focus:outline-none focus:border-primary focus:bg-surface-container-lowest ${
+                                  highlightMissingQty
+                                    ? "bg-amber-50 border-amber-400 placeholder:text-amber-800/80"
+                                    : "bg-surface-container-low/70 border-outline-variant/45 placeholder:text-on-surface-variant/50"
+                                }`}
+                              />
+                            </td>
+
+                            {/* Sell Price */}
+                            <td className="py-1.5 px-1.5 text-right">
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={row.sellPrice}
+                                placeholder={
+                                  highlightMissingSell
+                                    ? "กรอกราคาขาย"
+                                    : idx === 0
+                                      ? "200"
+                                      : "0"
+                                }
+                                aria-label={`ราคาขาย แถวที่ ${rowNumber}`}
+                                onPaste={(e) => handleSmartCellPaste(e, idx)}
+                                onChange={(e) =>
+                                  handleUpdateBulkRow(row.id, {
+                                    sellPrice: e.target.value,
+                                  })
+                                }
+                                className={`w-24 h-8 px-2 text-right rounded-lg border text-[12.5px] font-bold text-primary tabular-nums placeholder:font-normal focus:outline-none focus:border-primary focus:bg-surface-container-lowest ${
+                                  highlightMissingSell
+                                    ? "bg-amber-50 border-amber-400 placeholder:text-amber-800/80"
+                                    : "bg-surface-container-low/70 border-outline-variant/45 placeholder:text-on-surface-variant/50"
+                                }`}
+                              />
+                            </td>
+
+                            {/* Owner-Only Unit Cost */}
+                            {isOwner && (
+                              <td className="py-1.5 px-1.5 text-right">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={row.unitCost}
+                                  placeholder={
+                                    highlightMissingCost ? "กรอกทุน" : "ไม่ระบุ"
+                                  }
+                                  aria-label={`ราคาทุน แถวที่ ${rowNumber}`}
+                                  onPaste={(e) => handleSmartCellPaste(e, idx)}
+                                  onChange={(e) =>
+                                    handleUpdateBulkRow(row.id, {
+                                      unitCost: e.target.value,
+                                    })
+                                  }
+                                  className={`w-24 h-8 px-2 text-right rounded-lg border text-[12px] font-semibold text-on-surface tabular-nums placeholder:font-normal focus:outline-none focus:border-primary focus:bg-surface-container-lowest ${
+                                    highlightMissingCost
+                                      ? "bg-amber-50 border-amber-400 placeholder:text-amber-800/80"
+                                      : "bg-surface-container-low/70 border-outline-variant/45 placeholder:text-on-surface-variant/50"
+                                  }`}
+                                />
+                              </td>
+                            )}
+
+                            {/* Clear / Remove Row */}
+                            <td className="py-1.5 px-1.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleClearOrRemoveBulkRow(row.id)}
+                                disabled={
+                                  blank && bulkRows.length <= INITIAL_BULK_ROWS
+                                }
+                                aria-label={
+                                  bulkRows.length > INITIAL_BULK_ROWS
+                                    ? `ลบแถวที่ ${rowNumber}`
+                                    : `ล้างแถวที่ ${rowNumber}`
+                                }
+                                title={
+                                  bulkRows.length > INITIAL_BULK_ROWS
+                                    ? "ลบแถวนี้"
+                                    : "ล้างข้อมูลแถวนี้"
+                                }
+                                className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-on-surface-variant hover:text-error hover:bg-surface-container disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">
+                                  close
+                                </span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Add Row Footer Bar (+1 / +5 up to 50 max) */}
+                <div className="px-3 py-2.5 bg-surface-container-low/65 border-t border-outline-variant/40 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={bulkRows.length >= MAX_BULK_ROWS}
+                      onClick={() => handleAddBulkRows(1)}
+                      className="h-8 px-3 rounded-lg bg-primary hover:bg-primary-dim text-on-primary text-[12px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">
+                        add
+                      </span>
+                      <span>เพิ่ม 1 แถว</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkRows.length >= MAX_BULK_ROWS}
+                      onClick={() => handleAddBulkRows(5)}
+                      className="h-8 px-3 rounded-lg bg-surface-container-lowest hover:bg-primary-fixed/35 border border-outline-variant/55 text-primary text-[12px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">
+                        add
+                      </span>
+                      <span>
+                        เพิ่ม{" "}
+                        {Math.min(5, Math.max(0, MAX_BULK_ROWS - bulkRows.length)) ||
+                          5}{" "}
+                        แถว
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="text-[11.5px] text-on-surface-variant tabular-nums flex items-center gap-2 flex-wrap">
+                    <span>
+                      พร้อมนำเข้า{" "}
+                      <strong className="text-on-surface">
+                        {validBulkRows.length}
+                      </strong>{" "}
+                      รายการ
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {bulkRows.length >= MAX_BULK_ROWS
+                        ? `ครบสูงสุด ${MAX_BULK_ROWS} ช่องแล้ว`
+                        : `เพิ่มได้อีก ${MAX_BULK_ROWS - bulkRows.length} ช่อง (สูงสุด ${MAX_BULK_ROWS})`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {invalidBulkRows.length > 0 && (
+                <div className="rounded-lg bg-error-container/35 border border-error/30 px-3 py-2 text-[11.5px] text-error font-semibold">
+                  กรุณาตรวจสอบแถวที่ยังไม่ครบ:{" "}
+                  {invalidBulkRows
+                    .slice(0, 4)
+                    .map((r) => `แถว #${r.rowNumber} (${r.error})`)
+                    .join(" · ")}
+                  {invalidBulkRows.length > 4
+                    ? ` และอีก ${invalidBulkRows.length - 4} แถว`
+                    : ""}
+                </div>
+              )}
+
+              {/* Optional Collapsible Bill Info & Photo Attachment (Owner Mode Only — Hidden in Staff Mode) */}
+              {isOwner && (
+                <div className="rounded-xl border border-outline-variant/35 bg-surface-container-low/50 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasteBillOptions((prev) => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-[12px] font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[16px]">
+                        receipt_long
+                      </span>
+                      <span>
+                        ข้อมูลบิล / แนบรูปหลักฐาน (ไม่บังคับ · {billNumber})
+                      </span>
+                    </span>
+                    <span className="material-symbols-outlined text-[18px]">
+                      {showPasteBillOptions ? "expand_less" : "expand_more"}
+                    </span>
+                  </button>
+                  {showPasteBillOptions && (
+                    <div className="px-3.5 pb-3.5 pt-1 border-t border-outline-variant/25 flex flex-col gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input
+                          type="date"
+                          value={receiptDate}
+                          onChange={(e) => setReceiptDate(e.target.value)}
+                          className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[12.5px] text-on-surface"
+                        />
+                        <input
+                          type="text"
+                          maxLength={64}
+                          value={billNumber}
+                          onChange={(e) => setBillNumber(e.target.value)}
+                          placeholder="เลขที่บิล"
+                          className="h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[12.5px] font-mono text-on-surface"
+                        />
                         <select
                           value={paymentMethod}
                           onChange={(e) =>
@@ -2480,62 +3469,66 @@ export function StockInModal({
                             </option>
                           ))}
                         </select>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        disabled={isUploadingImage}
-                        onClick={() => cameraInputRef.current?.click()}
-                        className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[11.5px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[15px] text-primary">
-                          photo_camera
-                        </span>
-                        <span>ถ่ายรูปบิล</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isUploadingImage}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[11.5px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[15px] text-secondary">
-                          upload_file
-                        </span>
-                        <span>
-                          {isUploadingImage
-                            ? "กำลังย่อและอัปโหลดรูป..."
-                            : receiptImageUrl
-                              ? "เปลี่ยนรูปบิล"
-                              : "แนบรูปบิล"}
-                        </span>
-                      </button>
-                      {receiptImageUrl && (
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => setReceiptImageUrl("")}
-                          className="h-8 px-2 rounded-lg text-[11.5px] font-semibold text-error cursor-pointer"
+                          disabled={isUploadingImage}
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[11.5px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer"
                         >
-                          ลบรูป
+                          <span className="material-symbols-outlined text-[15px] text-primary">
+                            photo_camera
+                          </span>
+                          <span>ถ่ายรูปบิล</span>
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          disabled={isUploadingImage}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-[11.5px] font-semibold text-on-surface flex items-center gap-1 cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[15px] text-secondary">
+                            upload_file
+                          </span>
+                          <span>
+                            {isUploadingImage
+                              ? "กำลังย่อและอัปโหลดรูป..."
+                              : receiptImageUrl
+                                ? "เปลี่ยนรูปบิล"
+                                : "แนบรูปบิล"}
+                          </span>
+                        </button>
+                        {receiptImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setReceiptImageUrl("")}
+                            className="h-8 px-2 rounded-lg text-[11.5px] font-semibold text-error cursor-pointer"
+                          >
+                            ลบรูป
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
 
               {/* Batch Summary Bar */}
-              {validPasteRows.length > 0 && (
+              {validBulkRows.length > 0 && (
                 <div className="rounded-xl bg-primary-fixed/40 border border-primary/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <p className="text-[12.5px] font-bold text-on-primary-fixed">
-                      พร้อมนำเข้า {pasteTotals.skuCount} รุ่น ({validPasteRows.length} รายการ · รวม +
-                      {pasteTotals.totalUnits.toLocaleString()} ใบ)
+                      พร้อมนำเข้า {bulkTotals.skuCount} รุ่น ({validBulkRows.length} รายการ · รวม +
+                      {bulkTotals.totalUnits.toLocaleString()} ใบ)
+                      {bulkTotals.existingCount > 0 &&
+                        ` · เพิ่มสต็อกเดิม ${bulkTotals.existingCount}`}
+                      {bulkTotals.newCount > 0 &&
+                        ` · สร้างใหม่ ${bulkTotals.newCount}`}
                     </p>
                     <p className="text-[11px] text-on-surface-variant mt-0.5">
                       {isOwner
-                        ? pasteTotals.totalCost > 0
+                        ? bulkTotals.totalCost > 0
                           ? "ระบบจะเพิ่มสต็อกเข้าคลัง (และแยกตามสีหากระบุ) พร้อมบันทึกรายจ่ายลงบัญชีอัตโนมัติ"
                           : "ระบบจะเพิ่มสต็อกเข้าคลังทันที (สามารถกดเพิ่มสีและรูปสินค้าทีหลังได้ทุกเมื่อ)"
                         : "กดยืนยันเพื่อเพิ่มสต็อกเข้าคลังทันที (สามารถกดเพิ่มสีและรูปสินค้าทีหลังได้ทุกเมื่อ)"}
@@ -2548,7 +3541,7 @@ export function StockInModal({
                       </p>
                       <p className="text-[20px] font-bold text-primary tabular-nums leading-tight">
                         ฿
-                        {pasteTotals.totalCost.toLocaleString("th-TH", {
+                        {bulkTotals.totalCost.toLocaleString("th-TH", {
                           minimumFractionDigits: 0,
                           maximumFractionDigits: 2,
                         })}
@@ -2580,7 +3573,7 @@ export function StockInModal({
                 </button>
                 <button
                   type="button"
-                  disabled={validPasteRows.length === 0}
+                  disabled={validBulkRows.length === 0}
                   onClick={handleSubmitQuickPaste}
                   className="h-11 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13.5px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
@@ -2588,7 +3581,7 @@ export function StockInModal({
                     done_all
                   </span>
                   <span>
-                    ยืนยันนำเข้าทั้งหมด ({validPasteRows.length} รายการ)
+                    ยืนยันนำเข้าทั้งหมด ({validBulkRows.length} รายการ)
                   </span>
                 </button>
               </div>
@@ -2596,6 +3589,45 @@ export function StockInModal({
           )}
         </div>
       </div>
+
+      {/* Duplicate SKU Picker Popup */}
+      {duplicatePickerTarget && (
+        <DuplicateSkuPickerModal
+          sku={duplicatePickerTarget.sku}
+          role={role}
+          candidates={duplicatePickerTarget.candidates}
+          rowLabel={
+            duplicatePickerTarget.kind === "bulk"
+              ? `แถวที่ #${duplicatePickerTarget.rowNumber}`
+              : undefined
+          }
+          allowCreateNew
+          onSelectProduct={(picked) => {
+            if (duplicatePickerTarget.kind === "single") {
+              applySingleProductSelection(picked);
+              setDuplicatePickerTarget(null);
+            } else {
+              handleSelectBulkDuplicateProduct(
+                duplicatePickerTarget.rowId,
+                picked
+              );
+            }
+          }}
+          onCreateNew={() => {
+            if (duplicatePickerTarget.kind === "single") {
+              setSelectedSingleProductId(undefined);
+              setForceSingleCreateNew(true);
+            } else {
+              handleUpdateBulkRow(duplicatePickerTarget.rowId, {
+                targetProductId: undefined,
+                forceCreateNew: true,
+              });
+            }
+            setDuplicatePickerTarget(null);
+          }}
+          onClose={() => setDuplicatePickerTarget(null)}
+        />
+      )}
     </div>
   );
 }

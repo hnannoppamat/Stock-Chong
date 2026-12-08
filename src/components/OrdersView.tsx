@@ -1265,6 +1265,53 @@ export const OrdersView = memo(function OrdersView({
                     </div>
                   )}
 
+                  {/* Attached Customer Chat Reference Photos (for side-by-side verification during packing) */}
+                  {order.referencePhotos && order.referencePhotos.length > 0 && (
+                    <div className="rounded-xl bg-[#f0f7ff]/75 border border-[#93c5fd]/70 px-3 py-2 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-[#144a8c] flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[15px]">
+                            photo_library
+                          </span>
+                          <span>
+                            รูปแชทอ้างอิงจากลูกค้า ({order.referencePhotos.length} รูป)
+                          </span>
+                        </span>
+                        <span className="text-[10.5px] text-[#1d5ba6]">
+                          แตะรูปเพื่อขยายเทียบตอนแพ็ค
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                        {order.referencePhotos.map((photoUrl, pIdx) => (
+                          <button
+                            key={`${order.id}-ref-${pIdx}`}
+                            type="button"
+                            onClick={() =>
+                              setPreviewItemImage({
+                                src: photoUrl,
+                                title: `รูปแชทลูกค้า #${order.id} (${pIdx + 1}/${order.referencePhotos!.length})`,
+                                subtitle: `ลูกค้า: ${order.customerName}`,
+                              })
+                            }
+                            className="relative w-14 h-16 rounded-lg overflow-hidden border border-[#93c5fd] bg-white shrink-0 cursor-zoom-in group"
+                            title="แตะเพื่อขยายรูปแชทลูกค้า"
+                          >
+                            <img
+                              src={photoUrl}
+                              alt={`รูปแชทลูกค้า ${pIdx + 1}`}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/65 text-white text-[9px] font-bold tabular-nums">
+                              {pIdx + 1}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {order.items.map((item, itemIdx) => {
                     const resolvedImg = resolveOrderItemImage(item, products);
                     const itemPhotoKey = `${order.id}:${itemIdx}`;
@@ -1452,6 +1499,11 @@ export const OrdersView = memo(function OrdersView({
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-1.5 flex-wrap text-[11.5px] text-on-surface-variant min-w-0">
                               <span className="font-mono">{item.sku}</span>
+                              {item.productId?.startsWith("temp_") && (
+                                <span className="text-primary font-semibold">
+                                  · ชั่วคราว (ยังไม่ลงคลัง)
+                                </span>
+                              )}
                               {item.colorName && (
                                 <span className="inline-flex items-center gap-1 text-on-surface font-semibold bg-surface-container px-1.5 py-0.5 rounded-md">
                                   <span

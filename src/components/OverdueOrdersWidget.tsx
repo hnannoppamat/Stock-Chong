@@ -244,43 +244,7 @@ export function OverdueOrdersWidget({
           : "shipping";
 
   if (overdueEntries.length === 0) {
-    return (
-      <section
-        aria-label="สรุปออเดอร์ค้างเกิน 1 วัน"
-        className="rounded-xl bg-surface-container-lowest border border-outline-variant/45 px-4 py-3 flex items-center justify-between gap-3 flex-wrap"
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#e8fbf0] border border-[#95e3bb]/80 text-[#126642] flex items-center justify-center shrink-0">
-            <span className="material-symbols-outlined text-[20px]">
-              task_alt
-            </span>
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-[13.5px] font-bold text-on-surface">
-                ออเดอร์ค้างเกิน 1 วัน
-              </h2>
-              <span className="px-2 py-0.5 rounded-md bg-[#e8fbf0] text-[#126642] text-[11px] font-bold tabular-nums">
-                0 รายการ
-              </span>
-            </div>
-            <p className="text-[11.5px] text-on-surface-variant truncate">
-              จัดการออเดอร์ได้ทันเวลาทั้งหมด ไม่มีรายการค้างจัดส่งเกิน 24 ชั่วโมง
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => onNavigateOrdersWithTab("pending")}
-          className="h-8 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/45 text-on-surface text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-        >
-          <span>หน้าออเดอร์</span>
-          <span className="material-symbols-outlined text-[15px]">
-            arrow_forward
-          </span>
-        </button>
-      </section>
-    );
+    return null;
   }
 
   return (

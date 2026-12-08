@@ -1056,14 +1056,14 @@ export function EditProductModal({
               </div>
             </div>
 
-            {/* Optional Search Tags + 1-click Auto-Tag from Product Photo */}
+            {/* Optional Extra Details (Searchable) + 1-click Auto-Fill from Product Photo */}
             <div className="p-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/40 flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label className="text-[12px] font-semibold text-on-surface flex items-center gap-1">
                   <span className="material-symbols-outlined text-[15px] text-primary">
-                    tag
+                    sticky_note_2
                   </span>
-                  <span>จุดเด่น/คำค้น (ไม่บังคับ · ช่วยผู้ช่วยค้นหา)</span>
+                  <span>รายละเอียดเพิ่มเติม (ไม่บังคับ · ค้นหาได้ทั้งหมด)</span>
                 </label>
                 {(imageUrl || editableColors.some((c) => Boolean(c.imageUrl))) && (
                   <button
@@ -1085,7 +1085,7 @@ export function EditProductModal({
                       });
                       setGeneratingTags(false);
                       if (!result.ok || !result.tags) {
-                        setTagError(result.error || "สร้างคำค้นไม่สำเร็จ");
+                        setTagError(result.error || "สร้างรายละเอียดเพิ่มเติมไม่สำเร็จ");
                         return;
                       }
                       setSearchTags((prev) =>
@@ -1104,18 +1104,18 @@ export function EditProductModal({
                       {generatingTags ? "progress_activity" : "auto_awesome"}
                     </span>
                     <span>
-                      {generatingTags ? "กำลังอ่านรูป..." : "สร้างคำค้นจากรูป"}
+                      {generatingTags ? "กำลังอ่านรูป..." : "สร้างรายละเอียดจากรูป"}
                     </span>
                   </button>
                 )}
               </div>
-              <input
-                type="text"
+              <textarea
+                rows={2}
                 maxLength={300}
                 value={searchTags}
                 onChange={(e) => setSearchTags(e.target.value)}
-                placeholder="เช่น หนังลิ้นจี่, เป้ได้สะพายได้, ลาคอส, ผู้หญิง, กันน้ำ"
-                className="w-full h-9 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                placeholder="เช่น หนังลิ้นจี่, เป้ได้สะพายได้, ซิปทอง, มีสายยาวปรับได้, ลาคอส, กันน้ำ"
+                className="w-full p-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary resize-y"
               />
               {tagError && (
                 <p className="text-[11px] font-semibold text-error">{tagError}</p>

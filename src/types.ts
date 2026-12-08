@@ -159,6 +159,7 @@ export interface Order {
   shippedBy?: string;
   deliveryConfirmedBy?: string;
   shareToken?: string;
+  referencePhotos?: string[];
   items: OrderItem[];
 }
 

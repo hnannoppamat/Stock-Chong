@@ -1322,6 +1322,16 @@ export function subscribeOrders(
             shareToken: isValidShareToken(data.shareToken)
               ? data.shareToken
               : undefined,
+            referencePhotos: Array.isArray(data.referencePhotos)
+              ? data.referencePhotos
+                  .filter(
+                    (u: unknown): u is string =>
+                      typeof u === "string" &&
+                      (u.startsWith("https://") || u.startsWith("/api/photos/")) &&
+                      u.length <= 2000
+                  )
+                  .slice(0, 6)
+              : undefined,
             items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
           } as Order,
         };
@@ -1626,6 +1636,13 @@ export async function createOrderDoc(uid: string, order: Order) {
         ? order.createdBy.trim().slice(0, LIMITS.OWNER_NAME_MAX)
         : undefined,
     shareToken: isValidShareToken(order.shareToken) ? order.shareToken : undefined,
+    referencePhotos:
+      Array.isArray(order.referencePhotos) && order.referencePhotos.length > 0
+        ? order.referencePhotos
+            .map((u) => sanitizeFirestoreImageUrl(u))
+            .filter((u): u is string => Boolean(u && u.length <= 2000))
+            .slice(0, 6)
+        : undefined,
     items: sanitizeOrderItems(order.items),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),

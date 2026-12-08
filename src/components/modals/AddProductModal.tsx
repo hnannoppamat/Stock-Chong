@@ -1,8 +1,10 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
 import { uploadPhoto, type PhotoUploadStage } from "../../utils/image";
 import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
+import { parseQuickProductTextLocal } from "../../utils/quickProductParser";
 import { ResilientImage } from "../ResilientImage";
+import { DuplicateSkuPickerModal } from "./DuplicateSkuPickerModal";
 import {
   PRESET_COLORS,
   PRODUCT_GENDER_PRESETS,
@@ -13,18 +15,42 @@ import {
 
 interface AddProductModalProps {
   role: RoleMode;
+  products?: ProductItem[];
   categories: string[];
   staffNames?: string[];
   onAddCategory: (categoryName: string) => void;
+  onSwitchToBulkPaste?: () => void;
+  onSwitchToAiBill?: () => void;
+  /** [TEMPORARY] Remove once batch-photo product import is no longer needed */
+  onSwitchToTempBatchPhoto?: () => void;
+  onRestockExistingProduct?: (
+    productId: string,
+    payload: {
+      addStock: number;
+      addedBy: string;
+      unitCostThb?: number;
+      sellPriceThb?: number;
+      colors?: ProductColorVariant[];
+    }
+  ) => void;
   onClose: () => void;
   onSave: (product: Omit<ProductItem, "id" | "updatedAt">) => void;
 }
 
+function normalizeSkuKey(raw: string): string {
+  return raw.trim().replace(/#/g, "").toLowerCase();
+}
+
 export function AddProductModal({
   role,
+  products = [],
   categories,
   staffNames = [],
   onAddCategory,
+  onSwitchToBulkPaste,
+  onSwitchToAiBill,
+  onSwitchToTempBatchPhoto,
+  onRestockExistingProduct,
   onClose,
   onSave,
 }: AddProductModalProps) {
@@ -73,6 +99,18 @@ export function AddProductModal({
   const [searchTags, setSearchTags] = useState("");
   const [generatingTags, setGeneratingTags] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
+  const [showQuickPaste, setShowQuickPaste] = useState(false);
+  const [quickPasteText, setQuickPasteText] = useState("");
+  const [isParsingQuickPaste, setIsParsingQuickPaste] = useState(false);
+  const [quickPasteError, setQuickPasteError] = useState<string | null>(null);
+  const [quickPasteSummary, setQuickPasteSummary] = useState<string | null>(null);
+  const [showDuplicateSkuModal, setShowDuplicateSkuModal] = useState(false);
+
+  const matchingExistingProducts = useMemo(() => {
+    const key = normalizeSkuKey(sku);
+    if (!key) return [];
+    return products.filter((p) => normalizeSkuKey(p.sku) === key);
+  }, [sku, products]);
 
   const hasColors = selectedColors.length > 0;
   const totalColorStock = selectedColors.reduce(
@@ -213,18 +251,146 @@ export function AddProductModal({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isUploadingMainPhoto || uploadingColorIdx !== null) return;
-    const cleanAddedBy = addedBy.trim().slice(0, 80);
-    if (!cleanAddedBy) {
-      setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
-      addedByInputRef.current?.focus();
+  const handlePasteFromClipboard = async () => {
+    setQuickPasteError(null);
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
+      setQuickPasteError(
+        "เบราว์เซอร์นี้ไม่รองรับการวางอัตโนมัติ กรุณากดค้างในช่องแล้วเลือก 'วาง' (Paste)"
+      );
       return;
     }
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText || !clipText.trim()) {
+        setQuickPasteError("ไม่พบข้อความในคลิปบอร์ด กรุณาคัดลอกข้อความสินค้าก่อน");
+        return;
+      }
+      setQuickPasteText(clipText.trim());
+    } catch {
+      setQuickPasteError(
+        "ไม่สามารถอ่านคลิปบอร์ดได้ กรุณากดค้างในช่องข้อความแล้วเลือก 'วาง' (Paste)"
+      );
+    }
+  };
+
+  const handleParseQuickPaste = () => {
+    const trimmed = quickPasteText.trim();
+    if (!trimmed || isParsingQuickPaste) return;
+    setIsParsingQuickPaste(true);
+    setQuickPasteError(null);
+    setQuickPasteSummary(null);
+
+    const p = parseQuickProductTextLocal({
+      text: trimmed,
+      categories,
+      role,
+    });
+    setIsParsingQuickPaste(false);
+    const filledFields: string[] = [];
+
+    if (p.addedBy && !addedBy.trim()) {
+      setAddedBy(p.addedBy);
+      if (addedByError) setAddedByError("");
+      filledFields.push("ชื่อผู้เพิ่ม");
+    }
+    if (p.sku) {
+      setSku(p.sku);
+      filledFields.push("รหัสสินค้า");
+    }
+    if (p.name) {
+      setName(p.name);
+      filledFields.push("ชื่อสินค้า");
+    }
+    if (p.category) {
+      const matchedExisting = categories.find(
+        (cat) => cat.trim().toLowerCase() === p.category.trim().toLowerCase()
+      );
+      if (matchedExisting) {
+        setCategory(matchedExisting);
+      } else {
+        onAddCategory(p.category.trim());
+        setCategory(p.category.trim());
+      }
+      filledFields.push("หมวดหมู่");
+    }
+    if (p.colors && p.colors.length > 0) {
+      const mappedColors: ProductColorVariant[] = p.colors.map((c) => {
+        const presetMatch = PRESET_COLORS.find(
+          (pr) =>
+            pr.name.toLowerCase() === c.name.toLowerCase() ||
+            pr.name.toLowerCase().includes(c.name.toLowerCase())
+        );
+        return {
+          name: c.name,
+          hex: presetMatch?.hex || c.hex || "#94a3b8",
+          stock: Math.max(0, Math.round(c.stock || 0)),
+        };
+      });
+      setSelectedColors(mappedColors);
+      filledFields.push(`สี ${mappedColors.length} สี`);
+    } else if (p.stock !== null && p.stock >= 0) {
+      setStock(String(p.stock));
+      filledFields.push("จำนวนคงเหลือ");
+    }
+    if (p.lowThreshold !== null && p.lowThreshold >= 1) {
+      setLowThreshold(String(p.lowThreshold));
+      filledFields.push("แจ้งเตือนใกล้หมด");
+    }
+    if (role === "owner" && p.landedCostThb !== null && p.landedCostThb >= 0) {
+      setCost(String(p.landedCostThb));
+      filledFields.push("ต้นทุน");
+    }
+    if (p.sellPriceThb !== null && p.sellPriceThb >= 0) {
+      setSellPrice(String(p.sellPriceThb));
+      filledFields.push("ราคาขาย");
+    }
+
+    let filledAnySpec = false;
+    if (p.size) {
+      setSize(p.size);
+      filledAnySpec = true;
+      filledFields.push("ขนาด");
+    }
+    if (p.material) {
+      setMaterial(p.material);
+      filledAnySpec = true;
+      filledFields.push("ผ้า/วัสดุ");
+    }
+    if (p.usageStyle) {
+      setUsageStyle(p.usageStyle);
+      filledAnySpec = true;
+      filledFields.push("รูปแบบใช้งาน");
+    }
+    if (p.targetGender) {
+      setTargetGender(p.targetGender);
+      filledAnySpec = true;
+      filledFields.push("สำหรับเพศ");
+    }
+    if (filledAnySpec) {
+      setShowOptionalSpecs(true);
+    }
+
+    if (p.extraDetails) {
+      setSearchTags(p.extraDetails.slice(0, 300));
+      filledFields.push("รายละเอียดเพิ่มเติม");
+    }
+
+    if (filledFields.length === 0) {
+      setQuickPasteError(
+        "ไม่พบข้อมูลสินค้าที่ชัดเจนในข้อความนี้ กรุณาตรวจสอบข้อความแล้วลองใหม่"
+      );
+      return;
+    }
+
+    setQuickPasteSummary(
+      `วิเคราะห์และกรอกข้อมูลให้อัตโนมัติแล้ว ${filledFields.length} ช่อง (${filledFields.join(", ")})`
+    );
+  };
+
+  const buildProductPayload = () => {
+    const cleanAddedBy = addedBy.trim().slice(0, 80);
     const cleanSku = sku.trim();
     const cleanName = name.trim();
-    if (!cleanSku && !cleanName) return;
     const resolvedSku =
       cleanSku ||
       `SKU-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
@@ -243,10 +409,10 @@ export function AddProductModal({
     const cleanMaterial = material.trim().slice(0, 100);
     const cleanUsageStyle = usageStyle.trim().slice(0, 100);
     const cleanTargetGender = targetGender.trim().slice(0, 60);
-    onSave({
+    return {
       name: resolvedName,
       sku: resolvedSku,
-      origin: "cn",
+      origin: "cn" as const,
       category,
       stock: finalStock,
       lowThreshold: Math.max(1, parseInt(lowThreshold, 10) || 10),
@@ -261,8 +427,65 @@ export function AddProductModal({
       usageStyle: cleanUsageStyle || undefined,
       targetGender: cleanTargetGender || undefined,
       addedBy: cleanAddedBy,
-    });
+    };
+  };
+
+  const finalizeCreateNewProduct = () => {
+    const payload = buildProductPayload();
+    onSave(payload);
+    setShowDuplicateSkuModal(false);
     onClose();
+  };
+
+  const handleSelectExistingDuplicate = (existing: ProductItem) => {
+    const cleanAddedBy = addedBy.trim().slice(0, 80);
+    if (!cleanAddedBy) {
+      setShowDuplicateSkuModal(false);
+      setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนเลือกเพิ่มสต็อก");
+      addedByInputRef.current?.focus();
+      return;
+    }
+    const payload = buildProductPayload();
+    if (onRestockExistingProduct) {
+      onRestockExistingProduct(existing.id, {
+        addStock: payload.stock,
+        addedBy: cleanAddedBy,
+        unitCostThb:
+          role === "owner" && cost.trim() !== ""
+            ? Math.max(0, parseFloat(cost) || 0)
+            : undefined,
+        sellPriceThb:
+          sellPrice.trim() !== ""
+            ? Math.max(0, parseFloat(sellPrice) || 0)
+            : undefined,
+        colors: payload.colors,
+      });
+      setShowDuplicateSkuModal(false);
+      onClose();
+      return;
+    }
+    setShowDuplicateSkuModal(false);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isUploadingMainPhoto || uploadingColorIdx !== null) return;
+    const cleanAddedBy = addedBy.trim().slice(0, 80);
+    if (!cleanAddedBy) {
+      setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
+      addedByInputRef.current?.focus();
+      return;
+    }
+    const cleanSku = sku.trim();
+    const cleanName = name.trim();
+    if (!cleanSku && !cleanName) return;
+
+    if (matchingExistingProducts.length > 0) {
+      setShowDuplicateSkuModal(true);
+      return;
+    }
+
+    finalizeCreateNewProduct();
   };
 
   return (
@@ -304,6 +527,195 @@ export function AddProductModal({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3">
+          {/* Mode Shortcuts inside เพิ่มสินค้าใหม่: วางหลายรายการ (All) + AI อ่านบิล (Owner Only) */}
+          {(onSwitchToBulkPaste || (role === "owner" && onSwitchToAiBill)) && (
+            <div
+              className={`grid gap-2 ${
+                role === "owner" && onSwitchToBulkPaste && onSwitchToAiBill
+                  ? "grid-cols-2"
+                  : "grid-cols-1"
+              }`}
+            >
+              {onSwitchToBulkPaste && (
+                <button
+                  type="button"
+                  onClick={onSwitchToBulkPaste}
+                  className="h-10 px-3 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[12.5px] font-bold flex items-center justify-center gap-1.5 shadow-2xs active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    table_rows
+                  </span>
+                  <span>วางหลายรายการ</span>
+                </button>
+              )}
+              {role === "owner" && onSwitchToAiBill && (
+                <button
+                  type="button"
+                  onClick={onSwitchToAiBill}
+                  className="h-10 px-3 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[12.5px] font-bold flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    auto_awesome
+                  </span>
+                  <span>AI อ่านบิล</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* [TEMPORARY] Multi-photo AI product importer — easy to remove later */}
+          {onSwitchToTempBatchPhoto && (
+            <button
+              type="button"
+              onClick={onSwitchToTempBatchPhoto}
+              className="w-full px-3 py-2.5 rounded-xl border border-dashed border-primary/60 bg-primary/5 hover:bg-primary/10 text-left flex items-center justify-between gap-2.5 transition-colors active:scale-[0.99] cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[20px]">
+                    add_photo_alternate
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[12.5px] font-bold text-primary">
+                      อัปโหลดหลายรูปให้ AI วิเคราะห์ข้อมูล
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300/80">
+                      ชั่วคราว
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-on-surface-variant truncate">
+                    เลือกรูปสินค้าหลายรูปพร้อมกัน ระบบวิเคราะห์และกรอกข้อมูลให้อัตโนมัติ
+                  </p>
+                </div>
+              </div>
+              <span className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                arrow_forward
+              </span>
+            </button>
+          )}
+
+          {/* Quick Paste Single-Product Smart Recognition Bar */}
+          <div className="rounded-xl border border-[#f5aa6e]/80 bg-[#fff5eb] p-2.5 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="material-symbols-outlined text-[18px] text-[#b45309] shrink-0">
+                  content_paste_go
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-bold text-[#7c2d12] truncate">
+                    วางรายการด่วน (ช่วยแยกและกรอกทุกช่องอัตโนมัติ)
+                  </p>
+                  <p className="text-[10.5px] text-[#9a3412]/85 truncate">
+                    วางข้อมูลรายละเอียดสินค้าเพิ่มเติม ระบบช่วยกรอกแต่ละช่องให้ทันที
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowQuickPaste((prev) => !prev);
+                  setQuickPasteError(null);
+                }}
+                className={`h-8 px-3 rounded-lg text-[12px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                  showQuickPaste
+                    ? "bg-white border border-[#f5aa6e] text-[#8a3900] hover:bg-[#ffe4cc]"
+                    : "bg-[#f97316] text-white hover:bg-[#ea580c] shadow-xs"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px]">
+                  {showQuickPaste ? "expand_less" : "content_paste_go"}
+                </span>
+                <span>{showQuickPaste ? "ซ่อน" : "วางรายการด่วน"}</span>
+              </button>
+            </div>
+
+            {showQuickPaste && (
+              <div className="flex flex-col gap-2 pt-2 border-t border-[#f5aa6e]/40">
+                <textarea
+                  rows={4}
+                  maxLength={3000}
+                  value={quickPasteText}
+                  onChange={(e) => {
+                    setQuickPasteText(e.target.value);
+                    if (quickPasteError) setQuickPasteError(null);
+                  }}
+                  placeholder={
+                    role === "owner"
+                      ? "วางหรือพิมพ์ข้อมูลสินค้าทั้งหมด (ไทย/จีน/อังกฤษ) เช่น:\nรุ่น 3085 กระเป๋าสะพายข้างแฟชั่น หนัง PU กันน้ำ ขนาด 8 นิ้ว สะพายได้ถือได้ ผู้หญิง ราคาขาย 290 ทุน 145 สีดำ 10 ใบ สีครีม 5 ใบ ซิปทอง มีสายยาวปรับได้ ช่องใส่ของ 3 ช่อง"
+                      : "วางหรือพิมพ์ข้อมูลสินค้าทั้งหมด (ไทย/จีน/อังกฤษ) เช่น:\nรุ่น 3085 กระเป๋าสะพายข้างแฟชั่น หนัง PU กันน้ำ ขนาด 8 นิ้ว สะพายได้ถือได้ ผู้หญิง ราคาขาย 290 สีดำ 10 ใบ สีครีม 5 ใบ ซิปทอง มีสายยาวปรับได้ ช่องใส่ของ 3 ช่อง"
+                  }
+                  className="w-full p-2.5 rounded-lg bg-white border border-[#f5aa6e]/70 text-[12.5px] text-on-surface placeholder:text-on-surface-variant/70 leading-relaxed focus:outline-none focus:border-[#ea580c] resize-y"
+                />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={isParsingQuickPaste}
+                    onClick={handlePasteFromClipboard}
+                    className="h-9 px-3 rounded-lg bg-white border border-[#f5aa6e] text-[#8a3900] hover:bg-[#ffe4cc] text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      content_paste_go
+                    </span>
+                    <span>วางจากคลิปบอร์ด</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!quickPasteText.trim() || isParsingQuickPaste}
+                    onClick={handleParseQuickPaste}
+                    className="flex-1 min-w-[170px] h-9 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[16px] ${
+                        isParsingQuickPaste ? "animate-spin" : ""
+                      }`}
+                    >
+                      {isParsingQuickPaste ? "progress_activity" : "auto_awesome"}
+                    </span>
+                    <span>
+                      {isParsingQuickPaste
+                        ? "กำลังวิเคราะห์และกรอกข้อมูล..."
+                        : "วิเคราะห์และกรอกข้อมูลอัตโนมัติ"}
+                    </span>
+                  </button>
+                  {quickPasteText && !isParsingQuickPaste && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickPasteText("");
+                        setQuickPasteError(null);
+                        setQuickPasteSummary(null);
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-white/80 text-on-surface-variant hover:text-error text-[12px] font-medium cursor-pointer"
+                    >
+                      ล้าง
+                    </button>
+                  )}
+                </div>
+                {quickPasteError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg px-2.5 py-2 bg-error-container/50 border border-error/40 text-error text-[11.5px] flex items-start gap-1.5"
+                  >
+                    <span className="material-symbols-outlined text-[15px] shrink-0 mt-0.5">
+                      error
+                    </span>
+                    <span>{quickPasteError}</span>
+                  </div>
+                )}
+                {quickPasteSummary && (
+                  <div className="rounded-lg px-2.5 py-2 bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11.5px] font-medium flex items-start gap-1.5">
+                    <span className="material-symbols-outlined text-[15px] text-emerald-700 shrink-0 mt-0.5">
+                      check_circle
+                    </span>
+                    <span>{quickPasteSummary}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Product Image Upload */}
           <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
             <div className="relative w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
@@ -486,16 +898,31 @@ export function AddProductModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[12px] font-medium text-on-surface-variant mb-1">
-                รหัสสินค้า (SKU) *
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block text-[12px] font-medium text-on-surface-variant">
+                  รหัสสินค้า (SKU) *
+                </label>
+                {matchingExistingProducts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDuplicateSkuModal(true)}
+                    className="text-[10.5px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-1.5 py-0.5 rounded-md cursor-pointer transition-colors"
+                  >
+                    ซ้ำในคลัง {matchingExistingProducts.length} ตัว · เลือก
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 required={!name.trim()}
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
                 placeholder="เช่น 3085 หรือ SKU-BAG-01"
-                className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] font-mono text-on-surface focus:outline-none focus:border-primary"
+                className={`w-full h-11 px-3 rounded-lg border text-[14px] font-mono text-on-surface focus:outline-none ${
+                  matchingExistingProducts.length > 0
+                    ? "bg-amber-50/70 border-amber-400 focus:border-amber-500"
+                    : "bg-surface-container-low border-outline-variant/40 focus:border-primary"
+                }`}
               />
             </div>
             <div>
@@ -798,14 +1225,14 @@ export function AddProductModal({
             )}
           </div>
 
-          {/* Optional Search Tags + 1-click Auto-Tag from Product Photo */}
+          {/* Optional Extra Details (Searchable) + 1-click Auto-Fill from Product Photo */}
           <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="text-[12px] font-semibold text-on-surface flex items-center gap-1">
                 <span className="material-symbols-outlined text-[15px] text-primary">
-                  tag
+                  sticky_note_2
                 </span>
-                <span>จุดเด่น/คำค้น (ไม่บังคับ · ช่วยผู้ช่วยค้นหา)</span>
+                <span>รายละเอียดเพิ่มเติม (ไม่บังคับ · ค้นหาได้ทั้งหมด)</span>
               </label>
               {(imageUrl || selectedColors.some((c) => Boolean(c.imageUrl))) && (
                 <button
@@ -827,7 +1254,7 @@ export function AddProductModal({
                     });
                     setGeneratingTags(false);
                     if (!result.ok || !result.tags) {
-                      setTagError(result.error || "สร้างคำค้นไม่สำเร็จ");
+                      setTagError(result.error || "สร้างรายละเอียดเพิ่มเติมไม่สำเร็จ");
                       return;
                     }
                     setSearchTags((prev) =>
@@ -846,18 +1273,18 @@ export function AddProductModal({
                     {generatingTags ? "progress_activity" : "auto_awesome"}
                   </span>
                   <span>
-                    {generatingTags ? "กำลังอ่านรูป..." : "สร้างคำค้นจากรูป"}
+                    {generatingTags ? "กำลังอ่านรูป..." : "สร้างรายละเอียดจากรูป"}
                   </span>
                 </button>
               )}
             </div>
-            <input
-              type="text"
+            <textarea
+              rows={2}
               maxLength={300}
               value={searchTags}
               onChange={(e) => setSearchTags(e.target.value)}
-              placeholder="เช่น หนังลิ้นจี่, เป้ได้สะพายได้, ลาคอส, ผู้หญิง, กันน้ำ"
-              className="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+              placeholder="เช่น หนังลิ้นจี่, เป้ได้สะพายได้, ซิปทอง, มีสายยาวปรับได้, ลาคอส, กันน้ำ (ข้อมูลนอกเหนือจากช่องด้านบนจะถูกเก็บไว้ที่นี่และค้นหาได้)"
+              className="w-full p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant/45 text-[12.5px] text-on-surface focus:outline-none focus:border-primary resize-y"
             />
             {tagError && (
               <p className="text-[11px] font-semibold text-error">{tagError}</p>
@@ -1272,6 +1699,18 @@ export function AddProductModal({
           </div>
         </form>
       </div>
+
+      {showDuplicateSkuModal && matchingExistingProducts.length > 0 && (
+        <DuplicateSkuPickerModal
+          sku={sku.trim()}
+          role={role}
+          candidates={matchingExistingProducts}
+          allowCreateNew
+          onSelectProduct={handleSelectExistingDuplicate}
+          onCreateNew={finalizeCreateNewProduct}
+          onClose={() => setShowDuplicateSkuModal(false)}
+        />
+      )}
     </div>
   );
 }

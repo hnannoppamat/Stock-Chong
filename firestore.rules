@@ -161,7 +161,7 @@ service cloud.firestore {
           'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
           'deliveryNote', 'deliveryConfirmedAt',
           'createdBy', 'packedBy', 'readyBy', 'shippedBy', 'deliveryConfirmedBy',
-          'shareToken', 'items',
+          'shareToken', 'items', 'referencePhotos',
           'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == userId && isValidId(data.ownerUid) &&
@@ -188,6 +188,16 @@ service cloud.firestore {
         isOptionalString(data, 'deliveryConfirmedBy', 80) &&
         (!('shareToken' in data) || isValidShareToken(data.shareToken)) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        (!('referencePhotos' in data) || (
+          data.referencePhotos is list &&
+          data.referencePhotos.size() <= 6 &&
+          (data.referencePhotos.size() == 0 || (
+            data.referencePhotos[0] is string &&
+            data.referencePhotos[0].size() >= 1 &&
+            data.referencePhotos[0].size() <= 2000 &&
+            data.referencePhotos[0].matches('^https://.*')
+          ))
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -784,7 +794,7 @@ service cloud.firestore {
                     'deliveryMethod', 'deliveryProofImage', 'cashReceivedThb',
                     'deliveryNote', 'deliveryConfirmedAt',
                     'createdBy', 'packedBy', 'readyBy', 'shippedBy', 'deliveryConfirmedBy',
-                    'shareToken', 'items', 'updatedAt'
+                    'shareToken', 'items', 'referencePhotos', 'updatedAt'
                   ])
                 )
               ) &&

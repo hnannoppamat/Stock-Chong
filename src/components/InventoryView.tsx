@@ -16,6 +16,7 @@ import {
   resolveProductDisplayImage,
   resolveProductHighResImage,
 } from "../utils/orderItemImage";
+import { exportSkuTaggedProductPhoto } from "../utils/skuWatermark";
 import { ImageLightboxModal, LightboxImageItem } from "./ImageLightboxModal";
 import { ResilientImage } from "./ResilientImage";
 
@@ -161,6 +162,8 @@ export const InventoryView = memo(function InventoryView({
   const [bulkTargetCategory, setBulkTargetCategory] = useState<string>("");
   const [bulkNewCategoryName, setBulkNewCategoryName] = useState("");
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[] | null>(null);
+  const [lightboxProduct, setLightboxProduct] = useState<ProductItem | null>(null);
+  const [savingSkuPhotoId, setSavingSkuPhotoId] = useState<string | null>(null);
 
   // Back-office Conversational Search Assistant ("ผู้ช่วยค้นหา")
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -340,14 +343,51 @@ export const InventoryView = memo(function InventoryView({
     [assistantLoading, assistantMessages, products, searchQuery]
   );
 
+  const handleSaveSkuTaggedPhoto = useCallback(
+    async (
+      product: ProductItem,
+      options?: { imageUrl?: string; colorName?: string }
+    ) => {
+      if (savingSkuPhotoId) return;
+      setSavingSkuPhotoId(product.id);
+      try {
+        const result = await exportSkuTaggedProductPhoto(product, {
+          imageUrl: options?.imageUrl,
+          colorName: options?.colorName,
+        });
+        const colorSuffix = options?.colorName ? ` (สี${options.colorName})` : "";
+        onNotify?.(
+          result === "shared"
+            ? `แชร์รูปติดรหัส ${product.sku}${colorSuffix} เรียบร้อย`
+            : `บันทึกรูปติดรหัส ${product.sku}${colorSuffix} พร้อมราคาแล้ว`,
+          "tag"
+        );
+      } catch (err) {
+        console.warn("[InventoryView] SKU tagged photo export failed:", err);
+        onNotify?.(
+          "ไม่สามารถสร้างรูปติดรหัสสินค้านี้ได้ ลองเปิดรูปแล้วลองใหม่อีกครั้ง",
+          "error"
+        );
+      } finally {
+        setSavingSkuPhotoId(null);
+      }
+    },
+    [onNotify, savingSkuPhotoId]
+  );
+
   const openProductLightbox = (product: ProductItem) => {
     const items: LightboxImageItem[] = [];
     const seen = new Set<string>();
-    const pushImg = (url: string | undefined, label: string, subtitle?: string) => {
+    const pushImg = (
+      url: string | undefined,
+      label: string,
+      subtitle?: string,
+      colorName?: string
+    ) => {
       const cleaned = typeof url === "string" ? url.trim() : "";
       if (!cleaned || seen.has(cleaned)) return;
       seen.add(cleaned);
-      items.push({ url: cleaned, label, subtitle });
+      items.push({ url: cleaned, label, subtitle, colorName });
     };
     const subtitle = `SKU: ${product.sku} · ฿${product.sellPriceThb.toLocaleString()} · คงเหลือ ${product.stock} ชิ้น`;
     const primaryHighRes = resolveProductHighResImage(product);
@@ -361,11 +401,13 @@ export const InventoryView = memo(function InventoryView({
         pushImg(
           c.imageUrl,
           `${product.name} — สี${c.name}`,
-          `SKU: ${product.sku} · สี${c.name}${typeof c.stock === "number" ? ` (เหลือ ${c.stock})` : ""}`
+          `SKU: ${product.sku} · สี${c.name}${typeof c.stock === "number" ? ` (เหลือ ${c.stock})` : ""}`,
+          c.name
         );
       });
     }
     if (items.length > 0) {
+      setLightboxProduct(product);
       setLightboxItems(items);
     }
   };
@@ -468,7 +510,9 @@ export const InventoryView = memo(function InventoryView({
   const lowStockItems = useMemo(
     () =>
       products
-        .filter((p) => p.stock < p.lowThreshold)
+        .filter(
+          (p) => p.stock < p.lowThreshold && p.restockStatus !== "no_restock"
+        )
         .sort((a, b) => {
           const ratioA = a.lowThreshold > 0 ? a.stock / a.lowThreshold : 0;
           const ratioB = b.lowThreshold > 0 ? b.stock / b.lowThreshold : 0;
@@ -524,7 +568,10 @@ export const InventoryView = memo(function InventoryView({
   }, [products, selectedCategory]);
 
   const scopedLowCount = useMemo(
-    () => categoryScopedProducts.filter((p) => p.stock < p.lowThreshold).length,
+    () =>
+      categoryScopedProducts.filter(
+        (p) => p.stock < p.lowThreshold && p.restockStatus !== "no_restock"
+      ).length,
     [categoryScopedProducts]
   );
   const scopedNormalCount = useMemo(
@@ -561,7 +608,7 @@ export const InventoryView = memo(function InventoryView({
           stockFilter === "all"
             ? true
             : stockFilter === "low"
-              ? p.stock < p.lowThreshold
+              ? p.stock < p.lowThreshold && p.restockStatus !== "no_restock"
               : stockFilter === "out"
                 ? p.stock <= 0
                 : p.stock >= p.lowThreshold;
@@ -628,7 +675,7 @@ export const InventoryView = memo(function InventoryView({
         stockFilter === "all"
           ? true
           : stockFilter === "low"
-            ? p.stock < p.lowThreshold
+            ? p.stock < p.lowThreshold && p.restockStatus !== "no_restock"
             : stockFilter === "out"
               ? p.stock <= 0
               : p.stock >= p.lowThreshold;
@@ -723,7 +770,7 @@ export const InventoryView = memo(function InventoryView({
     }
     if (stockFilter === "out") {
       return {
-        label: `หมดสต็อก (${scopedOutCount})`,
+        label: `สินค้าหมด (${scopedOutCount})`,
         icon: "error",
         badgeCount: scopedOutCount,
         buttonClass:
@@ -740,7 +787,7 @@ export const InventoryView = memo(function InventoryView({
       };
     }
     return {
-      label: "ตัวกรองด่วน (ทั้งหมด / สินค้าต่ำ / หมดสต็อก)",
+      label: "ตัวกรองด่วน (ทั้งหมด / สินค้าต่ำ / สินค้าหมด)",
       icon: "tune",
       badgeCount: 0,
       buttonClass:
@@ -847,68 +894,21 @@ export const InventoryView = memo(function InventoryView({
       )}
 
       {/* Page Header & Primary Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[20px] font-bold text-on-surface tracking-tight">
-            คลังสินค้า (Inventory)
-          </h1>
-          <p className="text-[12px] text-on-surface-variant tabular-nums mt-0.5">
-            {role === "owner"
-              ? `จัดการสต็อกกระเป๋า ต้นทุน และหมวดหมู่ทั้งหมด · บันทึกล่าสุด ${lastSyncedLabel}`
-              : `ตรวจเช็กสต็อกสินค้า สีคงเหลือ และส่งคำขอปรับสต็อกได้ทันที · อัปเดต ${lastSyncedLabel}`}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:flex-wrap">
-          {onOpenStockIn && (
-            <button
-              type="button"
-              onClick={() => onOpenStockIn("quick_paste")}
-              className="h-10 px-3 sm:px-3.5 rounded-xl bg-[#ffe4cc] hover:bg-[#ffd5b0] border border-[#f5aa6e] text-[#8a3900] text-[12.5px] sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                content_paste_go
-              </span>
-              <span>วางรายการด่วน</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenAddProduct}
-            className={`${
-              onOpenStockIn ? "" : "col-span-2 sm:col-span-1"
-            } h-10 px-3 sm:px-3.5 rounded-xl bg-[#e3f3ff] border border-[#92c9fa] text-[#1755a3] hover:bg-[#d1ebff] text-[12.5px] sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap`}
-          >
-            <span className="material-symbols-outlined text-[18px]">
-              add
-            </span>
-            <span>เพิ่มสินค้าใหม่</span>
-          </button>
-
-          <div className="col-span-2 sm:col-span-1 flex items-center gap-2">
-            {role === "owner" && (
-              <button
-                type="button"
-                onClick={handleExportStockReportCsv}
-                className="flex-1 sm:flex-initial h-10 px-3 sm:px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[12.5px] sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-              >
-                <span className="material-symbols-outlined text-[18px] text-secondary">
-                  download
-                </span>
-                <span>รายงานสต็อก (CSV)</span>
-              </button>
-            )}
-
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-[20px] font-bold text-on-surface tracking-tight truncate">
+              คลังสินค้า (Inventory)
+            </h1>
             <button
               type="button"
               onClick={handleSyncClick}
-              aria-label="ซิงค์ข้อมูล"
-              title="ซิงค์ข้อมูลล่าสุด"
-              className="w-10 h-10 rounded-full hover:bg-surface-container/70 text-on-surface-variant hover:text-secondary flex items-center justify-center cursor-pointer shrink-0 transition-colors active:scale-95"
+              aria-label="ซิงค์ข้อมูลล่าสุด"
+              title={`ซิงค์ข้อมูลล่าสุด (${lastSyncedLabel})`}
+              className="w-7 h-7 rounded-lg hover:bg-surface-container text-on-surface-variant hover:text-primary inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors active:scale-95"
             >
               <span
-                className={`material-symbols-outlined text-[19px] ${
+                className={`material-symbols-outlined text-[17px] ${
                   syncing ? "animate-spin text-primary" : ""
                 }`}
               >
@@ -916,6 +916,37 @@ export const InventoryView = memo(function InventoryView({
               </span>
             </button>
           </div>
+          <p className="text-[12px] text-on-surface-variant tabular-nums mt-0.5">
+            {role === "owner"
+              ? `จัดการสต็อกกระเป๋า ต้นทุน และหมวดหมู่ทั้งหมด · บันทึกล่าสุด ${lastSyncedLabel}`
+              : `ตรวจเช็กสต็อกสินค้า สีคงเหลือ และส่งคำขอปรับสต็อกได้ทันที · อัปเดต ${lastSyncedLabel}`}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={onOpenAddProduct}
+            className="flex-1 sm:flex-initial h-10 px-3.5 rounded-xl bg-[#e3f3ff] border border-[#92c9fa] text-[#1755a3] hover:bg-[#d1ebff] text-[13px] font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+          >
+            <span className="material-symbols-outlined text-[18px]">
+              add
+            </span>
+            <span>เพิ่มสินค้าใหม่</span>
+          </button>
+
+          {role === "owner" && (
+            <button
+              type="button"
+              onClick={handleExportStockReportCsv}
+              className="flex-1 sm:flex-initial h-10 px-3.5 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-on-surface hover:bg-surface-container-low text-[13px] font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span className="material-symbols-outlined text-[18px] text-secondary">
+                download
+              </span>
+              <span>รายงานสต็อก (CSV)</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -955,7 +986,7 @@ export const InventoryView = memo(function InventoryView({
           type="button"
           title={
             outOfStockItems.length > 0
-              ? `หมดสต็อก ${outOfStockItems.length} รายการ · กดเพื่อกรอง`
+              ? `สินค้าหมด ${outOfStockItems.length} รายการ · กดเพื่อกรอง`
               : lowStockItems.length > 0
                 ? "ต่ำกว่าจุดแจ้งเตือน · กดเพื่อกรอง"
                 : "ไม่มีรายการใกล้หมด"
@@ -1036,7 +1067,7 @@ export const InventoryView = memo(function InventoryView({
                   setSearchQuery("");
                 }
               }}
-              placeholder="ค้นหาชื่อสินค้า รหัส SKU หมวดหมู่ หรือสี..."
+              placeholder="ค้นหาชื่อ รหัส SKU หมวดหมู่ สี ขนาด วัสดุ หรือรายละเอียดเพิ่มเติม..."
               className="w-full min-w-0 bg-transparent text-on-surface placeholder:text-on-surface-variant/85 text-[14px] font-medium focus:outline-none"
             />
             {searchQuery.trim() ? (
@@ -1165,7 +1196,7 @@ export const InventoryView = memo(function InventoryView({
                         },
                         {
                           id: "out",
-                          label: `หมดสต็อก (${scopedOutCount})`,
+                          label: `สินค้าหมด (${scopedOutCount})`,
                           icon: "error",
                         },
                         {
@@ -1755,6 +1786,40 @@ export const InventoryView = memo(function InventoryView({
         )}
       </div>
 
+      {/* Out-of-Stock Alert Strip in Inventory (visible whenever any product hits 0, including no_restock items) */}
+      {outOfStockItems.length > 0 && stockFilter !== "out" && (
+        <div
+          role="alert"
+          className="rounded-xl bg-[#fef2f2] border border-error/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-lg bg-error text-on-error flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]">
+                error
+              </span>
+            </span>
+            <div className="min-w-0">
+              <p className="text-[13px] font-bold text-[#991b1b] tabular-nums">
+                สินค้าหมด {outOfStockItems.length.toLocaleString()} รายการ
+              </p>
+              <p className="text-[11px] text-[#b91c1c]/85">
+                แสดงสถานะ "สินค้าหมด" ทั้งในหน้าคลังสินค้าและลิ้งค์สั่งซื้อสินค้าแล้ว
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedCategory("ทั้งหมด");
+              setStockFilter("out");
+            }}
+            className="h-8 px-3 rounded-lg bg-error hover:bg-error/90 text-on-error text-[11.5px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            ดูสินค้าหมด ({outOfStockItems.length})
+          </button>
+        </div>
+      )}
+
       {/* Highlight Summary Banner when 'สินค้าที่ต้องสั่งเติม' Filter is Active */}
       {stockFilter === "low" && (
         <div className="rounded-xl bg-tertiary-fixed/80 border border-secondary/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
@@ -1764,12 +1829,10 @@ export const InventoryView = memo(function InventoryView({
             </span>
             <div className="min-w-0">
               <p className="text-[13px] font-bold text-on-tertiary-fixed">
-                กำลังแสดงเฉพาะสินค้าที่ต้องสั่งเติม ({filteredProducts.length}{" "}
-                รายการ)
+                กำลังแสดงเฉพาะสินค้าใกล้หมด ({filteredProducts.length} รายการ)
               </p>
               <p className="text-[11px] text-on-tertiary-fixed-variant tabular-nums">
-                สินค้าทุกชิ้นในรายการนี้มีสต็อกต่ำกว่าเกณฑ์ (lowThreshold) —
-                ขาดจากเกณฑ์รวม +
+                สินค้าทุกชิ้นในรายการนี้มีสต็อกต่ำกว่าเกณฑ์ — ขาดจากเกณฑ์รวม +
                 {filteredProducts
                   .reduce(
                     (sum, p) => sum + Math.max(0, p.lowThreshold - p.stock),
@@ -1792,7 +1855,7 @@ export const InventoryView = memo(function InventoryView({
         </div>
       )}
 
-      {/* Highlight Summary Banner when 'หมดสต็อก' (Out of Stock) Filter is Active */}
+      {/* Highlight Summary Banner when 'สินค้าหมด' (Out of Stock) Filter is Active */}
       {stockFilter === "out" && (
         <div className="rounded-xl bg-error-container/70 border border-error/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1801,10 +1864,10 @@ export const InventoryView = memo(function InventoryView({
             </span>
             <div className="min-w-0">
               <p className="text-[13px] font-bold text-on-error-container">
-                กำลังแสดงเฉพาะสินค้าหมดสต็อก ({filteredProducts.length} รายการ)
+                กำลังแสดงเฉพาะสินค้าหมด ({filteredProducts.length} รายการ)
               </p>
               <p className="text-[11px] text-on-error-container/85 tabular-nums">
-                สินค้าทุกชิ้นในมุมมองนี้มียอดคงเหลือ 0 ชิ้น — กดรับของเข้าคลังเพื่อเติมสต็อกได้ทันที
+                สินค้าทุกชิ้นในมุมมองนี้มียอดคงเหลือ 0 ชิ้น — แสดงสถานะ "สินค้าหมด" ทั้งในหน้าคลังสินค้าและลิ้งค์สั่งซื้อสินค้า
               </p>
             </div>
           </div>
@@ -2114,40 +2177,63 @@ export const InventoryView = memo(function InventoryView({
                       </span>
                     )}
 
-                    {/* Crisp 80x80px Rounded Thumbnail (always visible on iPhone, tap to open full-screen viewer) */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        if (!moveMode && prodImg.src) {
-                          e.stopPropagation();
-                          openProductLightbox(product);
-                        }
-                      }}
-                      aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
-                      title={prodImg.src ? "แตะเพื่อซูมดูรูปชัด" : product.name}
-                      className={`relative w-20 h-20 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/35 shrink-0 focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                        !moveMode && prodImg.src ? "cursor-zoom-in" : "cursor-pointer"
-                      }`}
-                    >
-                      <ResilientImage
-                        src={prodImg.src}
-                        fallbackSrc={prodImg.fallbackSrc}
-                        fallbackUrls={prodImg.fallbackUrls}
-                        alt={product.name}
-                        eager={productIdx < 6}
-                        className="w-full h-full object-cover bg-surface-container"
-                      />
-                      {!moveMode && prodImg.src && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute bottom-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center"
+                    {/* Crisp 80x80px Rounded Thumbnail (Yellow frame if <5/low stock, Red frame + หมด if out of stock) */}
+                    {(() => {
+                      const isYellowFrame =
+                        !isOut &&
+                        (product.stock < 5 ||
+                          (isLow && product.restockStatus !== "no_restock"));
+                      return (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (!moveMode && prodImg.src) {
+                              e.stopPropagation();
+                              openProductLightbox(product);
+                            }
+                          }}
+                          aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
+                          title={prodImg.src ? "แตะเพื่อซูมดูรูปชัด" : product.name}
+                          className={`relative w-20 h-20 rounded-xl overflow-hidden bg-surface-container shrink-0 focus:outline-none focus:ring-2 focus:ring-primary/50 ${
+                            isOut
+                              ? "border-2 border-red-500 ring-2 ring-red-500/35"
+                              : isYellowFrame
+                                ? "border-2 border-amber-400 ring-2 ring-amber-400/40"
+                                : "border border-outline-variant/35"
+                          } ${
+                            !moveMode && prodImg.src ? "cursor-zoom-in" : "cursor-pointer"
+                          }`}
                         >
-                          <span className="material-symbols-outlined text-[13px]">
-                            zoom_in
-                          </span>
-                        </span>
-                      )}
-                    </button>
+                          <ResilientImage
+                            src={prodImg.src}
+                            fallbackSrc={prodImg.fallbackSrc}
+                            fallbackUrls={prodImg.fallbackUrls}
+                            alt={product.name}
+                            eager={productIdx < 6}
+                            className={`w-full h-full object-cover bg-surface-container ${
+                              isOut ? "opacity-60 grayscale-[25%]" : ""
+                            }`}
+                          />
+                          {isOut && (
+                            <span className="pointer-events-none absolute inset-0 bg-black/30 flex items-center justify-center">
+                              <span className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-extrabold shadow-sm">
+                                หมด
+                              </span>
+                            </span>
+                          )}
+                          {!moveMode && prodImg.src && !isOut && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute bottom-1 right-1 w-5 h-5 rounded-md bg-black/60 text-white flex items-center justify-center"
+                            >
+                              <span className="material-symbols-outlined text-[13px]">
+                                zoom_in
+                              </span>
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
@@ -2170,14 +2256,16 @@ export const InventoryView = memo(function InventoryView({
                           className={`text-[11.5px] font-bold tabular-nums shrink-0 ${
                             isOut
                               ? "text-error"
-                              : isLow
+                              : isLow && product.restockStatus !== "no_restock"
                                 ? "text-primary"
                                 : "text-secondary"
                           }`}
                         >
                           {isOut
-                            ? "หมดสต็อก"
-                            : `เหลือ ${product.stock}/${product.lowThreshold}`}
+                            ? "สินค้าหมด"
+                            : product.restockStatus === "no_restock"
+                              ? `ไม่รับเพิ่ม · เหลือ ${product.stock}`
+                              : `เหลือ ${product.stock}/${product.lowThreshold}`}
                         </span>
                       </div>
 
@@ -2240,6 +2328,26 @@ export const InventoryView = memo(function InventoryView({
                           >
                             สั่งซื้อ
                           </button>
+                          {prodImg.src && (
+                            <button
+                              type="button"
+                              disabled={savingSkuPhotoId === product.id}
+                              onClick={() => void handleSaveSkuTaggedPhoto(product)}
+                              aria-label={`บันทึกรูปติดรหัส SKU ${product.sku}`}
+                              title="บันทึกรูปพร้อมป้ายรหัส SKU + ราคา ไว้ส่งให้ลูกค้า"
+                              className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg bg-primary-container/60 hover:bg-primary text-primary hover:text-on-primary inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                            >
+                              <span
+                                className={`material-symbols-outlined text-[17px] ${
+                                  savingSkuPhotoId === product.id ? "animate-spin" : ""
+                                }`}
+                              >
+                                {savingSkuPhotoId === product.id
+                                  ? "progress_activity"
+                                  : "tag"}
+                              </span>
+                            </button>
+                          )}
                           {role === "owner" && (
                             <button
                               type="button"
@@ -2319,6 +2427,10 @@ export const InventoryView = memo(function InventoryView({
                           )}
                           {(() => {
                             const prodImg = resolveProductDisplayImage(product);
+                            const isYellowFrame =
+                              !isOut &&
+                              (product.stock < 5 ||
+                                (isLow && product.restockStatus !== "no_restock"));
                             return (
                               <button
                                 type="button"
@@ -2330,15 +2442,30 @@ export const InventoryView = memo(function InventoryView({
                                 }}
                                 aria-label={`ดูรูปขนาดใหญ่ ${product.name}`}
                                 title="แตะเพื่อซูมดูรูปชัด"
-                                className="relative w-16 h-16 rounded-xl overflow-hidden bg-surface-container border border-outline-variant/30 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-primary/50"
+                                className={`relative w-16 h-16 rounded-xl overflow-hidden bg-surface-container shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-primary/50 ${
+                                  isOut
+                                    ? "border-2 border-red-500 ring-2 ring-red-500/35"
+                                    : isYellowFrame
+                                      ? "border-2 border-amber-400 ring-2 ring-amber-400/40"
+                                      : "border border-outline-variant/30"
+                                }`}
                               >
                                 <ResilientImage
                                   src={prodImg.src}
                                   fallbackSrc={prodImg.fallbackSrc}
                                   fallbackUrls={prodImg.fallbackUrls}
                                   alt={product.name}
-                                  className="w-full h-full object-cover bg-surface-container"
+                                  className={`w-full h-full object-cover bg-surface-container ${
+                                    isOut ? "opacity-60 grayscale-[25%]" : ""
+                                  }`}
                                 />
+                                {isOut && (
+                                  <span className="pointer-events-none absolute inset-0 bg-black/30 flex items-center justify-center">
+                                    <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10.5px] font-extrabold shadow-sm">
+                                      หมด
+                                    </span>
+                                  </span>
+                                )}
                               </button>
                             );
                           })()}
@@ -2383,7 +2510,7 @@ export const InventoryView = memo(function InventoryView({
                           className={`font-bold ${
                             isOut
                               ? "text-error"
-                              : isLow
+                              : isLow && product.restockStatus !== "no_restock"
                                 ? "text-primary"
                                 : "text-secondary"
                           }`}
@@ -2394,23 +2521,27 @@ export const InventoryView = memo(function InventoryView({
                           {" "}
                           / {product.lowThreshold} ชิ้น
                         </span>
-                        {isLow && (
+                        {isOut ? (
+                          <span className="block text-[10px] font-bold text-error">
+                            สินค้าหมด
+                          </span>
+                        ) : isLow ? (
                           <span
                             className={`block text-[10px] font-semibold ${
-                              product.restockStatus === "waiting_restock"
-                                ? "text-[#144a8c]"
-                                : "text-error"
+                              product.restockStatus === "no_restock"
+                                ? "text-on-surface-variant"
+                                : product.restockStatus === "waiting_restock"
+                                  ? "text-[#144a8c]"
+                                  : "text-error"
                             }`}
                           >
                             {product.restockStatus === "no_restock"
-                              ? "ไม่เติม · แนะนำลบออก"
+                              ? "ไม่รับเพิ่ม"
                               : product.restockStatus === "waiting_restock"
-                                ? "รอเติมสต็อก"
-                                : isOut
-                                  ? "หมดสต็อก"
-                                  : `ขาด +${product.lowThreshold - product.stock}`}
+                                ? "รับเพิ่ม · แจ้งเตือนต่อ"
+                                : `ขาด +${product.lowThreshold - product.stock}`}
                           </span>
-                        )}
+                        ) : null}
                       </td>
                       {role === "owner" && (
                         <td className="py-2.5 px-3 text-right tabular-nums text-[12px] text-on-surface-variant whitespace-nowrap">
@@ -2462,6 +2593,26 @@ export const InventoryView = memo(function InventoryView({
                             >
                               สั่งซื้อ
                             </button>
+                            {resolveProductDisplayImage(product).src && (
+                              <button
+                                type="button"
+                                disabled={savingSkuPhotoId === product.id}
+                                aria-label={`บันทึกรูปติดรหัส SKU ${product.sku}`}
+                                title="บันทึกรูปพร้อมป้ายรหัส SKU + ราคา ไว้ส่งให้ลูกค้า"
+                                onClick={() => void handleSaveSkuTaggedPhoto(product)}
+                                className="w-8 h-8 rounded-lg bg-primary-container/60 hover:bg-primary text-primary hover:text-on-primary inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <span
+                                  className={`material-symbols-outlined text-[16px] ${
+                                    savingSkuPhotoId === product.id ? "animate-spin" : ""
+                                  }`}
+                                >
+                                  {savingSkuPhotoId === product.id
+                                    ? "progress_activity"
+                                    : "tag"}
+                                </span>
+                              </button>
+                            )}
                             {role === "owner" && (
                               <button
                                 type="button"
@@ -2524,7 +2675,11 @@ export const InventoryView = memo(function InventoryView({
           {visibleProducts.map((product, productIdx) => {
             const isLow = product.stock < product.lowThreshold;
             const isOut = product.stock <= 0;
-            const showLowStockNumber = product.stock > 0 && product.stock <= 5;
+            const isYellowLowFrame =
+              !isOut &&
+              (product.stock < 5 ||
+                (isLow && product.restockStatus !== "no_restock"));
+            const showLowStockNumber = product.stock > 0 && product.stock < 5;
             const isConfirmingDel = confirmDeleteProductId === product.id;
 
             const isSelectedMove = selectedMoveIdSet.has(product.id);
@@ -2541,17 +2696,21 @@ export const InventoryView = memo(function InventoryView({
                   moveMode && isSelectedMove
                     ? "border-2 border-primary ring-2 ring-primary/25 shadow-sm"
                     : isOut
-                      ? "border-2 border-error/70 shadow-sm hover:shadow-md"
-                      : isLow
-                        ? "border-2 border-primary/65 shadow-sm hover:shadow-md"
+                      ? "border-2 border-red-500 shadow-sm hover:shadow-md"
+                      : isYellowLowFrame
+                        ? "border-2 border-amber-400 shadow-sm hover:shadow-md"
                         : "border border-outline-variant/40 hover:border-primary/40 hover:shadow-sm"
                 }`}
               >
-                {/* Large Portrait Image Box (tap to zoom 1600px full-screen lightbox) */}
+                {/* Large Portrait Image Box (Yellow frame if <5/low stock, Red frame + หมด if out of stock) */}
                 <div
                   className={`relative aspect-[5/6] w-full bg-surface-container overflow-hidden ${
-                    !moveMode ? "cursor-zoom-in" : ""
-                  }`}
+                    isOut
+                      ? "ring-inset ring-4 ring-red-500"
+                      : isYellowLowFrame
+                        ? "ring-inset ring-4 ring-amber-400"
+                        : ""
+                  } ${!moveMode ? "cursor-zoom-in" : ""}`}
                   onClick={(e) => {
                     if (!moveMode) {
                       const prodImg = resolveProductDisplayImage(product);
@@ -2572,23 +2731,56 @@ export const InventoryView = memo(function InventoryView({
                           fallbackUrls={prodImg.fallbackUrls}
                           alt={product.name}
                           eager={productIdx < 6}
-                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                            isOut ? "opacity-60 grayscale-[25%]" : ""
+                          }`}
                         />
-                        {!moveMode && prodImg.src && (
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute bottom-2 right-2 w-7 h-7 rounded-lg bg-black/55 text-white flex items-center justify-center"
-                          >
-                            <span className="material-symbols-outlined text-[16px]">
-                              zoom_in
+                        {isOut && (
+                          <div className="pointer-events-none absolute inset-0 bg-black/30 flex items-center justify-center">
+                            <span className="px-3.5 py-1 rounded-lg bg-red-600 text-white text-[13px] font-extrabold shadow-sm tracking-wide">
+                              หมด
                             </span>
-                          </span>
+                          </div>
+                        )}
+                        {!moveMode && prodImg.src && (
+                          <div className="absolute bottom-2 right-2 flex items-center gap-1.5 z-10">
+                            <button
+                              type="button"
+                              disabled={savingSkuPhotoId === product.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleSaveSkuTaggedPhoto(product);
+                              }}
+                              aria-label={`บันทึกรูปติดรหัส SKU ${product.sku}`}
+                              title="บันทึกรูปพร้อมป้ายรหัส SKU + ราคา ไว้ส่งให้ลูกค้า"
+                              className="h-7 px-2 rounded-lg bg-black/65 hover:bg-primary text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-60"
+                            >
+                              <span
+                                className={`material-symbols-outlined text-[14px] ${
+                                  savingSkuPhotoId === product.id ? "animate-spin" : ""
+                                }`}
+                              >
+                                {savingSkuPhotoId === product.id
+                                  ? "progress_activity"
+                                  : "tag"}
+                              </span>
+                              <span>SKU</span>
+                            </button>
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none w-7 h-7 rounded-lg bg-black/55 text-white flex items-center justify-center"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">
+                                zoom_in
+                              </span>
+                            </span>
+                          </div>
                         )}
                       </>
                     );
                   })()}
 
-                  {/* Top-Left Stock Status Badge (only when out of stock or <= 5) or Bulk Move Checkbox */}
+                  {/* Top-Left Stock Status Badge or Bulk Move Checkbox */}
                   {moveMode ? (
                     <span
                       className={`absolute top-2 left-2 w-6 h-6 rounded-lg border-2 flex items-center justify-center shadow-xs transition-colors ${
@@ -2601,31 +2793,27 @@ export const InventoryView = memo(function InventoryView({
                         check
                       </span>
                     </span>
-                  ) : isOut ||
-                    showLowStockNumber ||
-                    (isLow &&
-                      (product.restockStatus === "waiting_restock" ||
-                        product.restockStatus === "no_restock")) ? (
+                  ) : isOut ? (
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-extrabold shadow-xs bg-red-600 text-white">
+                      หมด
+                    </span>
+                  ) : product.restockStatus === "no_restock" ? (
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-semibold shadow-xs tabular-nums bg-surface-container-lowest/95 text-on-surface-variant border border-outline-variant/60">
+                      ไม่รับเพิ่ม · เหลือ {product.stock}
+                    </span>
+                  ) : showLowStockNumber ||
+                    (isLow && product.restockStatus === "waiting_restock") ||
+                    isYellowLowFrame ? (
                     <span
                       className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-bold shadow-xs tabular-nums ${
-                        product.restockStatus === "no_restock"
-                          ? "bg-error text-on-error"
-                          : product.restockStatus === "waiting_restock"
-                            ? "bg-[#144a8c] text-white"
-                            : isOut
-                              ? "bg-error text-on-error"
-                              : "bg-primary text-on-primary"
+                        product.restockStatus === "waiting_restock"
+                          ? "bg-[#144a8c] text-white"
+                          : "bg-amber-400 text-amber-950"
                       }`}
                     >
-                      {product.restockStatus === "no_restock"
-                        ? isOut
-                          ? "ไม่เติม · แนะนำลบออก"
-                          : `ไม่เติม · เหลือ ${product.stock}`
-                        : product.restockStatus === "waiting_restock"
-                          ? `รอเติม · เหลือ ${product.stock}`
-                          : isOut
-                            ? "หมดสต็อก"
-                            : `เหลือ ${product.stock} ใบ`}
+                      {product.restockStatus === "waiting_restock"
+                        ? `รับเพิ่ม · เหลือ ${product.stock}`
+                        : `ใกล้หมด · เหลือ ${product.stock} ใบ`}
                     </span>
                   ) : null}
 
@@ -2851,7 +3039,23 @@ export const InventoryView = memo(function InventoryView({
         <ImageLightboxModal
           images={lightboxItems}
           initialIndex={0}
-          onClose={() => setLightboxItems(null)}
+          onClose={() => {
+            setLightboxItems(null);
+            setLightboxProduct(null);
+          }}
+          savingTaggedPhoto={
+            Boolean(lightboxProduct && savingSkuPhotoId === lightboxProduct.id)
+          }
+          onSaveTaggedPhoto={
+            lightboxProduct
+              ? (item) => {
+                  void handleSaveSkuTaggedPhoto(lightboxProduct, {
+                    imageUrl: item.url,
+                    colorName: item.colorName,
+                  });
+                }
+              : undefined
+          }
         />
       )}
     </div>

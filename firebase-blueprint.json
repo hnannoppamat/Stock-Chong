@@ -395,6 +395,10 @@
           "type": "array",
           "description": "Bounded list of order line items (1 to 50)."
         },
+        "referencePhotos": {
+          "type": "array",
+          "description": "Optional bounded list of customer chat reference photo HTTPS URLs (max 6) attached for packing verification."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

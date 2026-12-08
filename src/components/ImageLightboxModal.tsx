@@ -16,12 +16,15 @@ export interface LightboxImageItem {
   fallbackUrls?: string[];
   label: string;
   subtitle?: string;
+  colorName?: string;
 }
 
 interface ImageLightboxModalProps {
   images: LightboxImageItem[];
   initialIndex?: number;
   onClose: () => void;
+  onSaveTaggedPhoto?: (item: LightboxImageItem, index: number) => void;
+  savingTaggedPhoto?: boolean;
 }
 
 const MIN_SCALE = 1;
@@ -53,6 +56,8 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
   images,
   initialIndex = 0,
   onClose,
+  onSaveTaggedPhoto,
+  savingTaggedPhoto = false,
 }: ImageLightboxModalProps) {
   const safeInitial = clamp(initialIndex, 0, Math.max(0, images.length - 1));
   const [activeIdx, setActiveIdx] = useState(safeInitial);
@@ -315,16 +320,42 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="ปิดหน้าต่างรูปสินค้า"
-          title="ปิด"
-          className="h-10 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center gap-1 text-[13px] font-semibold cursor-pointer shrink-0 transition-colors"
-        >
-          <span className="material-symbols-outlined text-[20px]">close</span>
-          <span>ปิด</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onSaveTaggedPhoto && (
+            <button
+              type="button"
+              disabled={savingTaggedPhoto}
+              onClick={() => onSaveTaggedPhoto(activeItem, activeIdx)}
+              aria-label="บันทึกรูปพร้อมป้ายรหัส SKU และราคา"
+              title="บันทึกรูปพร้อมป้ายรหัส SKU + ราคา ไว้ส่งให้ลูกค้า"
+              className="h-10 px-3 sm:px-3.5 rounded-xl bg-primary hover:bg-primary/90 disabled:opacity-60 text-on-primary flex items-center justify-center gap-1.5 text-[12.5px] sm:text-[13px] font-semibold cursor-pointer transition-colors"
+            >
+              <span
+                className={`material-symbols-outlined text-[18px] ${
+                  savingTaggedPhoto ? "animate-spin" : ""
+                }`}
+              >
+                {savingTaggedPhoto ? "progress_activity" : "tag"}
+              </span>
+              <span className="hidden sm:inline">
+                {savingTaggedPhoto ? "กำลังสร้างรูป..." : "บันทึกรูปติดรหัส SKU"}
+              </span>
+              <span className="sm:hidden">
+                {savingTaggedPhoto ? "กำลังสร้าง..." : "รูป SKU"}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่างรูปสินค้า"
+            title="ปิด"
+            className="h-10 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center gap-1 text-[13px] font-semibold cursor-pointer shrink-0 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[20px]">close</span>
+            <span>ปิด</span>
+          </button>
+        </div>
       </div>
 
       {/* Pinch-to-Zoom Interactive Canvas */}

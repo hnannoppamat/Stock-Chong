@@ -15,6 +15,124 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
+function sanitizeEnvApiKey(raw: string | undefined): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().replace(/^["']+|["']+$/g, "").trim();
+  if (!cleaned || cleaned.length < 10 || /\s/.test(cleaned)) return "";
+  if (
+    /^(MY_GEMINI_API_KEY|YOUR_API_KEY|YOUR_GEMINI_API_KEY|GEMINI_API_KEY|API_KEY|PLACEHOLDER|REPLACE_ME|CHANGEME|UNDEFINED|NULL|<[^>]+>)$/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
+  return cleaned;
+}
+
+function getCandidateGeminiApiKeys(): string[] {
+  const candidates = [
+    sanitizeEnvApiKey(process.env.GEMINI_API_KEY),
+    sanitizeEnvApiKey(process.env.API_KEY),
+  ].filter(Boolean);
+  return Array.from(new Set(candidates));
+}
+
+function getServerGeminiApiKey(): string {
+  return getCandidateGeminiApiKeys()[0] || "";
+}
+
+function isGeminiInvalidKeyError(error: unknown): boolean {
+  const errMsg = error instanceof Error ? error.message : String(error || "");
+  const errStatus =
+    error && typeof error === "object" && "status" in error
+      ? Number((error as { status?: unknown }).status) || 0
+      : 0;
+  return (
+    errMsg.includes("API_KEY_INVALID") ||
+    errMsg.includes("API key not valid") ||
+    errMsg.includes("PERMISSION_DENIED") ||
+    errStatus === 403
+  );
+}
+
+async function runWithServerGeminiClient<T>(
+  runner: (ai: GoogleGenAI) => Promise<T>
+): Promise<T> {
+  const keys = getCandidateGeminiApiKeys();
+  let lastError: unknown;
+  for (let i = 0; i < keys.length; i++) {
+    const ai = new GoogleGenAI({
+      apiKey: keys[i],
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+    try {
+      return await runner(ai);
+    } catch (error) {
+      lastError = error;
+      if (isGeminiInvalidKeyError(error) && i + 1 < keys.length) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError ?? new Error("API_KEY_MISSING");
+}
+
+function classifyGeminiApiError(
+  error: unknown,
+  featureLabel: string,
+  logPrefix: string
+): {
+  status: number;
+  error: string;
+  errorCode: "API_KEY_INVALID" | "QUOTA_EXHAUSTED" | "UPSTREAM_ERROR";
+} {
+  const errMsg = error instanceof Error ? error.message : String(error || "");
+  const errStatus =
+    error && typeof error === "object" && "status" in error
+      ? Number((error as { status?: unknown }).status) || 0
+      : 0;
+  const redactedMsg = errMsg
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED]")
+    .slice(0, 260);
+
+  if (isGeminiInvalidKeyError(error)) {
+    console.warn(
+      `${logPrefix}: Gemini API key rejected (${errStatus || 400}). Please check GEMINI_API_KEY in Settings > Secrets.`
+    );
+    return {
+      status: 503,
+      errorCode: "API_KEY_INVALID",
+      error:
+        "คีย์ Gemini API ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน กรุณาตรวจสอบหรือเลือก GEMINI_API_KEY ใหม่ในเมนู Settings > Secrets",
+    };
+  }
+
+  console.error(`${logPrefix}:`, errStatus || "ERR", redactedMsg);
+
+  const isQuota =
+    errStatus === 429 ||
+    errMsg.includes("429") ||
+    errMsg.includes("RESOURCE_EXHAUSTED");
+  if (isQuota) {
+    return {
+      status: 429,
+      errorCode: "QUOTA_EXHAUSTED",
+      error: `${featureLabel}ใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่ภายหลัง หรือตรวจสอบแผนคีย์ใน Settings > Secrets`,
+    };
+  }
+
+  return {
+    status: 502,
+    errorCode: "UPSTREAM_ERROR",
+    error: `ไม่สามารถใช้งาน${featureLabel}ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง`,
+  };
+}
+
 const SAFE_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const FIREBASE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
@@ -2121,11 +2239,12 @@ async function startServer() {
       rate.count += 1;
     }
 
-    const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+    const geminiApiKey = getServerGeminiApiKey();
     if (!geminiApiKey) {
       res.status(503).json({
         ok: false,
-        error: "ระบบผู้ช่วยค้นหายังไม่พร้อมใช้งานในขณะนี้",
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
       });
       return;
     }
@@ -2394,25 +2513,15 @@ async function startServer() {
         followUpSuggestions: cleanFollowUps,
       });
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error || "");
-      const errStatus =
-        error && typeof error === "object" && "status" in error
-          ? Number((error as { status?: unknown }).status) || 0
-          : 0;
-      console.error(
-        "Shop search assistant error:",
-        errStatus,
-        errMsg.replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED]").slice(0, 200)
+      const classified = classifyGeminiApiError(
+        error,
+        "ผู้ช่วยค้นหา",
+        "Shop search assistant error"
       );
-      const isQuota =
-        errStatus === 429 ||
-        errMsg.includes("429") ||
-        errMsg.includes("RESOURCE_EXHAUSTED");
-      res.status(isQuota ? 429 : 502).json({
+      res.status(classified.status).json({
         ok: false,
-        error: isQuota
-          ? "ระบบผู้ช่วยค้นหาใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่สักครู่"
-          : "ไม่สามารถเชื่อมต่อผู้ช่วยค้นหาได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง",
+        errorCode: classified.errorCode,
+        error: classified.error,
       });
     }
   });
@@ -2438,18 +2547,19 @@ async function startServer() {
     } else if (rate.count >= 20) {
       res.status(429).json({
         ok: false,
-        error: "สร้างคำค้นจากรูปถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+        error: "สร้างรายละเอียดเพิ่มเติมจากรูปถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
       });
       return;
     } else {
       rate.count += 1;
     }
 
-    const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+    const geminiApiKey = getServerGeminiApiKey();
     if (!geminiApiKey) {
       res.status(503).json({
         ok: false,
-        error: "ระบบสร้างคำค้นอัตโนมัติยังไม่พร้อมใช้งานในขณะนี้",
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
       });
       return;
     }
@@ -2508,7 +2618,7 @@ async function startServer() {
         "Analyze this bag/fashion product photo for a Thai wholesale & retail shop.",
         prodName ? `Product Name: ${prodName}` : "",
         prodCategory ? `Category: ${prodCategory}` : "",
-        "Generate 6 to 10 concise Thai customer search keywords describing ONLY what is clearly visible: bag type & carry style (e.g. เป้, สะพายข้าง, เป้ได้สะพายได้, ถือได้, คาดอก), material/texture (e.g. หนังลิ้นจี่, หนังเรียบ, ผ้าไนลอน, ผ้าแคนวาส, กันน้ำ), target audience (e.g. ผู้หญิง, ผู้ชาย, เด็ก, นักเรียน), style/vibe (e.g. เกาหลี, สีหวาน, มินิมอล, ทำงาน, แฟชั่น), and notable visual features.",
+        "Generate 6 to 10 concise Thai product highlight phrases describing ONLY what is clearly visible: bag type & carry style (e.g. เป้, สะพายข้าง, เป้ได้สะพายได้, ถือได้, คาดอก), material/texture (e.g. หนังลิ้นจี่, หนังเรียบ, ผ้าไนลอน, ผ้าแคนวาส, กันน้ำ), target audience (e.g. ผู้หญิง, ผู้ชาย, เด็ก, นักเรียน), style/vibe (e.g. เกาหลี, สีหวาน, มินิมอล, ทำงาน, แฟชั่น), and notable visual features.",
         "Return a single comma-separated Thai string under 220 characters (no hashtags, no bullet points).",
       ]
         .filter(Boolean)
@@ -2528,7 +2638,7 @@ async function startServer() {
               tags: {
                 type: Type.STRING,
                 description:
-                  "Comma-separated concise Thai search keywords (max 220 chars).",
+                  "Comma-separated concise Thai product details (max 220 chars).",
               },
             },
             required: ["tags"],
@@ -2545,15 +2655,1061 @@ async function startServer() {
 
       res.json({ ok: true, tags: cleanTags });
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error || "");
-      console.error("Auto-tag product error:", errMsg);
-      const isQuota =
-        errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED");
-      res.status(isQuota ? 429 : 502).json({
+      const classified = classifyGeminiApiError(
+        error,
+        "ระบบสร้างรายละเอียดเพิ่มเติมจากรูป",
+        "Auto-tag product error"
+      );
+      res.status(classified.status).json({
         ok: false,
-        error: isQuota
-          ? "ระบบสร้างคำค้นใช้งานเต็มโควต้าชั่วคราว กรุณาลองใหม่ภายหลัง"
-          : "ไม่สามารถวิเคราะห์รูปสินค้าได้ในขณะนี้ กรุณาลองใหม่",
+        errorCode: classified.errorCode,
+        error: classified.error,
+      });
+    }
+  });
+
+  // --- Authenticated Staff/Owner LINE Chat Screenshot Order Analyzer (Server-side Gemini API) ---
+  const chatOrderAnalyzeRateLimitMap = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
+  app.post("/api/orders/analyze-chat-image", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const rate = chatOrderAnalyzeRateLimitMap.get(verified.uid);
+    if (!rate || rate.resetAt < nowMs) {
+      chatOrderAnalyzeRateLimitMap.set(verified.uid, {
+        count: 1,
+        resetAt: nowMs + 60_000,
+      });
+    } else if (rate.count >= 25) {
+      res.status(429).json({
+        ok: false,
+        error: "วิเคราะห์รูปแชทถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = getServerGeminiApiKey();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        errorCode: "API_KEY_MISSING",
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        imageDataUrl?: unknown;
+        catalogHints?: unknown;
+        customerHints?: unknown;
+        candidateThumbnails?: unknown;
+      };
+
+      let inlineImg: { mimeType: string; data: string } | null = null;
+      if (typeof body.imageDataUrl === "string" && body.imageDataUrl.trim()) {
+        const raw = body.imageDataUrl.trim();
+        if (raw.length <= 4_500_000) {
+          const base64Part = raw.includes(",") ? raw.split(",")[1] || "" : raw;
+          const buf = Buffer.from(base64Part, "base64");
+          if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+            const detected = detectImageMagicBytes(buf);
+            if (detected) {
+              inlineImg = {
+                mimeType: detected.mimeType,
+                data: buf.toString("base64"),
+              };
+            }
+          }
+        }
+      }
+
+      if (!inlineImg) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรูปภาพที่รองรับสำหรับวิเคราะห์",
+        });
+        return;
+      }
+
+      // Optional visual candidate thumbnails (up to 6 small product photos from store catalog for direct visual comparison)
+      const visualCandidateParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [];
+      if (Array.isArray(body.candidateThumbnails)) {
+        for (const cand of body.candidateThumbnails.slice(0, 6)) {
+          if (!cand || typeof cand !== "object") continue;
+          const cObj = cand as Record<string, unknown>;
+          const cid =
+            typeof cObj.id === "string" ? cObj.id.trim().slice(0, 80) : "";
+          const csku =
+            typeof cObj.sku === "string" ? cObj.sku.trim().slice(0, 40) : "";
+          const cname =
+            typeof cObj.name === "string" ? cObj.name.trim().slice(0, 80) : "";
+          const rawData =
+            typeof cObj.imageDataUrl === "string"
+              ? cObj.imageDataUrl.trim()
+              : "";
+          if (!cid || !csku || !rawData || rawData.length > 220_000) continue;
+          const b64 = rawData.includes(",")
+            ? rawData.split(",")[1] || ""
+            : rawData;
+          const cBuf = Buffer.from(b64, "base64");
+          if (cBuf.length === 0 || cBuf.length > 160_000) continue;
+          const cDet = detectImageMagicBytes(cBuf);
+          if (!cDet) continue;
+          visualCandidateParts.push({
+            text: `Store reference photo -> id=${cid} | sku=${csku} | name=${cname}`,
+          });
+          visualCandidateParts.push({
+            inlineData: {
+              mimeType: cDet.mimeType,
+              data: cBuf.toString("base64"),
+            },
+          });
+        }
+      }
+
+      const rawCatalog = Array.isArray(body.catalogHints)
+        ? body.catalogHints.slice(0, 800)
+        : [];
+      const catalogLines = rawCatalog
+        .map((entry: any) => {
+          if (!entry || typeof entry !== "object") return "";
+          const id =
+            typeof entry.id === "string" ? entry.id.trim().slice(0, 80) : "";
+          const sku =
+            typeof entry.sku === "string" ? entry.sku.trim().slice(0, 40) : "";
+          const name =
+            typeof entry.name === "string" ? entry.name.trim().slice(0, 80) : "";
+          const category =
+            typeof entry.category === "string"
+              ? entry.category.trim().slice(0, 32)
+              : "";
+          const price =
+            typeof entry.price === "number" && Number.isFinite(entry.price)
+              ? Math.round(entry.price)
+              : 0;
+          const colors = Array.isArray(entry.colors)
+            ? entry.colors
+                .slice(0, 10)
+                .map((c: unknown) =>
+                  typeof c === "string" ? c.trim().slice(0, 20) : ""
+                )
+                .filter(Boolean)
+                .join("/")
+            : "";
+          if (!id || !sku) return "";
+          return `id=${id}|sku=${sku}|name=${name}${
+            category ? `|cat=${category}` : ""
+          }|price=${price}${colors ? `|colors=${colors}` : ""}`;
+        })
+        .filter(Boolean);
+
+      const rawCustomers = Array.isArray(body.customerHints)
+        ? body.customerHints.slice(0, 150)
+        : [];
+      const customerNames = rawCustomers
+        .map((c: unknown) => (typeof c === "string" ? c.trim().slice(0, 60) : ""))
+        .filter(Boolean);
+
+      const prompt = [
+        "You are an expert Thai bag-shop order-entry AI. Read ALL order details from the FIRST image (a customer LINE/Messenger/WhatsApp chat screenshot or product photo) so staff does not need to type anything manually.",
+        "1. customerName: If the image is a chat screenshot (e.g. LINE), carefully read the customer's name from the top chat header bar (ignore clock, signal/Wi-Fi, battery %, back arrow, unread number like (3), phone/menu icons). Also check if the customer wrote their own name in the chat text. If it closely matches one of the known customers below, use that exact known customer name.",
+        "2. customerPhone: Extract Thai phone number (e.g. 08x/09x/06x) if visible anywhere in the image.",
+        "3. orderType: Return 'delivery' if this is an online chat shipping order, mentions delivery/courier (ส่ง/จัดส่ง/แฟลช/J&T/เคอรี่/ไปรษณีย์/ที่อยู่), or shows a shipping address/phone number. Return 'walk_in' only if the customer explicitly says they will pick up in person at the store (มารับเอง/หน้าร้าน/walk-in). Otherwise return '' (empty string).",
+        "4. items: Extract EVERY product & color ordered in the image! If the customer orders multiple colors of the SAME model (e.g. สีดำ 2 ใบ, สีน้ำตาล 1 ใบ) or multiple models, output a SEPARATE item entry for EACH color/model with its exact quantity.",
+        "5. Visual & SKU Matching: Match each ordered item to the Store Catalog below using matchedProductId. First check any visible SKU code/tag/price in the image. If store reference photos are attached after the customer image, visually compare the bag shape, strap, hardware, quilting, texture, and style in the customer image against those reference photos to identify the exact matchedProductId. Always map colorHint to one of the product's listed Thai color names if possible.",
+        customerNames.length > 0
+          ? `Known store customers: ${customerNames.join(", ")}`
+          : "",
+        catalogLines.length > 0
+          ? `Store catalog:\n${catalogLines.join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const contentParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [
+        { text: "CUSTOMER ORDER IMAGE (analyze this image):" },
+        { inlineData: inlineImg },
+        ...visualCandidateParts,
+        { text: prompt },
+      ];
+
+      const response = await runWithServerGeminiClient((ai) =>
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: contentParts,
+          },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                customerName: {
+                  type: Type.STRING,
+                  description:
+                    "Customer display name from LINE/chat header or chat message if visible, else empty string.",
+                },
+                customerPhone: {
+                  type: Type.STRING,
+                  description:
+                    "Customer phone number if visible, else empty string.",
+                },
+                orderType: {
+                  type: Type.STRING,
+                  description: "'delivery', 'walk_in', or empty string if unclear.",
+                },
+                orderNote: {
+                  type: Type.STRING,
+                  description:
+                    "Short Thai summary of extra note/address if visible.",
+                },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      matchedProductId: {
+                        type: Type.STRING,
+                        description:
+                          "Exact catalog id if matched, else empty string.",
+                      },
+                      skuHint: {
+                        type: Type.STRING,
+                        description: "Visible SKU code if any.",
+                      },
+                      productNameHint: {
+                        type: Type.STRING,
+                        description:
+                          "Short Thai description of the bag/item shown.",
+                      },
+                      colorHint: {
+                        type: Type.STRING,
+                        description: "Requested color in Thai if visible.",
+                      },
+                      quantity: {
+                        type: Type.INTEGER,
+                        description:
+                          "Quantity requested for this color/model (default 1).",
+                      },
+                      reason: {
+                        type: Type.STRING,
+                        description:
+                          "Short Thai reason why matched (max 50 chars).",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        })
+      );
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        customerName?: string;
+        customerPhone?: string;
+        orderType?: string;
+        orderNote?: string;
+        items?: Array<{
+          matchedProductId?: string;
+          skuHint?: string;
+          productNameHint?: string;
+          colorHint?: string;
+          quantity?: number;
+          reason?: string;
+        }>;
+      };
+
+      const rawOrderType =
+        typeof parsed.orderType === "string"
+          ? parsed.orderType.trim().toLowerCase()
+          : "";
+      const cleanOrderType =
+        rawOrderType === "delivery" || rawOrderType === "walk_in"
+          ? rawOrderType
+          : "";
+
+      res.json({
+        ok: true,
+        customerName:
+          typeof parsed.customerName === "string"
+            ? parsed.customerName.trim().slice(0, 80)
+            : "",
+        customerPhone:
+          typeof parsed.customerPhone === "string"
+            ? parsed.customerPhone.trim().slice(0, 20)
+            : "",
+        orderType: cleanOrderType,
+        orderNote:
+          typeof parsed.orderNote === "string"
+            ? parsed.orderNote.trim().slice(0, 200)
+            : "",
+        items: Array.isArray(parsed.items) ? parsed.items.slice(0, 15) : [],
+      });
+    } catch (error) {
+      const classified = classifyGeminiApiError(
+        error,
+        "ระบบวิเคราะห์รูปแชทลูกค้า",
+        "Analyze chat order image error"
+      );
+      res.status(classified.status).json({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
+      });
+    }
+  });
+
+  // --- Authenticated Owner Supplier Bill Image Parser (Server-side Gemini API) ---
+  const stockInBillParseRateLimitMap = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
+  app.post("/api/stock-in/parse-bill-image", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const rate = stockInBillParseRateLimitMap.get(verified.uid);
+    if (!rate || rate.resetAt < nowMs) {
+      stockInBillParseRateLimitMap.set(verified.uid, {
+        count: 1,
+        resetAt: nowMs + 60_000,
+      });
+    } else if (rate.count >= 25) {
+      res.status(429).json({
+        ok: false,
+        error: "อ่านรูปบิลถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = getServerGeminiApiKey();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        errorCode: "API_KEY_MISSING",
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        imageDataUrl?: unknown;
+        categories?: unknown;
+        catalogHints?: unknown;
+      };
+
+      let inlineImg: { mimeType: string; data: string } | null = null;
+      if (typeof body.imageDataUrl === "string" && body.imageDataUrl.trim()) {
+        const raw = body.imageDataUrl.trim();
+        if (raw.length <= 4_500_000) {
+          const base64Part = raw.includes(",") ? raw.split(",")[1] || "" : raw;
+          const buf = Buffer.from(base64Part, "base64");
+          if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+            const detected = detectImageMagicBytes(buf);
+            if (detected) {
+              inlineImg = {
+                mimeType: detected.mimeType,
+                data: buf.toString("base64"),
+              };
+            }
+          }
+        }
+      }
+
+      if (!inlineImg) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรูปภาพบิลที่รองรับ (รองรับ JPG, PNG, WebP ขนาดไม่เกิน 3 MB)",
+        });
+        return;
+      }
+
+      const categoryList = Array.isArray(body.categories)
+        ? body.categories
+            .slice(0, 50)
+            .map((c: unknown) => (typeof c === "string" ? c.trim().slice(0, 60) : ""))
+            .filter(Boolean)
+        : [];
+
+      const rawCatalog = Array.isArray(body.catalogHints)
+        ? body.catalogHints.slice(0, 600)
+        : [];
+      const catalogLines = rawCatalog
+        .map((entry: any) => {
+          if (!entry || typeof entry !== "object") return "";
+          const sku =
+            typeof entry.sku === "string" ? entry.sku.trim().slice(0, 40) : "";
+          const name =
+            typeof entry.name === "string" ? entry.name.trim().slice(0, 80) : "";
+          const category =
+            typeof entry.category === "string"
+              ? entry.category.trim().slice(0, 40)
+              : "";
+          if (!sku) return "";
+          return `sku=${sku}|name=${name}${category ? `|cat=${category}` : ""}`;
+        })
+        .filter(Boolean);
+
+      const prompt = [
+        "You are an expert Thai/Chinese/English wholesale bag-shop supplier invoice & stock-in receipt OCR reader.",
+        "Carefully extract EVERY product line item from this supplier bill/receipt photo so the shop owner does not have to retype it.",
+        "Rules:",
+        "1. billNumber: Extract the invoice/receipt/bill number if printed or handwritten, else empty string.",
+        "2. billDate: Extract the date formatted strictly as YYYY-MM-DD (if Thai Buddhist year like 2569 or 69, convert to Gregorian e.g. 2026). If not shown, return empty string.",
+        "3. items (up to 50): For each line item on the bill:",
+        "   - sku: Exact model code / SKU (e.g. 3085, A12, BG-01). If no SKU is written on the bill, return empty string (do NOT invent a fake SKU).",
+        "   - name: Short product name/description from the bill if present, else empty string.",
+        "   - category: Match to one of the known store categories below if clearly identifiable from the bill or matching catalog SKU; otherwise return empty string so the owner knows to fill it.",
+        "   - colorName: Color in Thai if written on the bill (e.g. ดำ, ครีม, น้ำตาล, คละสี), else empty string.",
+        "   - quantity: Integer quantity received (number of bags/pieces). If unclear, return 0.",
+        "   - unitCostThb: Wholesale/unit cost per piece in THB printed on the bill. If the bill only shows line total and quantity, divide line total by quantity. If no cost is printed, return 0.",
+        "   - sellPriceThb: Retail selling price ONLY if explicitly written on the bill. Supplier/wholesale bills normally do NOT contain retail selling price — return 0 when absent so the owner knows to fill sell price manually!",
+        "4. missingOnBill: List short Thai field names that were NOT found on the bill and require the owner to fill in manually (e.g. 'ราคาขาย', 'ประเภทสินค้า', 'รหัสสินค้าบางรายการ', 'สีสินค้า', 'เลขที่บิล').",
+        categoryList.length > 0
+          ? `Known store categories: ${categoryList.join(", ")}`
+          : "",
+        catalogLines.length > 0
+          ? `Existing store catalog SKUs (for category/name hints):\n${catalogLines.join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const response = await runWithServerGeminiClient((ai) =>
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: [
+              { text: "SUPPLIER BILL / STOCK-IN RECEIPT IMAGE:" },
+              { inlineData: inlineImg },
+              { text: prompt },
+            ],
+          },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                billNumber: {
+                  type: Type.STRING,
+                  description: "Invoice/bill number if visible, else empty string.",
+                },
+                billDate: {
+                  type: Type.STRING,
+                  description: "YYYY-MM-DD Gregorian date if visible, else empty string.",
+                },
+                supplierName: {
+                  type: Type.STRING,
+                  description: "Supplier/shop name on the bill if visible, else empty string.",
+                },
+                missingOnBill: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: "Short Thai names of fields not present on the bill.",
+                },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      sku: { type: Type.STRING },
+                      name: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                      colorName: { type: Type.STRING },
+                      quantity: { type: Type.INTEGER },
+                      unitCostThb: { type: Type.NUMBER },
+                      sellPriceThb: { type: Type.NUMBER },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        })
+      );
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        billNumber?: string;
+        billDate?: string;
+        supplierName?: string;
+        missingOnBill?: string[];
+        items?: Array<{
+          sku?: string;
+          name?: string;
+          category?: string;
+          colorName?: string;
+          quantity?: number;
+          unitCostThb?: number;
+          sellPriceThb?: number;
+        }>;
+      };
+
+      const cleanBillDate =
+        typeof parsed.billDate === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(parsed.billDate.trim())
+          ? parsed.billDate.trim()
+          : "";
+
+      const cleanItems = (Array.isArray(parsed.items) ? parsed.items : [])
+        .slice(0, 50)
+        .map((it) => ({
+          sku: typeof it.sku === "string" ? it.sku.trim().slice(0, 64) : "",
+          name: typeof it.name === "string" ? it.name.trim().slice(0, 140) : "",
+          category:
+            typeof it.category === "string" ? it.category.trim().slice(0, 80) : "",
+          colorName:
+            typeof it.colorName === "string" ? it.colorName.trim().slice(0, 40) : "",
+          quantity:
+            typeof it.quantity === "number" &&
+            Number.isFinite(it.quantity) &&
+            it.quantity > 0
+              ? Math.min(100000, Math.round(it.quantity))
+              : 0,
+          unitCostThb:
+            typeof it.unitCostThb === "number" &&
+            Number.isFinite(it.unitCostThb) &&
+            it.unitCostThb > 0
+              ? Number(it.unitCostThb.toFixed(2))
+              : 0,
+          sellPriceThb:
+            typeof it.sellPriceThb === "number" &&
+            Number.isFinite(it.sellPriceThb) &&
+            it.sellPriceThb > 0
+              ? Number(it.sellPriceThb.toFixed(2))
+              : 0,
+        }))
+        .filter((it) => it.sku || it.name || it.quantity > 0 || it.unitCostThb > 0);
+
+      res.json({
+        ok: true,
+        billNumber:
+          typeof parsed.billNumber === "string"
+            ? parsed.billNumber.trim().slice(0, 64)
+            : "",
+        billDate: cleanBillDate,
+        supplierName:
+          typeof parsed.supplierName === "string"
+            ? parsed.supplierName.trim().slice(0, 100)
+            : "",
+        missingOnBill: Array.isArray(parsed.missingOnBill)
+          ? parsed.missingOnBill
+              .slice(0, 10)
+              .map((s) => (typeof s === "string" ? s.trim().slice(0, 60) : ""))
+              .filter(Boolean)
+          : [],
+        items: cleanItems,
+      });
+    } catch (error) {
+      const classified = classifyGeminiApiError(
+        error,
+        "ระบบ AI อ่านบิลรับสินค้า",
+        "Parse stock-in bill image error"
+      );
+      res.status(classified.status).json({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
+      });
+    }
+  });
+
+  // --- [TEMPORARY] Batch Product-Photo AI Analyzer (Server-side Gemini API) ---
+  const productPhotoAnalyzeRateLimitMap = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
+  app.post("/api/products/analyze-photo", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const rate = productPhotoAnalyzeRateLimitMap.get(verified.uid);
+    if (!rate || rate.resetAt < nowMs) {
+      productPhotoAnalyzeRateLimitMap.set(verified.uid, {
+        count: 1,
+        resetAt: nowMs + 60_000,
+      });
+    } else if (rate.count >= 60) {
+      res.status(429).json({
+        ok: false,
+        error: "วิเคราะห์รูปสินค้าถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = getServerGeminiApiKey();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        errorCode: "API_KEY_MISSING",
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        imageDataUrl?: unknown;
+        categories?: unknown;
+      };
+
+      let inlineImg: { mimeType: string; data: string } | null = null;
+      if (typeof body.imageDataUrl === "string" && body.imageDataUrl.trim()) {
+        const raw = body.imageDataUrl.trim();
+        if (raw.length <= 4_500_000) {
+          const base64Part = raw.includes(",") ? raw.split(",")[1] || "" : raw;
+          const buf = Buffer.from(base64Part, "base64");
+          if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+            const detected = detectImageMagicBytes(buf);
+            if (detected) {
+              inlineImg = {
+                mimeType: detected.mimeType,
+                data: buf.toString("base64"),
+              };
+            }
+          }
+        }
+      }
+
+      if (!inlineImg) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรูปภาพสินค้าที่รองรับ (รองรับ JPG, PNG, WebP ขนาดไม่เกิน 3 MB)",
+        });
+        return;
+      }
+
+      const categoryList = Array.isArray(body.categories)
+        ? body.categories
+            .slice(0, 50)
+            .map((c: unknown) => (typeof c === "string" ? c.trim().slice(0, 60) : ""))
+            .filter(Boolean)
+        : [];
+
+      const prompt = [
+        "You are an expert Thai bag-shop inventory catalog AI. Analyze this product photo and extract structured catalog details in Thai so the shop owner can add the product to inventory quickly.",
+        "Rules:",
+        "1. sku: If a model code / SKU / product code (e.g. 3085, A12, BG-01, #889) is printed/watermarked/tagged anywhere on the image, extract it cleanly. If NO code is visible in the image, return empty string (do NOT invent a code).",
+        "2. name: Write a clear, concise Thai product name describing the bag/item shown (max 50 chars, e.g. 'กระเป๋าสะพายข้างหนัง PU ทรงกล่อง', 'เป้สะพายหลังผ้าไนลอนกันน้ำ'). Include the SKU at the end only if visible.",
+        "3. category: Pick the closest matching category from the Known store categories below. If none fits closely, return the closest general category from the list.",
+        "4. sellPriceThb: Extract the retail selling price in THB ONLY if a price is explicitly printed/written on the image (e.g. 290฿, ราคา 250). Otherwise return 0.",
+        "5. colors: List 1 to 6 Thai color names of the product(s) shown in the image (e.g. ['ดำ'], ['ครีม', 'น้ำตาล', 'ชมพู']). Keep each color short (1-2 Thai words).",
+        "6. size: Short Thai size label (e.g. 'เล็ก', 'กลาง', 'ใหญ่', or explicit measurement like '8 นิ้ว' / '22×15 ซม.' if written on the photo).",
+        "7. material: Short Thai material description (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'ผ้าแคนวาส', 'ผ้าร่ม', 'หนังกลับ').",
+        "8. usageStyle: Short Thai usage style (e.g. 'สะพายข้าง', 'สะพายไหล่', 'สะพายหลัง', 'ถือ/สะพายได้', 'คาดอก', 'ใส่บัตร/ธนบัตร').",
+        "9. targetGender: One of 'ผู้หญิง', 'ผู้ชาย', 'ใช้ได้ทุกเพศ', or 'เด็ก/นักเรียน'.",
+        "10. searchTags: Comma-separated concise Thai keywords describing strap, zipper, quilting, pockets, occasion, or style (max 150 chars).",
+        categoryList.length > 0
+          ? `Known store categories: ${categoryList.join(", ")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const response = await runWithServerGeminiClient((ai) =>
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: [
+              { text: "PRODUCT PHOTO TO CATALOG:" },
+              { inlineData: inlineImg },
+              { text: prompt },
+            ],
+          },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                sku: { type: Type.STRING },
+                name: { type: Type.STRING },
+                category: { type: Type.STRING },
+                sellPriceThb: { type: Type.NUMBER },
+                colors: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                size: { type: Type.STRING },
+                material: { type: Type.STRING },
+                usageStyle: { type: Type.STRING },
+                targetGender: { type: Type.STRING },
+                searchTags: { type: Type.STRING },
+              },
+            },
+          },
+        })
+      );
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        sku?: string;
+        name?: string;
+        category?: string;
+        sellPriceThb?: number;
+        colors?: string[];
+        size?: string;
+        material?: string;
+        usageStyle?: string;
+        targetGender?: string;
+        searchTags?: string;
+      };
+
+      const cleanColors = Array.isArray(parsed.colors)
+        ? Array.from(
+            new Set(
+              parsed.colors
+                .slice(0, 8)
+                .map((c) =>
+                  typeof c === "string"
+                    ? c.trim().replace(/^สี/, "").trim().slice(0, 30)
+                    : ""
+                )
+                .filter(Boolean)
+            )
+          )
+        : [];
+
+      res.json({
+        ok: true,
+        data: {
+          sku: typeof parsed.sku === "string" ? parsed.sku.trim().slice(0, 64) : "",
+          name:
+            typeof parsed.name === "string" ? parsed.name.trim().slice(0, 140) : "",
+          category:
+            typeof parsed.category === "string"
+              ? parsed.category.trim().slice(0, 80)
+              : "",
+          sellPriceThb:
+            typeof parsed.sellPriceThb === "number" &&
+            Number.isFinite(parsed.sellPriceThb) &&
+            parsed.sellPriceThb > 0
+              ? Number(parsed.sellPriceThb.toFixed(2))
+              : 0,
+          colors: cleanColors,
+          size:
+            typeof parsed.size === "string" ? parsed.size.trim().slice(0, 80) : "",
+          material:
+            typeof parsed.material === "string"
+              ? parsed.material.trim().slice(0, 80)
+              : "",
+          usageStyle:
+            typeof parsed.usageStyle === "string"
+              ? parsed.usageStyle.trim().slice(0, 80)
+              : "",
+          targetGender:
+            typeof parsed.targetGender === "string"
+              ? parsed.targetGender.trim().slice(0, 60)
+              : "",
+          searchTags:
+            typeof parsed.searchTags === "string"
+              ? parsed.searchTags.trim().slice(0, 260)
+              : "",
+        },
+      });
+    } catch (error) {
+      const classified = classifyGeminiApiError(
+        error,
+        "ระบบ AI วิเคราะห์รูปสินค้า",
+        "Analyze product photo error"
+      );
+      res.status(classified.status).json({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
+      });
+    }
+  });
+
+  // --- Authenticated Staff/Owner Quick-Paste Single Product Parser (Server-side Gemini API) ---
+  const quickParseRateLimitMap = new Map<string, { count: number; resetAt: number }>();
+
+  app.post("/api/products/parse-quick-text", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const rate = quickParseRateLimitMap.get(verified.uid);
+    if (!rate || rate.resetAt < nowMs) {
+      quickParseRateLimitMap.set(verified.uid, { count: 1, resetAt: nowMs + 60_000 });
+    } else if (rate.count >= 30) {
+      res.status(429).json({
+        ok: false,
+        error: "วิเคราะห์ข้อความด่วนถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = getServerGeminiApiKey();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        text?: unknown;
+        categories?: unknown;
+        role?: unknown;
+      };
+
+      const rawText = typeof body.text === "string" ? body.text.trim().slice(0, 3000) : "";
+      if (!rawText) {
+        res.status(400).json({
+          ok: false,
+          error: "กรุณาวางหรือพิมพ์รายละเอียดสินค้าก่อนวิเคราะห์",
+        });
+        return;
+      }
+
+      const categories = Array.isArray(body.categories)
+        ? body.categories
+            .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+            .map((c) => c.trim().slice(0, 80))
+            .slice(0, 60)
+        : [];
+      const isOwner = body.role === "owner";
+
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const systemInstruction = [
+        "You are an expert product data extraction assistant for a Thai-Chinese wholesale & retail bag shop (ร้านจง Dénew Bag Store).",
+        "Users paste freeform product descriptions in Thai, Chinese, English, or mixed format (from LINE, WeChat, supplier notes, or manual shorthand).",
+        "Extract EVERY piece of information accurately into the structured JSON fields:",
+        "- sku: product code / model code / SKU (e.g. '3085', 'A-12', 'BG88'). Empty string if not found.",
+        "- name: clean concise product name (do not stuff price/stock/all colors into name). Empty string if not clearly stated.",
+        "- category: pick the EXACT best-matching category from the provided shop categories list whenever possible; only invent a concise Thai category name if the text clearly states a category not in the list; empty string if unknown.",
+        "- sellPriceThb: selling/retail/wholesale price in THB as a number (e.g. 'ขาย 290', 'ราคา 199 บาท', '250฿'). Omit or set -1 if not mentioned.",
+        "- landedCostThb: cost/import price in THB as a number (e.g. 'ทุน 140', 'ต้นทุน 125'). Omit or set -1 if not mentioned.",
+        "- stock: total stock quantity as integer (e.g. '20 ใบ', 'จำนวน 30', 'สต็อก 15'). Omit or set -1 if not mentioned.",
+        "- lowThreshold: low stock warning threshold as integer ONLY if explicitly mentioned (e.g. 'เตือนต่ำ 5'). Omit or set -1 if not mentioned.",
+        "- colors: array of color variants mentioned (e.g. 'สีดำ 10 ใบ สีครีม 5 ใบ' or 'มีสี ดำ, ขาว, ชมพู'). Each item has { name: clean color name in Thai without leading 'สี' word (e.g. 'ดำ', 'ครีม', 'ชมพูพาสเทล'), stock: integer quantity for that color (if not specified per color, divide total stock evenly or use 0), hex: valid #RRGGBB hex color matching that color }.",
+        "- size: bag dimensions or size label (e.g. '8 นิ้ว', '22×15×8 ซม.', 'กลาง', 'ใส่ A4 ได้'). Empty string if not mentioned.",
+        "- material: fabric/leather/material (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'หนังลิ้นจี่', 'ผ้าแคนวาส'). Empty string if not mentioned.",
+        "- usageStyle: carry/usage style (e.g. 'สะพายข้าง', 'ถือได้/สะพายได้', 'เป้สะพายหลัง', 'คาดอก/คาดเอว', 'ทำงาน'). Empty string if not mentioned.",
+        "- targetGender: target audience/gender (e.g. 'ผู้หญิง', 'ผู้ชาย', 'ใช้ได้ทั้งชาย-หญิง', 'เด็ก'). Empty string if not mentioned.",
+        "- addedBy: staff/person name ONLY if explicitly labeled as adder/recorder (e.g. 'ผู้เพิ่ม: น้องแพร'). Empty string otherwise.",
+        "- extraDetails: CRITICAL — put ALL remaining details, highlights, notes, accessories, strap info, compartment/pocket counts, hardware/zipper style, brand/vibe, special remarks, or anything else from the user's text that did NOT go into the fields above! Never lose user information. Format as clean concise Thai phrases separated by commas (max 280 chars). Empty string only if nothing remains.",
+      ].join("\n");
+
+      const userPrompt = [
+        categories.length > 0
+          ? `Shop existing categories: ${categories.join(", ")}`
+          : "",
+        "Raw product text to recognize and extract:",
+        rawText,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: userPrompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              sku: { type: Type.STRING },
+              name: { type: Type.STRING },
+              category: { type: Type.STRING },
+              sellPriceThb: { type: Type.NUMBER },
+              landedCostThb: { type: Type.NUMBER },
+              stock: { type: Type.INTEGER },
+              lowThreshold: { type: Type.INTEGER },
+              colors: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    stock: { type: Type.INTEGER },
+                    hex: { type: Type.STRING },
+                  },
+                  required: ["name", "stock", "hex"],
+                },
+              },
+              size: { type: Type.STRING },
+              material: { type: Type.STRING },
+              usageStyle: { type: Type.STRING },
+              targetGender: { type: Type.STRING },
+              addedBy: { type: Type.STRING },
+              extraDetails: { type: Type.STRING },
+            },
+            required: [
+              "sku",
+              "name",
+              "category",
+              "size",
+              "material",
+              "usageStyle",
+              "targetGender",
+              "extraDetails",
+              "colors",
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        sku?: unknown;
+        name?: unknown;
+        category?: unknown;
+        sellPriceThb?: unknown;
+        landedCostThb?: unknown;
+        stock?: unknown;
+        lowThreshold?: unknown;
+        colors?: Array<{ name?: unknown; stock?: unknown; hex?: unknown }>;
+        size?: unknown;
+        material?: unknown;
+        usageStyle?: unknown;
+        targetGender?: unknown;
+        addedBy?: unknown;
+        extraDetails?: unknown;
+      };
+
+      const cleanStr = (val: unknown, maxLen: number): string =>
+        typeof val === "string" ? val.replace(/\s+/g, " ").trim().slice(0, maxLen) : "";
+      const cleanPosNum = (val: unknown): number | null => {
+        if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
+        return Math.min(1_000_000, Math.round(val * 100) / 100);
+      };
+      const cleanPosInt = (val: unknown): number | null => {
+        if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
+        return Math.min(1_000_000, Math.round(val));
+      };
+      const cleanHex = (val: unknown): string => {
+        if (typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val.trim())) {
+          return val.trim();
+        }
+        return "#94a3b8";
+      };
+
+      const seenColorNames = new Set<string>();
+      const cleanColors = Array.isArray(parsed.colors)
+        ? parsed.colors
+            .map((c) => {
+              const rawName = cleanStr(c?.name, 40).replace(/^สี\s*/, "");
+              const qty = cleanPosInt(c?.stock);
+              return {
+                name: rawName,
+                stock: qty ?? 0,
+                hex: cleanHex(c?.hex),
+              };
+            })
+            .filter((c) => {
+              if (!c.name) return false;
+              const key = c.name.toLowerCase();
+              if (seenColorNames.has(key)) return false;
+              seenColorNames.add(key);
+              return true;
+            })
+            .slice(0, 20)
+        : [];
+
+      res.json({
+        ok: true,
+        parsed: {
+          sku: cleanStr(parsed.sku, 80),
+          name: cleanStr(parsed.name, 160),
+          category: cleanStr(parsed.category, 80),
+          sellPriceThb: cleanPosNum(parsed.sellPriceThb),
+          landedCostThb: isOwner ? cleanPosNum(parsed.landedCostThb) : null,
+          stock: cleanPosInt(parsed.stock),
+          lowThreshold:
+            typeof parsed.lowThreshold === "number" &&
+            Number.isFinite(parsed.lowThreshold) &&
+            parsed.lowThreshold >= 1
+              ? Math.min(100_000, Math.round(parsed.lowThreshold))
+              : null,
+          colors: cleanColors,
+          size: cleanStr(parsed.size, 100),
+          material: cleanStr(parsed.material, 100),
+          usageStyle: cleanStr(parsed.usageStyle, 100),
+          targetGender: cleanStr(parsed.targetGender, 60),
+          addedBy: cleanStr(parsed.addedBy, 80),
+          extraDetails: cleanStr(parsed.extraDetails, 300),
+        },
+      });
+    } catch (error) {
+      const classified = classifyGeminiApiError(
+        error,
+        "ระบบวิเคราะห์ข้อความด่วน",
+        "Quick-parse product text error"
+      );
+      res.status(classified.status).json({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
       });
     }
   });

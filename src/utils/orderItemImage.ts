@@ -40,6 +40,9 @@ export function findMatchingProductForOrderItem(
   if (!products || products.length === 0) return undefined;
 
   const targetId = item.productId?.trim();
+  if (targetId && targetId.startsWith("temp_")) {
+    return undefined;
+  }
   if (targetId) {
     const byId = products.find((p) => p.id === targetId);
     if (byId) return byId;

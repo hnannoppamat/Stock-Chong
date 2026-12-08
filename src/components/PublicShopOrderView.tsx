@@ -872,26 +872,28 @@ export function PublicShopOrderView({
           continue;
         }
         if (q) {
-          const colorMatch = prod.colors?.some((c) =>
-            matchesColorSearchQuery(c.name, q)
-          );
-          const specsText = [
+          const qTokens = q.split(/\s+/).filter(Boolean);
+          const allText = [
+            prod.name,
+            prod.sku,
+            prod.category,
             prod.size,
             prod.material,
             prod.usageStyle,
             prod.targetGender,
+            prod.searchTags,
           ]
             .filter(Boolean)
             .join(" ")
             .toLowerCase();
-          if (
-            !prod.name.toLowerCase().includes(q) &&
-            !prod.sku.toLowerCase().includes(q) &&
-            !prod.category.toLowerCase().includes(q) &&
-            !(prod.searchTags || "").toLowerCase().includes(q) &&
-            !specsText.includes(q) &&
-            !colorMatch
-          ) {
+          const matchesAll = qTokens.every(
+            (token) =>
+              allText.includes(token) ||
+              Boolean(
+                prod.colors?.some((c) => matchesColorSearchQuery(c.name, token))
+              )
+          );
+          if (!matchesAll) {
             continue;
           }
         }
@@ -900,6 +902,7 @@ export function PublicShopOrderView({
       return ranked;
     }
 
+    const qTokens = q ? q.split(/\s+/).filter(Boolean) : [];
     const matched = catalog.products.filter((p) => {
       if (
         selectedCategories.length > 0 &&
@@ -907,21 +910,24 @@ export function PublicShopOrderView({
       ) {
         return false;
       }
-      if (!q) return true;
-      const colorMatch = p.colors?.some((c) =>
-        matchesColorSearchQuery(c.name, q)
-      );
-      const specsText = [p.size, p.material, p.usageStyle, p.targetGender]
+      if (qTokens.length === 0) return true;
+      const allText = [
+        p.name,
+        p.sku,
+        p.category,
+        p.size,
+        p.material,
+        p.usageStyle,
+        p.targetGender,
+        p.searchTags,
+      ]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q) ||
-        (p.searchTags || "").toLowerCase().includes(q) ||
-        specsText.includes(q) ||
-        Boolean(colorMatch)
+      return qTokens.every(
+        (token) =>
+          allText.includes(token) ||
+          Boolean(p.colors?.some((c) => matchesColorSearchQuery(c.name, token)))
       );
     });
     // Keep available in-stock products first while still displaying sold-out products so customers know they are out of stock
@@ -2461,7 +2467,7 @@ export function PublicShopOrderView({
                           }`}
                         >
                           {isOutOfStock
-                            ? t("หมด", "已售罄")
+                            ? t("สินค้าหมด", "已售罄")
                             : effectiveStock <= 5
                               ? t(`เหลือ ${effectiveStock.toLocaleString()} ใบ`, `剩 ${effectiveStock.toLocaleString()} 件`)
                               : t("พร้อมส่ง", "现货")}
@@ -2757,6 +2763,36 @@ export function PublicShopOrderView({
                         </p>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* Additional Product Details (รายละเอียดเพิ่มเติม) readable by customers in popup */}
+                {prod.searchTags && prod.searchTags.trim().length > 0 && (
+                  <div className="rounded-xl bg-surface-container-low/55 border border-outline-variant/35 px-3 py-2.5 flex flex-col gap-1">
+                    <p className="text-[11px] font-bold text-on-surface-variant flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-primary">
+                        description
+                      </span>
+                      <span>{t("รายละเอียดเพิ่มเติม", "更多详情")}</span>
+                    </p>
+                    <p className="text-[12.5px] text-on-surface leading-relaxed whitespace-pre-line break-words">
+                      {prod.searchTags.trim()}
+                    </p>
+                  </div>
+                )}
+
+                {/* Additional Product Details (รายละเอียดเพิ่มเติม) readable by customers in popup */}
+                {prod.searchTags && prod.searchTags.trim().length > 0 && (
+                  <div className="rounded-xl bg-surface-container-low/55 border border-outline-variant/35 px-3 py-2.5 flex flex-col gap-1">
+                    <p className="text-[11px] font-bold text-on-surface-variant flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-primary">
+                        description
+                      </span>
+                      <span>{t("รายละเอียดเพิ่มเติม", "更多详情")}</span>
+                    </p>
+                    <p className="text-[12.5px] text-on-surface leading-relaxed whitespace-pre-line break-words">
+                      {prod.searchTags.trim()}
+                    </p>
                   </div>
                 )}
 

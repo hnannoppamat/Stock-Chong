@@ -27,23 +27,29 @@ export async function generateProductSearchTagsFromPhoto(params: {
         category: params.category || "",
       }),
     });
-    const data = (await res.json()) as {
-      ok?: boolean;
-      tags?: string;
-      error?: string;
-    };
+    let data: { ok?: boolean; tags?: string; error?: string } = {};
+    try {
+      data = (await res.json()) as {
+        ok?: boolean;
+        tags?: string;
+        error?: string;
+      };
+    } catch {
+      data = {};
+    }
     if (!res.ok || !data.ok) {
       return {
         ok: false,
         error:
-          data.error || "ไม่สามารถสร้างคำค้นจากรูปได้ในขณะนี้ กรุณาลองใหม่",
+          data.error ||
+          "ไม่สามารถสร้างรายละเอียดเพิ่มเติมจากรูปได้ในขณะนี้ กรุณาลองใหม่",
       };
     }
     return { ok: true, tags: (data.tags || "").trim() };
   } catch {
     return {
       ok: false,
-      error: "เชื่อมต่อระบบสร้างคำค้นไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+      error: "เชื่อมต่อระบบสร้างรายละเอียดเพิ่มเติมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
     };
   }
 }
