@@ -596,126 +596,6 @@ export function AddProductModal({
             </button>
           )}
 
-          {/* Quick Paste Single-Product Smart Recognition Bar */}
-          <div className="rounded-xl border border-[#f5aa6e]/80 bg-[#fff5eb] p-2.5 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="material-symbols-outlined text-[18px] text-[#b45309] shrink-0">
-                  content_paste_go
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[12.5px] font-bold text-[#7c2d12] truncate">
-                    วางรายการด่วน (ช่วยแยกและกรอกทุกช่องอัตโนมัติ)
-                  </p>
-                  <p className="text-[10.5px] text-[#9a3412]/85 truncate">
-                    วางข้อมูลรายละเอียดสินค้าเพิ่มเติม ระบบช่วยกรอกแต่ละช่องให้ทันที
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowQuickPaste((prev) => !prev);
-                  setQuickPasteError(null);
-                }}
-                className={`h-8 px-3 rounded-lg text-[12px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
-                  showQuickPaste
-                    ? "bg-white border border-[#f5aa6e] text-[#8a3900] hover:bg-[#ffe4cc]"
-                    : "bg-[#f97316] text-white hover:bg-[#ea580c] shadow-xs"
-                }`}
-              >
-                <span className="material-symbols-outlined text-[15px]">
-                  {showQuickPaste ? "expand_less" : "content_paste_go"}
-                </span>
-                <span>{showQuickPaste ? "ซ่อน" : "วางรายการด่วน"}</span>
-              </button>
-            </div>
-
-            {showQuickPaste && (
-              <div className="flex flex-col gap-2 pt-2 border-t border-[#f5aa6e]/40">
-                <textarea
-                  rows={4}
-                  maxLength={3000}
-                  value={quickPasteText}
-                  onChange={(e) => {
-                    setQuickPasteText(e.target.value);
-                    if (quickPasteError) setQuickPasteError(null);
-                  }}
-                  placeholder={
-                    role === "owner"
-                      ? "วางหรือพิมพ์ข้อมูลสินค้าทั้งหมด (ไทย/จีน/อังกฤษ) เช่น:\nรุ่น 3085 กระเป๋าสะพายข้างแฟชั่น หนัง PU กันน้ำ ขนาด 8 นิ้ว สะพายได้ถือได้ ผู้หญิง ราคาขาย 290 ทุน 145 สีดำ 10 ใบ สีครีม 5 ใบ ซิปทอง มีสายยาวปรับได้ ช่องใส่ของ 3 ช่อง"
-                      : "วางหรือพิมพ์ข้อมูลสินค้าทั้งหมด (ไทย/จีน/อังกฤษ) เช่น:\nรุ่น 3085 กระเป๋าสะพายข้างแฟชั่น หนัง PU กันน้ำ ขนาด 8 นิ้ว สะพายได้ถือได้ ผู้หญิง ราคาขาย 290 สีดำ 10 ใบ สีครีม 5 ใบ ซิปทอง มีสายยาวปรับได้ ช่องใส่ของ 3 ช่อง"
-                  }
-                  className="w-full p-2.5 rounded-lg bg-white border border-[#f5aa6e]/70 text-[12.5px] text-on-surface placeholder:text-on-surface-variant/70 leading-relaxed focus:outline-none focus:border-[#ea580c] resize-y"
-                />
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={isParsingQuickPaste}
-                    onClick={handlePasteFromClipboard}
-                    className="h-9 px-3 rounded-lg bg-white border border-[#f5aa6e] text-[#8a3900] hover:bg-[#ffe4cc] text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">
-                      content_paste_go
-                    </span>
-                    <span>วางจากคลิปบอร์ด</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!quickPasteText.trim() || isParsingQuickPaste}
-                    onClick={handleParseQuickPaste}
-                    className="flex-1 min-w-[170px] h-9 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                  >
-                    <span
-                      className={`material-symbols-outlined text-[16px] ${
-                        isParsingQuickPaste ? "animate-spin" : ""
-                      }`}
-                    >
-                      {isParsingQuickPaste ? "progress_activity" : "auto_awesome"}
-                    </span>
-                    <span>
-                      {isParsingQuickPaste
-                        ? "กำลังวิเคราะห์และกรอกข้อมูล..."
-                        : "วิเคราะห์และกรอกข้อมูลอัตโนมัติ"}
-                    </span>
-                  </button>
-                  {quickPasteText && !isParsingQuickPaste && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuickPasteText("");
-                        setQuickPasteError(null);
-                        setQuickPasteSummary(null);
-                      }}
-                      className="h-9 px-2.5 rounded-lg bg-white/80 text-on-surface-variant hover:text-error text-[12px] font-medium cursor-pointer"
-                    >
-                      ล้าง
-                    </button>
-                  )}
-                </div>
-                {quickPasteError && (
-                  <div
-                    role="alert"
-                    className="rounded-lg px-2.5 py-2 bg-error-container/50 border border-error/40 text-error text-[11.5px] flex items-start gap-1.5"
-                  >
-                    <span className="material-symbols-outlined text-[15px] shrink-0 mt-0.5">
-                      error
-                    </span>
-                    <span>{quickPasteError}</span>
-                  </div>
-                )}
-                {quickPasteSummary && (
-                  <div className="rounded-lg px-2.5 py-2 bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11.5px] font-medium flex items-start gap-1.5">
-                    <span className="material-symbols-outlined text-[15px] text-emerald-700 shrink-0 mt-0.5">
-                      check_circle
-                    </span>
-                    <span>{quickPasteSummary}</span>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
           {/* Product Image Upload */}
           <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/40">
             <div className="relative w-16 h-16 rounded-lg bg-surface-container flex items-center justify-center overflow-hidden shrink-0 border border-outline-variant/30">
@@ -893,6 +773,126 @@ export function AddProductModal({
                 </span>
                 <span>{addedByError}</span>
               </p>
+            )}
+          </div>
+
+          {/* Quick Paste Single-Product Smart Recognition Bar */}
+          <div className="rounded-xl border border-[#f5aa6e]/80 bg-[#fff5eb] p-2.5 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="material-symbols-outlined text-[18px] text-[#b45309] shrink-0">
+                  content_paste_go
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-bold text-[#7c2d12] truncate">
+                    วางรายการด่วน (ช่วยแยกและกรอกทุกช่องอัตโนมัติ)
+                  </p>
+                  <p className="text-[10.5px] text-[#9a3412]/85 truncate">
+                    วางข้อมูลรายละเอียดสินค้าเพิ่มเติม ระบบช่วยกรอกแต่ละช่องให้ทันที
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowQuickPaste((prev) => !prev);
+                  setQuickPasteError(null);
+                }}
+                className={`h-8 px-3 rounded-lg text-[12px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                  showQuickPaste
+                    ? "bg-white border border-[#f5aa6e] text-[#8a3900] hover:bg-[#ffe4cc]"
+                    : "bg-[#f97316] text-white hover:bg-[#ea580c] shadow-xs"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px]">
+                  {showQuickPaste ? "expand_less" : "content_paste_go"}
+                </span>
+                <span>{showQuickPaste ? "ซ่อน" : "วางรายการด่วน"}</span>
+              </button>
+            </div>
+
+            {showQuickPaste && (
+              <div className="flex flex-col gap-2 pt-2 border-t border-[#f5aa6e]/40">
+                <textarea
+                  rows={4}
+                  maxLength={3000}
+                  value={quickPasteText}
+                  onChange={(e) => {
+                    setQuickPasteText(e.target.value);
+                    if (quickPasteError) setQuickPasteError(null);
+                  }}
+                  placeholder={
+                    role === "owner"
+                      ? "วางหรือพิมพ์ข้อมูลสินค้าทั้งหมด (ไทย/จีน/อังกฤษ) เช่น:\nรุ่น 3085 กระเป๋าสะพายข้างแฟชั่น หนัง PU กันน้ำ ขนาด 8 นิ้ว สะพายได้ถือได้ ผู้หญิง ราคาขาย 290 ทุน 145 สีดำ 10 ใบ สีครีม 5 ใบ ซิปทอง มีสายยาวปรับได้ ช่องใส่ของ 3 ช่อง"
+                      : "วางหรือพิมพ์ข้อมูลสินค้าทั้งหมด (ไทย/จีน/อังกฤษ) เช่น:\nรุ่น 3085 กระเป๋าสะพายข้างแฟชั่น หนัง PU กันน้ำ ขนาด 8 นิ้ว สะพายได้ถือได้ ผู้หญิง ราคาขาย 290 สีดำ 10 ใบ สีครีม 5 ใบ ซิปทอง มีสายยาวปรับได้ ช่องใส่ของ 3 ช่อง"
+                  }
+                  className="w-full p-2.5 rounded-lg bg-white border border-[#f5aa6e]/70 text-[12.5px] text-on-surface placeholder:text-on-surface-variant/70 leading-relaxed focus:outline-none focus:border-[#ea580c] resize-y"
+                />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={isParsingQuickPaste}
+                    onClick={handlePasteFromClipboard}
+                    className="h-9 px-3 rounded-lg bg-white border border-[#f5aa6e] text-[#8a3900] hover:bg-[#ffe4cc] text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      content_paste_go
+                    </span>
+                    <span>วางจากคลิปบอร์ด</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!quickPasteText.trim() || isParsingQuickPaste}
+                    onClick={handleParseQuickPaste}
+                    className="flex-1 min-w-[170px] h-9 px-3 rounded-lg bg-primary text-on-primary hover:bg-primary-dim text-[12px] font-semibold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[16px] ${
+                        isParsingQuickPaste ? "animate-spin" : ""
+                      }`}
+                    >
+                      {isParsingQuickPaste ? "progress_activity" : "auto_awesome"}
+                    </span>
+                    <span>
+                      {isParsingQuickPaste
+                        ? "กำลังวิเคราะห์และกรอกข้อมูล..."
+                        : "วิเคราะห์และกรอกข้อมูลอัตโนมัติ"}
+                    </span>
+                  </button>
+                  {quickPasteText && !isParsingQuickPaste && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickPasteText("");
+                        setQuickPasteError(null);
+                        setQuickPasteSummary(null);
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-white/80 text-on-surface-variant hover:text-error text-[12px] font-medium cursor-pointer"
+                    >
+                      ล้าง
+                    </button>
+                  )}
+                </div>
+                {quickPasteError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg px-2.5 py-2 bg-error-container/50 border border-error/40 text-error text-[11.5px] flex items-start gap-1.5"
+                  >
+                    <span className="material-symbols-outlined text-[15px] shrink-0 mt-0.5">
+                      error
+                    </span>
+                    <span>{quickPasteError}</span>
+                  </div>
+                )}
+                {quickPasteSummary && (
+                  <div className="rounded-lg px-2.5 py-2 bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11.5px] font-medium flex items-start gap-1.5">
+                    <span className="material-symbols-outlined text-[15px] text-emerald-700 shrink-0 mt-0.5">
+                      check_circle
+                    </span>
+                    <span>{quickPasteSummary}</span>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 

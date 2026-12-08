@@ -3335,20 +3335,20 @@ async function startServer() {
         : [];
 
       const prompt = [
-        "You are an expert Thai bag-shop inventory catalog AI. Analyze this product photo and extract structured catalog details in Thai so the shop owner can add the product to inventory quickly.",
+        "You are an expert Thai bag-shop inventory catalog AI. Analyze this product photo carefully (including ALL text, labels, watermarks, size charts, and measurement arrows in Thai, Chinese, or English) and extract structured catalog details in Thai.",
         "Rules:",
-        "1. sku: If a model code / SKU / product code (e.g. 3085, A12, BG-01, #889) is printed/watermarked/tagged anywhere on the image, extract it cleanly. If NO code is visible in the image, return empty string (do NOT invent a code).",
-        "2. name: Write a clear, concise Thai product name describing the bag/item shown (max 50 chars, e.g. 'กระเป๋าสะพายข้างหนัง PU ทรงกล่อง', 'เป้สะพายหลังผ้าไนลอนกันน้ำ'). Include the SKU at the end only if visible.",
-        "3. category: Pick the closest matching category from the Known store categories below. If none fits closely, return the closest general category from the list.",
-        "4. sellPriceThb: Extract the retail selling price in THB ONLY if a price is explicitly printed/written on the image (e.g. 290฿, ราคา 250). Otherwise return 0.",
+        "1. sku: If a model code / SKU / product code / item number (e.g. 3085, A12, BG-01, #889, 货号 6688, 款号 205) is printed, watermarked, or tagged anywhere on the image, extract the code cleanly (without '货号'/'รุ่น'/'#'). If NO code is visible, return empty string (do NOT invent a code).",
+        "2. name: Extract the product name/title ONLY IF a product name or title is explicitly written/printed on the photo (if written in Chinese or English, translate cleanly into natural Thai). If NO product name is written on the photo, you MUST return an EMPTY STRING \"\" (do NOT invent or describe a name yourself).",
+        "3. category: Pick the closest matching category from the Known store categories below.",
+        "4. sellPriceThb: REQUIRED — almost every product photo contains a Thai Baht selling price printed on it! Look carefully at all corners, price tags, badges, banners, and text overlays (e.g. '290.-', '290฿', '฿290', '290 บาท', '290บ.', 'ราคา 290', 'ปลีก 290', or a prominent price number like 190/250/290/350/390/450/590). If both wholesale (ส่ง) and retail (ปลีก) prices appear, return the retail selling price (ปลีก). Do NOT confuse SKU codes (e.g. 4-digit model numbers like 3085) or cm dimensions with the price. Return as a plain positive number (e.g. 290); return 0 ONLY if truly no price is visible anywhere.",
         "5. colors: List 1 to 6 Thai color names of the product(s) shown in the image (e.g. ['ดำ'], ['ครีม', 'น้ำตาล', 'ชมพู']). Keep each color short (1-2 Thai words).",
-        "6. size: Short Thai size label (e.g. 'เล็ก', 'กลาง', 'ใหญ่', or explicit measurement like '8 นิ้ว' / '22×15 ซม.' if written on the photo).",
-        "7. material: Short Thai material description (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'ผ้าแคนวาส', 'ผ้าร่ม', 'หนังกลับ').",
-        "8. usageStyle: Short Thai usage style (e.g. 'สะพายข้าง', 'สะพายไหล่', 'สะพายหลัง', 'ถือ/สะพายได้', 'คาดอก', 'ใส่บัตร/ธนบัตร').",
+        "6. size: REQUIRED — carefully read ANY size label or measurements printed anywhere on the photo in Thai/Chinese/English (e.g. 'ไซส์ S/M/L', 'ขนาด 8 นิ้ว', '25×18×10 ซม.', 'กว้าง 25 สูง 18 หนา 10 ซม.', '长25 高18 厚10cm' -> '25×18×10 ซม.', '20cm' -> '20 ซม.'). Preserve the exact measurements/size written in the photo converted to Thai units (ซม. / นิ้ว / ไซส์). ONLY if no size text is printed anywhere in the image, provide a clear visual size estimate in Thai (e.g. 'มินิ', 'เล็ก', 'กลาง', 'ใหญ่').",
+        "7. material: Short Thai material description from text or visual inspection (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'ผ้าแคนวาส', 'ผ้าร่ม', 'หนังกลับ', 'ABS/PC').",
+        "8. usageStyle: Short Thai usage style (e.g. 'สะพายข้าง', 'สะพายไหล่', 'สะพายหลัง', 'ถือ/สะพายได้', 'คาดอก', 'ล้อลาก', 'ใส่บัตร/ธนบัตร').",
         "9. targetGender: One of 'ผู้หญิง', 'ผู้ชาย', 'ใช้ได้ทุกเพศ', or 'เด็ก/นักเรียน'.",
         "10. searchTags: Comma-separated concise Thai keywords describing strap, zipper, quilting, pockets, occasion, or style (max 150 chars).",
         categoryList.length > 0
-          ? `Known store categories: ${categoryList.join(", ")}`
+          ? `Known store categories (first is the currently selected batch category): ${categoryList.join(", ")}`
           : "",
       ]
         .filter(Boolean)

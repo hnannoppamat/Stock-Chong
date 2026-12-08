@@ -41,7 +41,7 @@ export async function analyzeAndUploadProductPhoto(
 
   let imageDataUrl: string;
   try {
-    imageDataUrl = await compressPhotoToDataUrl(file, 1024, 0.82);
+    imageDataUrl = await compressPhotoToDataUrl(file, 1280, 0.86);
   } catch {
     return {
       ok: false,

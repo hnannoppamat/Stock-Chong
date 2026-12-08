@@ -5884,6 +5884,7 @@ function DenewStockApp() {
           products={products}
           categories={categories}
           staffNames={activeStaffNames}
+          onAddCategory={handleAddCategory}
           onGetAuthToken={async () =>
             cloudUser ? await cloudUser.getIdToken() : null
           }
