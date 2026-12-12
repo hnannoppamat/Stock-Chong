@@ -151,11 +151,17 @@ if (typeof window !== "undefined") {
       // ignore restricted WebKit environments
     }
   } else if ("serviceWorker" in navigator) {
-    // Clean up any stale dev SW previously registered on Safari
+    // Clean up any stale non-push dev SW previously registered on Safari
     navigator.serviceWorker
       .getRegistrations()
       .then((regs) => {
         regs.forEach((reg) => {
+          const scriptUrl =
+            reg.active?.scriptURL ||
+            reg.waiting?.scriptURL ||
+            reg.installing?.scriptURL ||
+            "";
+          if (scriptUrl.includes("sw-push.js")) return;
           void reg.unregister().catch(() => {});
         });
       })

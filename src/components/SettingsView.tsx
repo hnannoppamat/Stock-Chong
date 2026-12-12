@@ -23,6 +23,16 @@ interface SettingsViewProps {
   onToggleSound: () => void;
   onToggleRemindReadyToShip: () => void;
   onTestSound: () => void;
+  onTestChatSound?: () => void;
+  webPushSupported?: boolean;
+  webPushRequiresIOSHomeScreen?: boolean;
+  webPushPermission?: NotificationPermission | "unsupported";
+  webPushSubscribed?: boolean;
+  webPushDeviceCount?: number;
+  webPushBusy?: boolean;
+  onToggleWebPush?: () => void;
+  onTestWebPush?: () => void;
+  onOpenPwaInstallGuide?: () => void;
   approvalRequests: StockApprovalRequest[];
   onApproveStockRequest: (reqId: string, approved: boolean) => void;
   onDeleteApprovalRequest: (reqId: string) => void;
@@ -91,6 +101,16 @@ export function SettingsView({
   onToggleSound,
   onToggleRemindReadyToShip,
   onTestSound,
+  onTestChatSound,
+  webPushSupported = false,
+  webPushRequiresIOSHomeScreen = false,
+  webPushPermission = "default",
+  webPushSubscribed = false,
+  webPushDeviceCount = 0,
+  webPushBusy = false,
+  onToggleWebPush,
+  onTestWebPush,
+  onOpenPwaInstallGuide,
   approvalRequests,
   onApproveStockRequest,
   onDeleteApprovalRequest,
@@ -818,32 +838,139 @@ export function SettingsView({
           </span>
           <div>
             <h2 className="text-[15px] font-bold text-on-surface">
-              เสียงเตือน & การแจ้งเตือน
+              เสียงเตือน & การแจ้งเตือนมือถือ
             </h2>
             <p className="text-[11.5px] text-on-surface-variant">
-              ตั้งค่าเสียงแจ้งเตือนออเดอร์ใหม่และการแจ้งเตือนสต็อกใกล้หมด
+              แจ้งเตือนเสียงและเด้งหน้าจอมือถือทันทีเมื่อลูกค้าทักแชทหรือสั่งออเดอร์ใหม่
             </p>
           </div>
         </div>
 
         <div className="divide-y divide-outline-variant/30">
-          <div className="py-2.5 flex items-center justify-between gap-3">
+          {/* Background Web Push Notification Row */}
+          <div className="py-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-[13.5px] font-semibold text-on-surface">
+                    แจ้งเตือนเด้งหน้าจอมือถือ (Push Notification)
+                  </p>
+                  {webPushSubscribed ? (
+                    <span className="px-2 py-0.5 rounded-full bg-[#e6f5ee] text-[#146e48] text-[10.5px] font-bold">
+                      เปิดแล้ว{webPushDeviceCount > 0 ? ` · ${webPushDeviceCount} เครื่อง` : ""}
+                    </span>
+                  ) : webPushRequiresIOSHomeScreen ? (
+                    <span className="px-2 py-0.5 rounded-full bg-[#fff3d6] text-[#9a5c00] text-[10.5px] font-bold">
+                      ต้องเพิ่มลงหน้าจอโฮม
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant text-[10.5px] font-semibold">
+                      ยังไม่เปิด
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-on-surface-variant mt-0.5">
+                  เด้งแจ้งเตือนหน้าจอล็อก/แถบแจ้งเตือนอัตโนมัติเมื่อลูกค้าทักแชทหรือสั่งซื้อใหม่ แม้ไม่ได้เปิดแอปค้างไว้
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {webPushSubscribed && onTestWebPush && (
+                  <button
+                    type="button"
+                    disabled={webPushBusy}
+                    onClick={onTestWebPush}
+                    className="h-9 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface disabled:opacity-50 cursor-pointer"
+                  >
+                    ทดสอบเด้งหน้าจอ
+                  </button>
+                )}
+                {onToggleWebPush && (
+                  <button
+                    type="button"
+                    disabled={webPushBusy}
+                    onClick={onToggleWebPush}
+                    className={`h-9 px-3.5 rounded-xl text-[12px] font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors ${
+                      webPushSubscribed
+                        ? "bg-surface-container hover:bg-surface-container-high text-on-surface border border-outline-variant/60"
+                        : "bg-primary hover:bg-primary/90 text-on-primary shadow-2xs"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      {webPushSubscribed ? "notifications_off" : "notifications_active"}
+                    </span>
+                    <span>
+                      {webPushBusy
+                        ? "กำลังตั้งค่า..."
+                        : webPushSubscribed
+                          ? "ปิดเครื่องนี้"
+                          : "เปิดแจ้งเตือนเครื่องนี้"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {webPushRequiresIOSHomeScreen && (
+              <div className="rounded-xl bg-[#fff8e7] border border-[#f0cf85] p-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7a4b00]">
+                <p className="flex-1 min-w-[200px] leading-snug">
+                  <strong>สำหรับ iPhone / iPad:</strong> กดปุ่มแชร์แล้วเลือก{" "}
+                  <strong>“เพิ่มไปยังหน้าจอโฮม”</strong> จากนั้นเปิดแอปจากไอคอนหน้าจอโฮม เพื่อเปิดแจ้งเตือนเด้งหน้าจอค่ะ
+                </p>
+                {onOpenPwaInstallGuide && (
+                  <button
+                    type="button"
+                    onClick={onOpenPwaInstallGuide}
+                    className="h-8 px-3 rounded-lg bg-[#9a5c00] text-white font-bold text-[11.5px] flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      install_mobile
+                    </span>
+                    <span>ดูวิธีติดตั้ง</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {!webPushRequiresIOSHomeScreen && webPushPermission === "denied" && (
+              <p className="text-[11.5px] text-error bg-error-container/35 border border-error/25 rounded-xl px-3 py-2">
+                เบราว์เซอร์บล็อกสิทธิ์แจ้งเตือนอยู่ กรุณาไปที่ตั้งค่าเว็บ/เบราว์เซอร์แล้วอนุญาต “การแจ้งเตือน (Notifications)” แล้วกดเปิดอีกครั้ง
+              </p>
+            )}
+
+            {!webPushRequiresIOSHomeScreen && !webPushSupported && (
+              <p className="text-[11.5px] text-on-surface-variant bg-surface-container-low rounded-xl px-3 py-2">
+                เบราว์เซอร์นี้ยังไม่รองรับ Push Notification กรุณาเปิดผ่าน Chrome / Edge / Safari (โหมดหน้าจอโฮม)
+              </p>
+            )}
+          </div>
+
+          <div className="py-2.5 flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[13.5px] font-semibold text-on-surface">
                 เสียงแจ้งเตือนในแอป
               </p>
               <p className="text-[11.5px] text-on-surface-variant">
-                ส่งเสียงเตือนเมื่อมีออเดอร์ใหม่หรือคำขอปรับสต็อก
+                เสียงเตือนแยกชัดเจนระหว่างออเดอร์ใหม่กับลูกค้าทักแชท
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <button
                 type="button"
                 onClick={onTestSound}
-                className="h-9 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface cursor-pointer"
+                className="h-9 px-2.5 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface cursor-pointer"
               >
-                ทดสอบ
+                เสียงออเดอร์
               </button>
+              {onTestChatSound && (
+                <button
+                  type="button"
+                  onClick={onTestChatSound}
+                  className="h-9 px-2.5 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/50 text-[12px] font-semibold text-on-surface cursor-pointer"
+                >
+                  เสียงแชท
+                </button>
+              )}
               <button
                 type="button"
                 role="switch"

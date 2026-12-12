@@ -133,6 +133,19 @@ import {
   unlockAudioContext,
 } from "./utils/soundAlerts";
 import {
+  fetchPushStatus,
+  getWebPushCapabilities,
+  sendTestWebPush,
+  subscribeCurrentDeviceToWebPush,
+  unsubscribeCurrentDeviceFromWebPush,
+  WebPushCapabilities,
+} from "./utils/webPush";
+import {
+  analyzeOrderShortage,
+  buildCustomerShortageMessage,
+  findMatchingChatThreadForOrder,
+} from "./utils/shortageAlert";
+import {
   exportStoreBackupJson,
   formatBackupSize,
   loadLastJsonBackupLabel,
@@ -193,6 +206,7 @@ import {
   resolveOrderChangeRequestDoc,
   saveAttendanceConfigDoc,
   saveOrderShareTokenDoc,
+  sendStaffChatReply,
   startOrderShippingDoc,
   subscribeOrders,
   subscribeProducts,
@@ -605,6 +619,12 @@ function DenewStockApp() {
   const [shopToken, setShopToken] = useState<string>("");
   const [shopChatThreads, setShopChatThreads] = useState<ShopChatThread[]>([]);
   const prevUnreadChatRef = useRef<number | null>(null);
+  const [webPushCaps, setWebPushCaps] = useState<WebPushCapabilities>(() =>
+    getWebPushCapabilities()
+  );
+  const [webPushSubscribed, setWebPushSubscribed] = useState<boolean>(false);
+  const [webPushDeviceCount, setWebPushDeviceCount] = useState<number>(0);
+  const [webPushBusy, setWebPushBusy] = useState<boolean>(false);
   const [shopEnabled, setShopEnabled] = useState<boolean>(true);
   const [showShareShopLinkModal, setShowShareShopLinkModal] = useState(false);
   const [isSyncingPublicShop, setIsSyncingPublicShop] = useState(false);
@@ -4039,11 +4059,9 @@ function DenewStockApp() {
       } catch {
         idToken = null;
       }
-      const serverOk = await syncPublicShopToServer(
-        payload,
-        { notifyEnabled: false },
-        idToken
-      ).catch(() => false);
+      const serverOk = await syncPublicShopToServer(payload, idToken).catch(
+        () => false
+      );
       if (serverOk) {
         lastSyncedShopSigRef.current = sig;
       }
@@ -4428,7 +4446,9 @@ function DenewStockApp() {
       ) {
         const newest = threads.find((th) => th.unreadByStaff > 0);
         if (newest) {
-          playAlertSound("important_change");
+          if (soundPrefs.enabled) {
+            playAlertSound("customer_chat");
+          }
           showToast(`ข้อความแชทใหม่จาก ${newest.customerName}`, "chat");
         }
       }
@@ -4436,7 +4456,165 @@ function DenewStockApp() {
     });
     return () => unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cloudUser?.uid, shopToken]);
+  }, [cloudUser?.uid, shopToken, soundPrefs.enabled]);
+
+  // Deep-link from Push Notification click (?openTab=customer-chat or ?openTab=orders)
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const openTab = url.searchParams.get("openTab");
+      if (openTab === "customer-chat" || openTab === "orders") {
+        setActiveTab(openTab);
+        url.searchParams.delete("openTab");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }, []);
+
+  // Listen to messages from Service Worker when a Push arrives or is tapped while app is open
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+      return;
+    }
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data as {
+        type?: string;
+        tab?: string;
+        pushType?: string;
+      } | null;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "OPEN_TAB") {
+        if (msg.tab === "customer-chat" || msg.tab === "orders") {
+          setActiveTab(msg.tab);
+        }
+      } else if (msg.type === "PUSH_RECEIVED") {
+        if (soundPrefs.enabled) {
+          playAlertSound(
+            msg.pushType === "customer_chat" ? "customer_chat" : "new_order"
+          );
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onSwMessage);
+    };
+  }, [soundPrefs.enabled]);
+
+  // Load current device Web Push subscription status whenever user & shopToken are ready
+  useEffect(() => {
+    setWebPushCaps(getWebPushCapabilities());
+    if (!cloudUser || !isValidShareToken(shopToken)) {
+      setWebPushSubscribed(false);
+      setWebPushDeviceCount(0);
+      return;
+    }
+    let cancelled = false;
+    void cloudUser
+      .getIdToken()
+      .then((idToken) => fetchPushStatus(idToken, shopToken))
+      .then((status) => {
+        if (cancelled) return;
+        setWebPushSubscribed(status.currentDeviceSubscribed);
+        setWebPushDeviceCount(status.deviceCount);
+        setWebPushCaps(getWebPushCapabilities());
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUser, shopToken]);
+
+  const handleToggleWebPush = async () => {
+    if (webPushBusy) return;
+    const caps = getWebPushCapabilities();
+    setWebPushCaps(caps);
+
+    if (caps.requiresIOSHomeScreen) {
+      setShowInstallGuide(true);
+      showToast(
+        "บน iPhone กรุณาเพิ่มแอปลงหน้าจอโฮม แล้วเปิดจากหน้าจอโฮมก่อนเปิดแจ้งเตือนค่ะ",
+        "install_mobile"
+      );
+      return;
+    }
+
+    if (!cloudUser || !isValidShareToken(shopToken)) {
+      showToast(
+        "กรุณาเข้าสู่ระบบและเปิดใช้งานลิงก์สั่งซื้อร้านค้าก่อนเปิดแจ้งเตือน",
+        "info"
+      );
+      return;
+    }
+
+    setWebPushBusy(true);
+    try {
+      const idToken = await cloudUser.getIdToken();
+      if (webPushSubscribed) {
+        const res = await unsubscribeCurrentDeviceFromWebPush(idToken);
+        if (res.ok) {
+          setWebPushSubscribed(false);
+          const refreshed = await fetchPushStatus(idToken, shopToken);
+          setWebPushDeviceCount(refreshed.deviceCount);
+          showToast("ปิดการแจ้งเตือนเด้งหน้าจอบนเครื่องนี้แล้ว", "notifications_off");
+        }
+      } else {
+        unlockAudioContext();
+        const res = await subscribeCurrentDeviceToWebPush({
+          idToken,
+          shopToken,
+        });
+        setWebPushCaps(getWebPushCapabilities());
+        if (res.ok) {
+          setWebPushSubscribed(true);
+          setWebPushDeviceCount(res.deviceCount ?? 1);
+          playAlertSound("customer_chat", { force: true });
+          showToast(
+            "เปิดแจ้งเตือนเด้งหน้าจอมือถือเรียบร้อยแล้ว! (รับเตือนทั้งแชทและออเดอร์ใหม่)",
+            "notifications_active"
+          );
+        } else {
+          showToast(
+            res.error || "ไม่สามารถเปิดแจ้งเตือนบนเครื่องนี้ได้",
+            "warning"
+          );
+        }
+      }
+    } catch {
+      showToast("ไม่สามารถเชื่อมต่อระบบแจ้งเตือนได้ กรุณาลองใหม่", "error");
+    } finally {
+      setWebPushBusy(false);
+    }
+  };
+
+  const handleTestWebPush = async () => {
+    if (webPushBusy) return;
+    if (!cloudUser || !isValidShareToken(shopToken)) {
+      showToast("กรุณาเข้าสู่ระบบก่อนทดสอบการแจ้งเตือน", "info");
+      return;
+    }
+    setWebPushBusy(true);
+    try {
+      unlockAudioContext();
+      const idToken = await cloudUser.getIdToken();
+      const res = await sendTestWebPush(idToken, shopToken);
+      if (res.ok) {
+        playAlertSound("new_order", { force: true });
+        showToast(
+          `ส่งแจ้งเตือนทดสอบไปยังมือถือแล้ว (${res.sent ?? 1} เครื่อง)`,
+          "notifications_active"
+        );
+      } else {
+        showToast(res.error || "ส่งข้อความทดสอบไม่สำเร็จ", "warning");
+      }
+    } catch {
+      showToast("ไม่สามารถส่งข้อความทดสอบได้", "error");
+    } finally {
+      setWebPushBusy(false);
+    }
+  };
 
   const unreadCustomerChatsCount = useMemo(
     () =>
@@ -4552,17 +4730,43 @@ function DenewStockApp() {
       };
     });
 
+    const isShortageUpdate =
+      update.outOfStock ||
+      (targetOrder.items[itemIndex] &&
+        update.pickedQuantity > 0 &&
+        update.pickedQuantity < targetOrder.items[itemIndex].quantity);
+
+    const resolvedShareToken = isValidShareToken(targetOrder.shareToken)
+      ? targetOrder.shareToken
+      : isShortageUpdate
+        ? generateOrderShareToken()
+        : undefined;
+
     const nextOrders = orders.map((order) =>
-      order.id === orderId ? { ...order, items: nextItems } : order
+      order.id === orderId
+        ? {
+            ...order,
+            items: nextItems,
+            ...(resolvedShareToken ? { shareToken: resolvedShareToken } : {}),
+          }
+        : order
     );
     setOrders(nextOrders);
     if (cloudUser) {
       runCloudWrite(updateOrderItemsDoc(cloudUser.uid, orderId, nextItems));
+      if (
+        resolvedShareToken &&
+        !isValidShareToken(targetOrder.shareToken)
+      ) {
+        runCloudWrite(
+          saveOrderShareTokenDoc(cloudUser.uid, orderId, resolvedShareToken)
+        );
+      }
     }
-    if (isValidShareToken(targetOrder.shareToken)) {
+    if (resolvedShareToken) {
       void syncPublicOrderShare(
-        { ...targetOrder, items: nextItems },
-        targetOrder.shareToken
+        { ...targetOrder, items: nextItems, shareToken: resolvedShareToken },
+        resolvedShareToken
       );
     }
     const storageKey = cloudUser ? getAccountStorageKey(cloudUser.uid) : null;
@@ -4577,6 +4781,117 @@ function DenewStockApp() {
       } catch {
         // Ignore storage quota errors
       }
+    }
+  };
+
+  const canSendShortageToChat = (order: Order): boolean => {
+    if (!cloudUser || !isValidShareToken(shopToken)) return false;
+    return Boolean(
+      findMatchingChatThreadForOrder(order, customers, shopChatThreads)
+    );
+  };
+
+  const handleNotifyCustomerShortage = async (
+    order: Order,
+    channel: "chat" | "copy" | "share"
+  ): Promise<boolean> => {
+    const report = analyzeOrderShortage(order.items, order.totalThb);
+    if (!report.hasShortage) {
+      showToast("ออเดอร์นี้ไม่มีรายการสินค้าหมดหรือหยิบไม่ครบ", "info");
+      return false;
+    }
+
+    // Ensure order has a live shareToken synced so customer tracking page reflects the shortage
+    let shareToken = isValidShareToken(order.shareToken)
+      ? order.shareToken
+      : generateOrderShareToken();
+    if (!isValidShareToken(order.shareToken)) {
+      const updatedWithToken = { ...order, shareToken };
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? updatedWithToken : o))
+      );
+      if (cloudUser) {
+        runCloudWrite(
+          saveOrderShareTokenDoc(cloudUser.uid, order.id, shareToken)
+        );
+      }
+      void syncPublicOrderShare(updatedWithToken, shareToken);
+    } else {
+      void syncPublicOrderShare(order, shareToken);
+    }
+
+    const messageText = buildCustomerShortageMessage({
+      storeName: ownerName || "ร้านจง Dénew Bag Store",
+      orderId: order.id,
+      customerName: order.customerName,
+      report,
+      shareToken,
+      includeTrackLink: channel !== "chat",
+    });
+
+    if (channel === "chat") {
+      if (!cloudUser || !isValidShareToken(shopToken)) {
+        showToast("ไม่พบการเชื่อมต่อแชทร้านค้า", "warning");
+        return false;
+      }
+      const matchedThread = findMatchingChatThreadForOrder(
+        order,
+        customers,
+        shopChatThreads
+      );
+      if (!matchedThread) {
+        showToast(
+          "ยังไม่มีห้องแชทของลูกค้าคนนี้ แนะนำกดคัดลอกข้อความส่งทาง LINE ค่ะ",
+          "info"
+        );
+        return false;
+      }
+      const sent = await sendStaffChatReply({
+        uid: cloudUser.uid,
+        shopToken,
+        chatToken: matchedThread.chatToken,
+        staffName:
+          role === "owner" ? ownerName || "เจ้าของร้าน" : "พนักงานร้าน",
+        text: messageText,
+      });
+      if (sent) {
+        showToast(
+          `ส่งแจ้งเตือนสินค้าไม่ครบเข้าแชทของ ${order.customerName} แล้ว`,
+          "chat"
+        );
+        return true;
+      }
+      showToast("ส่งข้อความเข้าแชทลูกค้าไม่สำเร็จ กรุณาลองใหม่", "error");
+      return false;
+    }
+
+    if (
+      channel === "share" &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function"
+    ) {
+      try {
+        await navigator.share({
+          title: `แจ้งเตือนออเดอร์ #${order.id}`,
+          text: messageText,
+        });
+        showToast("แชร์ข้อความแจ้งเตือนลูกค้าเรียบร้อย", "share");
+        return true;
+      } catch {
+        // Fall back to clipboard copy if user cancels or share fails
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(messageText);
+      showToast(
+        "คัดลอกข้อความแจ้งสินค้าหมด/ไม่ครบ (พร้อมลิงก์เช็กออเดอร์) แล้ว นำไปวางส่งใน LINE ได้เลย!",
+        "content_copy"
+      );
+      return true;
+    } catch {
+      showToast("ไม่สามารถคัดลอกข้อความอัตโนมัติได้ กรุณาลองใหม่", "warning");
+      return false;
     }
   };
 
@@ -5680,6 +5995,8 @@ function DenewStockApp() {
             onCompleteExchangeDelivery={(req) =>
               setCompletingExchangeRequest(req)
             }
+            canSendShortageToChat={canSendShortageToChat}
+            onNotifyCustomerShortage={handleNotifyCustomerShortage}
           />
         )}
 
@@ -5705,6 +6022,9 @@ function DenewStockApp() {
             shopToken={shopToken}
             threads={shopChatThreads}
             products={products}
+            webPushSubscribed={webPushSubscribed}
+            webPushBusy={webPushBusy}
+            onToggleWebPush={() => void handleToggleWebPush()}
             onOpenShareShopLink={handleOpenShareShopLink}
             onNotify={showToast}
           />
@@ -5815,6 +6135,20 @@ function DenewStockApp() {
               playAlertSound("new_order", { force: true });
               showToast("ทดสอบเสียงแจ้งเตือนออเดอร์ใหม่", "notifications_active");
             }}
+            onTestChatSound={() => {
+              unlockAudioContext();
+              playAlertSound("customer_chat", { force: true });
+              showToast("ทดสอบเสียงแจ้งเตือนแชทลูกค้าใหม่", "chat");
+            }}
+            webPushSupported={webPushCaps.supported}
+            webPushRequiresIOSHomeScreen={webPushCaps.requiresIOSHomeScreen}
+            webPushPermission={webPushCaps.permission}
+            webPushSubscribed={webPushSubscribed}
+            webPushDeviceCount={webPushDeviceCount}
+            webPushBusy={webPushBusy}
+            onToggleWebPush={() => void handleToggleWebPush()}
+            onTestWebPush={() => void handleTestWebPush()}
+            onOpenPwaInstallGuide={() => setShowInstallGuide(true)}
             approvalRequests={approvals}
             onApproveStockRequest={handleApproveStockRequest}
             onDeleteApprovalRequest={handleDeleteApprovalRequest}

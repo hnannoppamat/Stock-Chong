@@ -10,6 +10,7 @@ import {
   isValidShareToken,
   PUBLIC_STATUS_META,
 } from "../utils/orderShare";
+import { analyzeOrderShortage } from "../utils/shortageAlert";
 import { ResilientImage } from "./ResilientImage";
 
 interface PublicOrderStatusViewProps {
@@ -231,6 +232,7 @@ export function PublicOrderStatusView({
     share.carrierName,
     share.courier
   );
+  const shortageReport = analyzeOrderShortage(share.items, share.totalThb);
 
   return (
     <div className="min-h-screen bg-surface text-on-surface pb-12">
@@ -427,6 +429,74 @@ export function PublicOrderStatusView({
             </div>
           </div>
         </section>
+
+        {/* Prominent Shortage / Out-of-Stock Alert for Customer */}
+        {shortageReport.hasShortage && (
+          <section
+            role="alert"
+            className="rounded-2xl border-2 border-[#f59e0b]/70 bg-[#fffbeb] p-4 shadow-xs flex flex-col gap-2.5"
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#fef3c7] text-[#b45309] flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[21px]">
+                  notification_important
+                </span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[14.5px] font-bold text-[#92400e] leading-snug">
+                  แจ้งเตือนจากทางร้าน: มีรายการสินค้าหมดหรือหยิบได้ไม่ครบ (
+                  {shortageReport.shortageItems.length} รายการ)
+                </h2>
+                <p className="text-[12px] text-[#78350f] mt-0.5 leading-relaxed">
+                  ทางร้านกำลังจัดเตรียมออเดอร์และพบรายการที่ไม่ครบตามจำนวนที่สั่ง สามารถแจ้งร้านเพื่อเปลี่ยนสี/รุ่น หรือรับเฉพาะสินค้าที่มีได้เลยค่ะ
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-white/90 border border-[#fde68a] divide-y divide-[#fef3c7]">
+              {shortageReport.shortageItems.map((si, idx) => (
+                <div
+                  key={`${si.sku}-${si.colorName || idx}`}
+                  className="px-3 py-2 flex items-center justify-between gap-2 text-[12.5px]"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-on-surface truncate">
+                      {si.name}
+                      {si.colorName ? ` (สี${si.colorName})` : ""}
+                    </p>
+                    <p className="text-[11px] font-mono text-on-surface-variant">
+                      {si.sku}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 tabular-nums ${
+                      si.isOutOfStock
+                        ? "bg-error-container text-error"
+                        : "bg-[#fef3c7] text-[#92400e]"
+                    }`}
+                  >
+                    {si.isOutOfStock
+                      ? `สินค้าหมด (0/${si.orderedQty})`
+                      : `ได้ ${si.pickedQty}/${si.orderedQty} · ขาด ${si.missingQty}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {shortageReport.deductedThb > 0 && (
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 text-[12.5px] text-[#78350f] tabular-nums">
+                <span>
+                  ยอดเดิม ฿{shortageReport.originalTotalThb.toLocaleString()} (หักออก{" "}
+                  ฿{shortageReport.deductedThb.toLocaleString()})
+                </span>
+                <span className="font-extrabold text-[14px] text-[#92400e]">
+                  ยอดตามของที่ได้จริง: ฿
+                  {shortageReport.adjustedTotalThb.toLocaleString()}
+                </span>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Shipping & Tracking Details Card */}
         {(shippingLabel || share.trackingCode || share.deliveryConfirmedAt) && (

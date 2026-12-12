@@ -8,9 +8,11 @@ import {
 } from "../types";
 import {
   createIncomingShopOrderViaRest,
+  fetchPublicOrderShareViaRest,
   fetchPublicShopViaRest,
   fetchShopChatThreadViaRest,
 } from "../utils/publicFirestoreRest";
+import { analyzeOrderShortage } from "../utils/shortageAlert";
 import {
   matchesColorSearchQuery,
   translateColorName,
@@ -34,6 +36,7 @@ import {
 } from "../utils/shopOrderLink";
 import { useLanguage } from "../utils/i18n";
 import { useIosScrollLock } from "../utils/iosScrollLock";
+import { triggerShopPushEvent } from "../utils/webPush";
 import { ResilientImage } from "./ResilientImage";
 import {
   getOrCreateCustomerChatToken,
@@ -414,6 +417,10 @@ export function PublicShopOrderView({
     getOrCreateCustomerChatToken(shopToken)
   );
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [shortageAlerts, setShortageAlerts] = useState<
+    Array<{ orderId: string; missingCount: number; outOfStockCount: number }>
+  >([]);
+  const [dismissedShortageKey, setDismissedShortageKey] = useState<string>("");
   const [chatAttachedProduct, setChatAttachedProduct] =
     useState<PublicShopProduct | null>(null);
   const [showFavoritesWindow, setShowFavoritesWindow] = useState<boolean>(true);
@@ -526,6 +533,51 @@ export function PublicShopOrderView({
       window.clearInterval(timer);
     };
   }, [shopToken, chatToken, shopTab, isPreview]);
+
+  // Monitor customer's recent orders for out-of-stock / short-picked items so alerts appear automatically
+  useEffect(() => {
+    if (isPreview || savedOrders.length === 0) {
+      setShortageAlerts([]);
+      return;
+    }
+    let cancelled = false;
+    const recent = savedOrders.slice(0, 6);
+    const checkOrderShortages = async () => {
+      const results = await Promise.all(
+        recent.map(async (ord) => {
+          const share = await fetchPublicOrderShareViaRest(ord.shareToken);
+          if (!share || !share.items?.length) return null;
+          const report = analyzeOrderShortage(share.items, share.totalThb);
+          if (!report.hasShortage) return null;
+          return {
+            orderId: ord.orderId,
+            missingCount: report.shortageItems.length,
+            outOfStockCount: report.outOfStockCount,
+          };
+        })
+      );
+      if (cancelled) return;
+      setShortageAlerts(
+        results.filter(
+          (
+            x
+          ): x is {
+            orderId: string;
+            missingCount: number;
+            outOfStockCount: number;
+          } => x !== null
+        )
+      );
+    };
+    void checkOrderShortages();
+    const timer = window.setInterval(() => {
+      void checkOrderShortages();
+    }, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [savedOrders, isPreview]);
 
   const toggleFavoriteProduct = useCallback(
     (productId: string) => {
@@ -1259,6 +1311,14 @@ export function PublicShopOrderView({
         const savedCloud = await createIncomingShopOrderViaRest(shopToken, directOrder);
         if (savedCloud) {
           confirmed = directOrder;
+          triggerShopPushEvent({
+            shopToken,
+            type: "new_order",
+            customerName: cleanName,
+            orderId: directOrder.orderId,
+            totalThb: computedTotalThb,
+            itemCount: catalogItems.reduce((sum, item) => sum + item.quantity, 0),
+          });
         }
       }
 
@@ -1885,6 +1945,70 @@ export function PublicShopOrderView({
 
       {/* Main Storefront Area */}
       <main className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-4 flex flex-col gap-4">
+        {/* Live Store Shortage / Out-of-Stock Alert Banner for Customer */}
+        {(() => {
+          if (shortageAlerts.length === 0) return null;
+          const alertKey = shortageAlerts
+            .map((a) => `${a.orderId}:${a.missingCount}`)
+            .join("|");
+          if (dismissedShortageKey === alertKey) return null;
+          const first = shortageAlerts[0];
+          return (
+            <div
+              role="alert"
+              className="rounded-2xl border-2 border-[#f59e0b]/75 bg-[#fffbeb] px-3.5 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <span className="w-8 h-8 rounded-xl bg-[#fef3c7] text-[#b45309] flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[20px]">
+                    notification_important
+                  </span>
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold text-[#92400e] leading-snug">
+                    {t(
+                      `แจ้งเตือนจากร้านค้า: ออเดอร์ #${first.orderId} มีสินค้าหมด/หยิบได้ไม่ครบ (${first.missingCount} รายการ)`,
+                      `店铺通知：订单 #${first.orderId} 有 ${first.missingCount} 件商品缺货或配货不足`
+                    )}
+                  </p>
+                  <p className="text-[11.5px] text-[#78350f] leading-snug mt-0.5">
+                    {t(
+                      "แตะดูรายละเอียดเพื่อเช็กรายการที่ขาด หรือทักแชทแจ้งเปลี่ยนรุ่น/สีได้เลยค่ะ",
+                      "请点击查看详情或联系客服更换款式/颜色"
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => switchShopTab("orders")}
+                  className="h-8 px-3 rounded-lg bg-[#b45309] hover:bg-[#92400e] text-white text-[11.5px] font-bold cursor-pointer"
+                >
+                  {t("ดูรายละเอียด", "查看详情")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchShopTab("chat")}
+                  className="h-8 px-2.5 rounded-lg bg-white hover:bg-[#fef3c7] border border-[#f59e0b]/60 text-[#92400e] text-[11.5px] font-bold cursor-pointer"
+                >
+                  {t("แชทกับร้าน", "联系客服")}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("ปิดการแจ้งเตือนนี้", "关闭提示")}
+                  onClick={() => setDismissedShortageKey(alertKey)}
+                  className="w-7 h-7 rounded-lg text-[#92400e]/75 hover:bg-[#fef3c7] flex items-center justify-center cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    close
+                  </span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {shopTab === "home" && (
           <>
         {/* Top All-Categories Showcase Window ("หมวดหมู่สินค้าทุกหมวด") — 1 newest-arrival photo per category */}
@@ -3290,16 +3414,17 @@ export function PublicShopOrderView({
             catalogProducts={catalog.products}
             lang={lang}
             onGoToShop={() => switchShopTab("home")}
-            onAskStaffAboutOrder={(orderId) => {
+            onAskStaffAboutOrder={(orderId, prefillNote) => {
               setChatAttachedProduct(null);
               switchShopTab("chat");
               setAddedToast(
-                t(
-                  `เปิดแชทสอบถามเกี่ยวกับออเดอร์ #${orderId}`,
-                  `已打开关于订单 #${orderId} 的客服聊天`
-                )
+                prefillNote ||
+                  t(
+                    `เปิดแชทสอบถามเกี่ยวกับออเดอร์ #${orderId}`,
+                    `已打开关于订单 #${orderId} 的客服聊天`
+                  )
               );
-              window.setTimeout(() => setAddedToast(null), 2400);
+              window.setTimeout(() => setAddedToast(null), 2800);
             }}
             onReorderItems={(ord) => {
               let addedCount = 0;

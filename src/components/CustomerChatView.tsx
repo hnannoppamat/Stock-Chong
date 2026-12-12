@@ -32,6 +32,9 @@ interface CustomerChatViewProps {
   shopToken: string;
   threads: ShopChatThread[];
   products: ProductItem[];
+  webPushSubscribed?: boolean;
+  webPushBusy?: boolean;
+  onToggleWebPush?: () => void;
   onOpenShareShopLink?: () => void;
   onNotify?: (message: string, icon?: string) => void;
 }
@@ -45,6 +48,9 @@ export function CustomerChatView({
   shopToken,
   threads,
   products,
+  webPushSubscribed = false,
+  webPushBusy = false,
+  onToggleWebPush,
   onOpenShareShopLink,
   onNotify,
 }: CustomerChatViewProps) {
@@ -363,6 +369,35 @@ export function CustomerChatView({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {onToggleWebPush && (
+            <button
+              type="button"
+              disabled={webPushBusy}
+              onClick={onToggleWebPush}
+              title={
+                webPushSubscribed
+                  ? "เปิดแจ้งเตือนเด้งหน้าจอมือถืออยู่ (กดเพื่อปิด)"
+                  : "เปิดแจ้งเตือนเด้งหน้าจอมือถือแม้ปิดแอป"
+              }
+              className={`h-9 px-3 rounded-xl text-[12px] font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+                webPushSubscribed
+                  ? "bg-[#e6f5ee] hover:bg-[#d5eee2] border border-[#146e48]/30 text-[#146e48]"
+                  : "bg-white hover:bg-surface-container-low border border-outline-variant/60 text-on-surface"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[17px]">
+                {webPushSubscribed ? "notifications_active" : "notifications_off"}
+              </span>
+              <span>
+                {webPushBusy
+                  ? "กำลังตั้งค่า..."
+                  : webPushSubscribed
+                    ? "แจ้งเตือนมือถือ: เปิด"
+                    : "เปิดแจ้งเตือนมือถือ"}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}

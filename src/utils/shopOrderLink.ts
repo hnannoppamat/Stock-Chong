@@ -254,10 +254,6 @@ export function buildPublicShopPayload(params: {
 
 export async function syncPublicShopToServer(
   payload: PublicShopCatalog,
-  lineOaConfig: {
-    targetId?: string;
-    notifyEnabled: boolean;
-  },
   idToken?: string | null
 ): Promise<boolean> {
   if (!isValidShareToken(payload.shopToken)) return false;
@@ -274,11 +270,7 @@ export async function syncPublicShopToServer(
       {
         method: "PUT",
         headers,
-        body: JSON.stringify({
-          ...payload,
-          lineOaTargetId: lineOaConfig.targetId?.trim() || "",
-          lineOaNotifyEnabled: Boolean(lineOaConfig.notifyEnabled),
-        }),
+        body: JSON.stringify(payload),
       }
     );
     return res.ok;

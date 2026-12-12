@@ -23,6 +23,7 @@ import {
 import { resolveAutoReplyText } from "../../utils/chatSettings";
 import { getThumbnailImageUrl, uploadPhoto } from "../../utils/image";
 import { isSafePublicImageUrl } from "../../utils/orderShare";
+import { triggerShopPushEvent } from "../../utils/webPush";
 import { saveCustomerProfile } from "./customerShopStorage";
 import {
   ChatImageLightbox,
@@ -291,6 +292,21 @@ export function ShopCustomerChatTab({
       if (override?.photoUrl === undefined && attachedPhotoUrl) {
         setAttachedPhotoUrl(null);
       }
+
+      // Trigger background Web Push notification for store staff/owner devices
+      const pushPreview =
+        sentMsg.text ||
+        (sentMsg.productName
+          ? `สอบถามสินค้า: ${sentMsg.productName}`
+          : sentMsg.imageUrl
+            ? "ส่งรูปภาพแนบมาสอบถาม"
+            : "ส่งข้อความใหม่");
+      triggerShopPushEvent({
+        shopToken,
+        type: "customer_chat",
+        customerName: effectiveName,
+        preview: pushPreview,
+      });
 
       // Check and fire store auto-reply if configured & enabled
       const autoReplyText = resolveAutoReplyText({

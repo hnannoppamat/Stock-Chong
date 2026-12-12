@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import multer from "multer";
 import dotenv from "dotenv";
+import * as webpush from "web-push";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 dotenv.config();
@@ -284,103 +285,6 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Real-Time Live CNY -> THB Market Exchange Rate (5-min server cache) ---
-  interface CachedFxRate {
-    pair: string;
-    rate: number;
-    updatedAt: string;
-    fetchedAtMs: number;
-    source: string;
-    isFallback: boolean;
-  }
-
-  let cachedCnyThbRate: CachedFxRate = {
-    pair: "CNY/THB",
-    rate: 4.95,
-    updatedAt: new Date().toISOString(),
-    fetchedAtMs: 0,
-    source: "อัตราอ้างอิงเริ่มต้น",
-    isFallback: true,
-  };
-
-  async function fetchLiveCnyThbRate(force = false): Promise<CachedFxRate> {
-    const now = Date.now();
-    const ageMs = now - cachedCnyThbRate.fetchedAtMs;
-    const minCooldown = force ? 15_000 : 5 * 60_000;
-    if (!cachedCnyThbRate.isFallback && ageMs < minCooldown) {
-      return cachedCnyThbRate;
-    }
-
-    // Provider 1: Frankfurter (European Central Bank live market feed)
-    try {
-      const res = await fetch(
-        "https://api.frankfurter.app/latest?from=CNY&to=THB",
-        { signal: AbortSignal.timeout(5000) }
-      );
-      if (res.ok) {
-        const json = (await res.json()) as {
-          rates?: { THB?: number };
-          date?: string;
-        };
-        const rate = Number(json.rates?.THB);
-        if (Number.isFinite(rate) && rate > 1 && rate < 20) {
-          cachedCnyThbRate = {
-            pair: "CNY/THB",
-            rate: Number(rate.toFixed(4)),
-            updatedAt: new Date().toISOString(),
-            fetchedAtMs: now,
-            source: "ECB Live FX",
-            isFallback: false,
-          };
-          return cachedCnyThbRate;
-        }
-      }
-    } catch {
-      // Fallback to Provider 2
-    }
-
-    // Provider 2: Open Exchange Rates (open.er-api.com)
-    try {
-      const res = await fetch("https://open.er-api.com/v6/latest/CNY", {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          rates?: { THB?: number };
-        };
-        const rate = Number(json.rates?.THB);
-        if (Number.isFinite(rate) && rate > 1 && rate < 20) {
-          cachedCnyThbRate = {
-            pair: "CNY/THB",
-            rate: Number(rate.toFixed(4)),
-            updatedAt: new Date().toISOString(),
-            fetchedAtMs: now,
-            source: "Open ER Live",
-            isFallback: false,
-          };
-          return cachedCnyThbRate;
-        }
-      }
-    } catch {
-      // Return last known good or fallback rate
-    }
-
-    return cachedCnyThbRate;
-  }
-
-  app.get("/api/rates/cny-thb", async (req, res) => {
-    const force = req.query.refresh === "1" || req.query.refresh === "true";
-    const data = await fetchLiveCnyThbRate(force);
-    res.json({
-      ok: true,
-      pair: data.pair,
-      rate: data.rate,
-      updatedAt: data.updatedAt,
-      source: data.source,
-      isFallback: data.isFallback,
-    });
-  });
-
   // --- Photo Upload API (Online-ready: local server storage + optional ImgBB CDN relay) ---
   const UPLOADS_DIR = path.resolve(__dirname, "uploads");
   await fs.mkdir(UPLOADS_DIR, { recursive: true });
@@ -461,15 +365,6 @@ async function startServer() {
         return "application/octet-stream";
     }
   }
-
-  app.get("/api/photos/status", (_req, res) => {
-    res.json({
-      ready: true,
-      provider: "cloudinary",
-      maxSizeMb: 5,
-      acceptedFormats: ["image/jpeg", "image/png", "image/webp", "image/gif"],
-    });
-  });
 
   const handlePhotoUpload: express.RequestHandler = async (req, res) => {
     try {
@@ -1289,617 +1184,6 @@ async function startServer() {
     return `http://localhost:${PORT}`;
   };
 
-  // --- LINE Official Account (LINE Messaging API) Notifications & Webhook ---
-  const LINE_TARGET_ID_REGEX = /^[UCR][0-9a-fA-F]{16,63}$/;
-  const LINE_DESTINATIONS_FILE = path.resolve(
-    __dirname,
-    "data",
-    "line-oa-destinations.json"
-  );
-
-  interface StoredLineDestination {
-    id: string;
-    type: "user" | "group" | "room";
-    label: string;
-    lastSeenAt: string;
-  }
-
-  const recentLineDestinationsMap = new Map<string, StoredLineDestination>();
-
-  const loadLineDestinations = async () => {
-    try {
-      const raw = await fs.readFile(LINE_DESTINATIONS_FILE, "utf-8");
-      const parsed = JSON.parse(raw) as StoredLineDestination[];
-      if (Array.isArray(parsed)) {
-        for (const item of parsed.slice(0, 30)) {
-          if (item && typeof item.id === "string" && LINE_TARGET_ID_REGEX.test(item.id)) {
-            recentLineDestinationsMap.set(item.id, item);
-          }
-        }
-      }
-    } catch {
-      // Fresh startup without persisted destinations
-    }
-  };
-
-  const persistLineDestinations = async () => {
-    try {
-      await fs.mkdir(path.dirname(LINE_DESTINATIONS_FILE), { recursive: true });
-      const list = Array.from(recentLineDestinationsMap.values()).slice(0, 30);
-      await fs.writeFile(LINE_DESTINATIONS_FILE, JSON.stringify(list), "utf-8");
-    } catch {
-      // Non-fatal persistence failure
-    }
-  };
-
-  await loadLineDestinations();
-
-  const getLineOaChannelToken = (): string =>
-    (process.env.LINE_OA_CHANNEL_ACCESS_TOKEN || "").trim();
-
-  const getLineOaChannelSecret = (): string =>
-    (process.env.LINE_OA_CHANNEL_SECRET || "").trim();
-
-  const getLineOaEnvTargetId = (): string => {
-    const raw = (process.env.LINE_OA_TARGET_ID || "").trim();
-    return LINE_TARGET_ID_REGEX.test(raw) ? raw : "";
-  };
-
-  const resolveLineTargetId = (requestedTargetId?: string): string => {
-    const clean = typeof requestedTargetId === "string" ? requestedTargetId.trim() : "";
-    if (LINE_TARGET_ID_REGEX.test(clean)) return clean;
-    return getLineOaEnvTargetId();
-  };
-
-  const formatShippingLabelTh = (option?: string): string => {
-    if (option === "store_delivery") return "ส่งถึงหน้าร้าน";
-    if (option === "store_pickup") return "มารับหน้าร้าน";
-    return "ส่งขนส่ง";
-  };
-
-  interface LineOrderAlertPayload {
-    targetId?: string;
-    storeName: string;
-    sourceLabel: string;
-    orderId: string;
-    shareToken?: string;
-    customerName: string;
-    customerPhone?: string;
-    shippingOption?: string;
-    shippingAddress?: string;
-    note?: string;
-    totalThb: number;
-    originUrl: string;
-    items: {
-      name: string;
-      sku: string;
-      colorName?: string;
-      quantity: number;
-      unitPriceThb: number;
-    }[];
-  }
-
-  const sendLineOaPushOrderFlex = async (
-    payload: LineOrderAlertPayload
-  ): Promise<{ ok: boolean; skipped?: boolean; error?: string }> => {
-    const token = getLineOaChannelToken();
-    if (!token) {
-      return {
-        ok: false,
-        skipped: true,
-        error: "ยังไม่ได้ตั้งค่า LINE_OA_CHANNEL_ACCESS_TOKEN ใน Secrets ของเซิร์ฟเวอร์",
-      };
-    }
-
-    const to = resolveLineTargetId(payload.targetId);
-    if (!to) {
-      return {
-        ok: false,
-        skipped: true,
-        error: "ยังไม่ได้ระบุรหัสปลายทาง LINE OA (User ID / Group ID ที่ขึ้นต้นด้วย U หรือ C)",
-      };
-    }
-
-    const totalPieces = payload.items.reduce(
-      (sum, item) => sum + Math.max(1, Number(item.quantity) || 1),
-      0
-    );
-    const formattedTotal = `฿${Math.max(0, Number(payload.totalThb) || 0).toLocaleString("th-TH")}`;
-    const altText = `ออเดอร์ใหม่ #${payload.orderId} · ${payload.customerName} · ${formattedTotal} (${totalPieces} ชิ้น)`.slice(
-      0,
-      390
-    );
-
-    const visibleItems = payload.items.slice(0, 8);
-    const itemRows: Record<string, unknown>[] = visibleItems.map((item) => {
-      const colorText = item.colorName ? ` (${item.colorName})` : "";
-      const lineTotal =
-        Math.max(1, Number(item.quantity) || 1) *
-        Math.max(0, Number(item.unitPriceThb) || 0);
-      return {
-        type: "box",
-        layout: "horizontal",
-        spacing: "sm",
-        contents: [
-          {
-            type: "text",
-            text: `${item.name}${colorText} x${item.quantity}`.slice(0, 80),
-            size: "sm",
-            color: "#334155",
-            flex: 5,
-            wrap: true,
-          },
-          {
-            type: "text",
-            text: `฿${lineTotal.toLocaleString("th-TH")}`,
-            size: "sm",
-            color: "#0f172a",
-            weight: "bold",
-            align: "end",
-            flex: 2,
-          },
-        ],
-      };
-    });
-
-    if (payload.items.length > visibleItems.length) {
-      itemRows.push({
-        type: "text",
-        text: `+ อีก ${payload.items.length - visibleItems.length} รายการ`,
-        size: "xs",
-        color: "#64748b",
-      });
-    }
-
-    const infoRows: Record<string, unknown>[] = [
-      {
-        type: "box",
-        layout: "horizontal",
-        contents: [
-          { type: "text", text: "ลูกค้า", size: "xs", color: "#64748b", flex: 2 },
-          {
-            type: "text",
-            text: payload.customerName.slice(0, 80),
-            size: "sm",
-            color: "#0f172a",
-            weight: "bold",
-            flex: 5,
-            wrap: true,
-          },
-        ],
-      },
-    ];
-
-    if (payload.customerPhone && payload.customerPhone.trim()) {
-      infoRows.push({
-        type: "box",
-        layout: "horizontal",
-        contents: [
-          { type: "text", text: "เบอร์โทร", size: "xs", color: "#64748b", flex: 2 },
-          {
-            type: "text",
-            text: payload.customerPhone.trim().slice(0, 40),
-            size: "sm",
-            color: "#0f172a",
-            flex: 5,
-          },
-        ],
-      });
-    }
-
-    infoRows.push({
-      type: "box",
-      layout: "horizontal",
-      contents: [
-        { type: "text", text: "การจัดส่ง", size: "xs", color: "#64748b", flex: 2 },
-        {
-          type: "text",
-          text: formatShippingLabelTh(payload.shippingOption),
-          size: "sm",
-          color: "#0f172a",
-          flex: 5,
-        },
-      ],
-    });
-
-    if (payload.shippingAddress && payload.shippingAddress.trim()) {
-      infoRows.push({
-        type: "box",
-        layout: "horizontal",
-        contents: [
-          { type: "text", text: "ที่อยู่", size: "xs", color: "#64748b", flex: 2 },
-          {
-            type: "text",
-            text: payload.shippingAddress.trim().slice(0, 220),
-            size: "xs",
-            color: "#334155",
-            flex: 5,
-            wrap: true,
-          },
-        ],
-      });
-    }
-
-    if (payload.note && payload.note.trim()) {
-      infoRows.push({
-        type: "box",
-        layout: "horizontal",
-        contents: [
-          { type: "text", text: "หมายเหตุ", size: "xs", color: "#64748b", flex: 2 },
-          {
-            type: "text",
-            text: payload.note.trim().slice(0, 200),
-            size: "xs",
-            color: "#9a3412",
-            flex: 5,
-            wrap: true,
-          },
-        ],
-      });
-    }
-
-    const actionUrl =
-      payload.shareToken && PUBLIC_SHARE_TOKEN_REGEX.test(payload.shareToken)
-        ? `${payload.originUrl}/?track=${encodeURIComponent(payload.shareToken)}`
-        : `${payload.originUrl}/`;
-    const isHttpsActionUrl = actionUrl.startsWith("https://");
-
-    const flexBubble: Record<string, unknown> = {
-      type: "bubble",
-      size: "mega",
-      header: {
-        type: "box",
-        layout: "vertical",
-        backgroundColor: "#FFC2DA",
-        paddingAll: "16px",
-        contents: [
-          {
-            type: "text",
-            text: `${payload.storeName.slice(0, 40)} · ${payload.sourceLabel.slice(0, 30)}`,
-            size: "xs",
-            color: "#781A44",
-            weight: "bold",
-          },
-          {
-            type: "text",
-            text: `ออเดอร์ใหม่ #${payload.orderId}`,
-            size: "lg",
-            color: "#781A44",
-            weight: "bold",
-            margin: "xs",
-          },
-        ],
-      },
-      body: {
-        type: "box",
-        layout: "vertical",
-        spacing: "md",
-        paddingAll: "16px",
-        contents: [
-          {
-            type: "box",
-            layout: "vertical",
-            spacing: "xs",
-            contents: infoRows,
-          },
-          { type: "separator", color: "#E2E8F0" },
-          {
-            type: "text",
-            text: `รายการสินค้า (${totalPieces} ชิ้น)`,
-            size: "xs",
-            weight: "bold",
-            color: "#64748b",
-          },
-          {
-            type: "box",
-            layout: "vertical",
-            spacing: "xs",
-            contents: itemRows,
-          },
-          { type: "separator", color: "#E2E8F0" },
-          {
-            type: "box",
-            layout: "horizontal",
-            contents: [
-              {
-                type: "text",
-                text: "ยอดรวมสุทธิ",
-                size: "sm",
-                weight: "bold",
-                color: "#0f172a",
-              },
-              {
-                type: "text",
-                text: formattedTotal,
-                size: "lg",
-                weight: "bold",
-                color: "#C94D7F",
-                align: "end",
-              },
-            ],
-          },
-        ],
-      },
-    };
-
-    if (isHttpsActionUrl) {
-      flexBubble.footer = {
-        type: "box",
-        layout: "vertical",
-        paddingAll: "12px",
-        contents: [
-          {
-            type: "button",
-            style: "primary",
-            color: "#C94D7F",
-            height: "sm",
-            action: {
-              type: "uri",
-              label: payload.shareToken ? "เปิดดูสถานะออเดอร์" : "เปิดแอป DénewStock",
-              uri: actionUrl,
-            },
-          },
-        ],
-      };
-    }
-
-    try {
-      const response = await fetch("https://api.line.me/v2/bot/message/push", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          to,
-          messages: [
-            {
-              type: "flex",
-              altText,
-              contents: flexBubble,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-
-      if (!response.ok) {
-        const errBody = await response.text().catch(() => "");
-        return {
-          ok: false,
-          error: `LINE API ตอบกลับสถานะ ${response.status}${errBody ? `: ${errBody.slice(0, 140)}` : ""}`,
-        };
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, error: "เชื่อมต่อ LINE Messaging API ไม่สำเร็จ" };
-    }
-  };
-
-  // LINE OA Webhook: captures User ID / Group ID and replies to "/id"
-  app.post("/api/line/webhook", async (req, res) => {
-    const channelSecret = getLineOaChannelSecret();
-    if (channelSecret) {
-      const sigHeader = (req.header("x-line-signature") || "").trim();
-      const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
-      if (!sigHeader || !rawBody) {
-        res.status(401).json({ ok: false, error: "Invalid LINE signature" });
-        return;
-      }
-      const expectedSig = crypto
-        .createHmac("sha256", channelSecret)
-        .update(rawBody)
-        .digest("base64");
-      const a = Buffer.from(sigHeader);
-      const b = Buffer.from(expectedSig);
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        res.status(401).json({ ok: false, error: "Signature mismatch" });
-        return;
-      }
-    }
-
-    const events = Array.isArray(req.body?.events) ? req.body.events : [];
-    const nowLabel = new Date().toLocaleString("th-TH", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    let updated = false;
-    const token = getLineOaChannelToken();
-
-    for (const evt of events.slice(0, 20)) {
-      if (!evt || typeof evt !== "object") continue;
-      const source = (evt as { source?: Record<string, unknown> }).source;
-      if (!source || typeof source !== "object") continue;
-
-      let destId = "";
-      let destType: "user" | "group" | "room" = "user";
-      let destLabel = "แชทส่วนตัว LINE";
-
-      if (typeof source.groupId === "string" && LINE_TARGET_ID_REGEX.test(source.groupId)) {
-        destId = source.groupId;
-        destType = "group";
-        destLabel = `กลุ่ม LINE (${destId.slice(0, 6)}...${destId.slice(-4)})`;
-      } else if (typeof source.roomId === "string" && LINE_TARGET_ID_REGEX.test(source.roomId)) {
-        destId = source.roomId;
-        destType = "room";
-        destLabel = `ห้องแชท LINE (${destId.slice(0, 6)}...${destId.slice(-4)})`;
-      } else if (typeof source.userId === "string" && LINE_TARGET_ID_REGEX.test(source.userId)) {
-        destId = source.userId;
-        destType = "user";
-        destLabel = `บัญชี LINE (${destId.slice(0, 6)}...${destId.slice(-4)})`;
-      }
-
-      if (destId) {
-        recentLineDestinationsMap.delete(destId);
-        recentLineDestinationsMap.set(destId, {
-          id: destId,
-          type: destType,
-          label: destLabel,
-          lastSeenAt: nowLabel,
-        });
-        updated = true;
-
-        const msg = (evt as { message?: { type?: string; text?: string }; replyToken?: string }).message;
-        const replyToken = (evt as { replyToken?: string }).replyToken;
-        const text = typeof msg?.text === "string" ? msg.text.trim().toLowerCase() : "";
-        if (
-          token &&
-          typeof replyToken === "string" &&
-          replyToken.length > 0 &&
-          (text === "/id" || text === "id" || text === "เช็คไอดี" || text === "เช็กไอดี")
-        ) {
-          void fetch("https://api.line.me/v2/bot/message/reply", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              replyToken,
-              messages: [
-                {
-                  type: "text",
-                  text: `รหัสปลายทางสำหรับเชื่อมแจ้งเตือน DénewStock (${destType === "group" ? "Group ID" : "User ID"}):\n${destId}`,
-                },
-              ],
-            }),
-            signal: AbortSignal.timeout(6000),
-          }).catch(() => {});
-        }
-      }
-    }
-
-    if (updated) {
-      await persistLineDestinations();
-    }
-    res.status(200).json({ ok: true });
-  });
-
-  app.get("/api/line-oa/status", async (req, res) => {
-    const authHeader = req.header("authorization") || "";
-    const idToken = authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    const verified = await verifyFirebaseIdToken(idToken);
-    if (!verified) {
-      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
-      return;
-    }
-
-    const origin = resolveRequestOrigin(req);
-    const envTargetId = getLineOaEnvTargetId();
-    res.setHeader("Cache-Control", "no-store");
-    res.json({
-      ok: true,
-      tokenConfigured: getLineOaChannelToken().length > 0,
-      secretConfigured: getLineOaChannelSecret().length > 0,
-      envTargetId,
-      webhookUrl: `${origin}/api/line/webhook`,
-      recentDestinations: Array.from(recentLineDestinationsMap.values()).reverse(),
-    });
-  });
-
-  app.post("/api/line-oa/test", async (req, res) => {
-    const authHeader = req.header("authorization") || "";
-    const idToken = authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    const verified = await verifyFirebaseIdToken(idToken);
-    if (!verified) {
-      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
-      return;
-    }
-
-    const body = req.body as { targetId?: string; storeName?: string };
-    const result = await sendLineOaPushOrderFlex({
-      targetId: typeof body?.targetId === "string" ? body.targetId : "",
-      storeName:
-        typeof body?.storeName === "string" && body.storeName.trim()
-          ? body.storeName.trim().slice(0, 80)
-          : "DénewStock",
-      sourceLabel: "ทดสอบเชื่อมต่อสำเร็จ",
-      orderId: "TEST-001",
-      customerName: "ทดสอบการแจ้งเตือน LINE OA",
-      customerPhone: "081-234-5678",
-      shippingOption: "carrier",
-      shippingAddress: "ระบบพร้อมส่งแจ้งเตือนออเดอร์ใหม่ทุกครั้งอัตโนมัติ",
-      totalThb: 590,
-      originUrl: resolveRequestOrigin(req),
-      items: [
-        {
-          name: "กระเป๋าแฟชั่นตัวอย่าง (ทดสอบระบบ)",
-          sku: "TEST-SKU",
-          colorName: "ชมพูพาสเทล",
-          quantity: 1,
-          unitPriceThb: 590,
-        },
-      ],
-    });
-
-    if (!result.ok) {
-      res.status(400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({
-      ok: true,
-      message: "ส่งข้อความทดสอบไปยัง LINE OA เรียบร้อยแล้ว กรุณาตรวจสอบในแอป LINE",
-    });
-  });
-
-  app.post("/api/line-oa/notify-order", async (req, res) => {
-    const authHeader = req.header("authorization") || "";
-    const idToken = authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    const verified = await verifyFirebaseIdToken(idToken);
-    if (!verified) {
-      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
-      return;
-    }
-
-    const body = req.body as Partial<LineOrderAlertPayload>;
-    if (!body || typeof body.orderId !== "string" || !Array.isArray(body.items) || body.items.length === 0) {
-      res.status(400).json({ ok: false, error: "ข้อมูลออเดอร์ไม่ครบถ้วน" });
-      return;
-    }
-
-    const result = await sendLineOaPushOrderFlex({
-      targetId: typeof body.targetId === "string" ? body.targetId : "",
-      storeName:
-        typeof body.storeName === "string" && body.storeName.trim()
-          ? body.storeName.trim().slice(0, 80)
-          : "DénewStock",
-      sourceLabel:
-        typeof body.sourceLabel === "string" && body.sourceLabel.trim()
-          ? body.sourceLabel.trim().slice(0, 40)
-          : "ออเดอร์ใหม่จากหน้าร้าน",
-      orderId: body.orderId.trim().slice(0, 64),
-      shareToken: typeof body.shareToken === "string" ? body.shareToken.trim() : "",
-      customerName:
-        typeof body.customerName === "string" && body.customerName.trim()
-          ? body.customerName.trim().slice(0, 120)
-          : "ลูกค้าทั่วไป",
-      customerPhone: typeof body.customerPhone === "string" ? body.customerPhone : "",
-      shippingOption: typeof body.shippingOption === "string" ? body.shippingOption : "carrier",
-      shippingAddress: typeof body.shippingAddress === "string" ? body.shippingAddress : "",
-      note: typeof body.note === "string" ? body.note : "",
-      totalThb: Math.max(0, Math.min(10_000_000, Number(body.totalThb) || 0)),
-      originUrl: resolveRequestOrigin(req),
-      items: body.items.slice(0, 20).map((item) => ({
-        name: String(item.name || "สินค้า").slice(0, 120),
-        sku: String(item.sku || "SKU").slice(0, 64),
-        colorName: typeof item.colorName === "string" ? item.colorName.slice(0, 40) : undefined,
-        quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
-        unitPriceThb: Math.max(0, Number(item.unitPriceThb) || 0),
-      })),
-    });
-
-    res.json(result);
-  });
-
   // --- Public Customer Storefront Catalogs & Incoming Self-Orders ---
   const PUBLIC_SHOPS_FILE = path.resolve(__dirname, "data", "public-shops.json");
   const PUBLIC_SHOP_ORDERS_FILE = path.resolve(
@@ -1935,8 +1219,6 @@ async function startServer() {
     categories: string[];
     products: StoredPublicShopProduct[];
     updatedAtLabel: string;
-    lineOaTargetId?: string;
-    lineOaNotifyEnabled: boolean;
     updatedAtMs: number;
   }
 
@@ -2151,12 +1433,6 @@ async function startServer() {
       updatedAtLabel:
         (typeof body.updatedAtLabel === "string" ? body.updatedAtLabel.trim() : "").slice(0, 60) ||
         "อัปเดตล่าสุด",
-      lineOaTargetId:
-        typeof body.lineOaTargetId === "string" &&
-        LINE_TARGET_ID_REGEX.test(body.lineOaTargetId.trim())
-          ? body.lineOaTargetId.trim()
-          : undefined,
-      lineOaNotifyEnabled: body.lineOaNotifyEnabled !== false,
       updatedAtMs: Date.now(),
     };
 
@@ -3291,252 +2567,6 @@ async function startServer() {
     }
   });
 
-  // --- Authenticated Staff/Owner Quick-Paste Single Product Parser (Server-side Gemini API) ---
-  const quickParseRateLimitMap = new Map<string, { count: number; resetAt: number }>();
-
-  app.post("/api/products/parse-quick-text", async (req, res) => {
-    const authHeader = req.header("authorization") || "";
-    const idToken = authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    const verified = await verifyFirebaseIdToken(idToken);
-    if (!verified) {
-      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
-      return;
-    }
-
-    const nowMs = Date.now();
-    const rate = quickParseRateLimitMap.get(verified.uid);
-    if (!rate || rate.resetAt < nowMs) {
-      quickParseRateLimitMap.set(verified.uid, { count: 1, resetAt: nowMs + 60_000 });
-    } else if (rate.count >= 30) {
-      res.status(429).json({
-        ok: false,
-        error: "วิเคราะห์ข้อความด่วนถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
-      });
-      return;
-    } else {
-      rate.count += 1;
-    }
-
-    const geminiApiKey = getServerGeminiApiKey();
-    if (!geminiApiKey) {
-      res.status(503).json({
-        ok: false,
-        error:
-          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
-      });
-      return;
-    }
-
-    try {
-      const body = req.body as {
-        text?: unknown;
-        categories?: unknown;
-        role?: unknown;
-      };
-
-      const rawText = typeof body.text === "string" ? body.text.trim().slice(0, 3000) : "";
-      if (!rawText) {
-        res.status(400).json({
-          ok: false,
-          error: "กรุณาวางหรือพิมพ์รายละเอียดสินค้าก่อนวิเคราะห์",
-        });
-        return;
-      }
-
-      const categories = Array.isArray(body.categories)
-        ? body.categories
-            .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
-            .map((c) => c.trim().slice(0, 80))
-            .slice(0, 60)
-        : [];
-      const isOwner = body.role === "owner";
-
-      const ai = new GoogleGenAI({
-        apiKey: geminiApiKey,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build",
-          },
-        },
-      });
-
-      const systemInstruction = [
-        "You are an expert product data extraction assistant for a Thai-Chinese wholesale & retail bag shop (ร้านจง Dénew Bag Store).",
-        "Users paste freeform product descriptions in Thai, Chinese, English, or mixed format (from LINE, WeChat, supplier notes, or manual shorthand).",
-        "Extract EVERY piece of information accurately into the structured JSON fields:",
-        "- sku: product code / model code / SKU (e.g. '3085', 'A-12', 'BG88'). Empty string if not found.",
-        "- name: clean concise product name (do not stuff price/stock/all colors into name). Empty string if not clearly stated.",
-        "- category: pick the EXACT best-matching category from the provided shop categories list whenever possible; only invent a concise Thai category name if the text clearly states a category not in the list; empty string if unknown.",
-        "- sellPriceThb: selling/retail/wholesale price in THB as a number (e.g. 'ขาย 290', 'ราคา 199 บาท', '250฿'). Omit or set -1 if not mentioned.",
-        "- landedCostThb: cost/import price in THB as a number (e.g. 'ทุน 140', 'ต้นทุน 125'). Omit or set -1 if not mentioned.",
-        "- stock: total stock quantity as integer (e.g. '20 ใบ', 'จำนวน 30', 'สต็อก 15'). Omit or set -1 if not mentioned.",
-        "- lowThreshold: low stock warning threshold as integer ONLY if explicitly mentioned (e.g. 'เตือนต่ำ 5'). Omit or set -1 if not mentioned.",
-        "- colors: array of color variants mentioned (e.g. 'สีดำ 10 ใบ สีครีม 5 ใบ' or 'มีสี ดำ, ขาว, ชมพู'). Each item has { name: clean color name in Thai without leading 'สี' word (e.g. 'ดำ', 'ครีม', 'ชมพูพาสเทล'), stock: integer quantity for that color (if not specified per color, divide total stock evenly or use 0), hex: valid #RRGGBB hex color matching that color }.",
-        "- size: bag dimensions or size label (e.g. '8 นิ้ว', '22×15×8 ซม.', 'กลาง', 'ใส่ A4 ได้'). Empty string if not mentioned.",
-        "- material: fabric/leather/material (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'หนังลิ้นจี่', 'ผ้าแคนวาส'). Empty string if not mentioned.",
-        "- usageStyle: carry/usage style (e.g. 'สะพายข้าง', 'ถือได้/สะพายได้', 'เป้สะพายหลัง', 'คาดอก/คาดเอว', 'ทำงาน'). Empty string if not mentioned.",
-        "- targetGender: target audience/gender (e.g. 'ผู้หญิง', 'ผู้ชาย', 'ใช้ได้ทั้งชาย-หญิง', 'เด็ก'). Empty string if not mentioned.",
-        "- addedBy: staff/person name ONLY if explicitly labeled as adder/recorder (e.g. 'ผู้เพิ่ม: น้องแพร'). Empty string otherwise.",
-        "- extraDetails: CRITICAL — put ALL remaining details, highlights, notes, accessories, strap info, compartment/pocket counts, hardware/zipper style, brand/vibe, special remarks, or anything else from the user's text that did NOT go into the fields above! Never lose user information. Format as clean concise Thai phrases separated by commas (max 280 chars). Empty string only if nothing remains.",
-      ].join("\n");
-
-      const userPrompt = [
-        categories.length > 0
-          ? `Shop existing categories: ${categories.join(", ")}`
-          : "",
-        "Raw product text to recognize and extract:",
-        rawText,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              sku: { type: Type.STRING },
-              name: { type: Type.STRING },
-              category: { type: Type.STRING },
-              sellPriceThb: { type: Type.NUMBER },
-              landedCostThb: { type: Type.NUMBER },
-              stock: { type: Type.INTEGER },
-              lowThreshold: { type: Type.INTEGER },
-              colors: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    stock: { type: Type.INTEGER },
-                    hex: { type: Type.STRING },
-                  },
-                  required: ["name", "stock", "hex"],
-                },
-              },
-              size: { type: Type.STRING },
-              material: { type: Type.STRING },
-              usageStyle: { type: Type.STRING },
-              targetGender: { type: Type.STRING },
-              addedBy: { type: Type.STRING },
-              extraDetails: { type: Type.STRING },
-            },
-            required: [
-              "sku",
-              "name",
-              "category",
-              "size",
-              "material",
-              "usageStyle",
-              "targetGender",
-              "extraDetails",
-              "colors",
-            ],
-          },
-        },
-      });
-
-      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
-        sku?: unknown;
-        name?: unknown;
-        category?: unknown;
-        sellPriceThb?: unknown;
-        landedCostThb?: unknown;
-        stock?: unknown;
-        lowThreshold?: unknown;
-        colors?: Array<{ name?: unknown; stock?: unknown; hex?: unknown }>;
-        size?: unknown;
-        material?: unknown;
-        usageStyle?: unknown;
-        targetGender?: unknown;
-        addedBy?: unknown;
-        extraDetails?: unknown;
-      };
-
-      const cleanStr = (val: unknown, maxLen: number): string =>
-        typeof val === "string" ? val.replace(/\s+/g, " ").trim().slice(0, maxLen) : "";
-      const cleanPosNum = (val: unknown): number | null => {
-        if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
-        return Math.min(1_000_000, Math.round(val * 100) / 100);
-      };
-      const cleanPosInt = (val: unknown): number | null => {
-        if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
-        return Math.min(1_000_000, Math.round(val));
-      };
-      const cleanHex = (val: unknown): string => {
-        if (typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val.trim())) {
-          return val.trim();
-        }
-        return "#94a3b8";
-      };
-
-      const seenColorNames = new Set<string>();
-      const cleanColors = Array.isArray(parsed.colors)
-        ? parsed.colors
-            .map((c) => {
-              const rawName = cleanStr(c?.name, 40).replace(/^สี\s*/, "");
-              const qty = cleanPosInt(c?.stock);
-              return {
-                name: rawName,
-                stock: qty ?? 0,
-                hex: cleanHex(c?.hex),
-              };
-            })
-            .filter((c) => {
-              if (!c.name) return false;
-              const key = c.name.toLowerCase();
-              if (seenColorNames.has(key)) return false;
-              seenColorNames.add(key);
-              return true;
-            })
-            .slice(0, 20)
-        : [];
-
-      res.json({
-        ok: true,
-        parsed: {
-          sku: cleanStr(parsed.sku, 80),
-          name: cleanStr(parsed.name, 160),
-          category: cleanStr(parsed.category, 80),
-          sellPriceThb: cleanPosNum(parsed.sellPriceThb),
-          landedCostThb: isOwner ? cleanPosNum(parsed.landedCostThb) : null,
-          stock: cleanPosInt(parsed.stock),
-          lowThreshold:
-            typeof parsed.lowThreshold === "number" &&
-            Number.isFinite(parsed.lowThreshold) &&
-            parsed.lowThreshold >= 1
-              ? Math.min(100_000, Math.round(parsed.lowThreshold))
-              : null,
-          colors: cleanColors,
-          size: cleanStr(parsed.size, 100),
-          material: cleanStr(parsed.material, 100),
-          usageStyle: cleanStr(parsed.usageStyle, 100),
-          targetGender: cleanStr(parsed.targetGender, 60),
-          addedBy: cleanStr(parsed.addedBy, 80),
-          extraDetails: cleanStr(parsed.extraDetails, 300),
-        },
-      });
-    } catch (error) {
-      const classified = classifyGeminiApiError(
-        error,
-        "ระบบวิเคราะห์ข้อความด่วน",
-        "Quick-parse product text error"
-      );
-      res.status(classified.status).json({
-        ok: false,
-        errorCode: classified.errorCode,
-        error: classified.error,
-      });
-    }
-  });
-
   app.post("/api/public-shop/:shopToken/orders", async (req, res) => {
     const shopToken = (req.params.shopToken || "").trim();
     if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken)) {
@@ -3760,31 +2790,19 @@ async function startServer() {
       persistPublicOrderShares(),
     ]);
 
-    // Immediately notify LINE OA on every new customer order!
-    let lineNotified = false;
-    if (shop.lineOaNotifyEnabled) {
-      const lineRes = await sendLineOaPushOrderFlex({
-        targetId: shop.lineOaTargetId,
-        storeName: shop.storeName,
-        sourceLabel: "ลิงก์สั่งซื้อลูกค้า",
-        orderId,
-        shareToken,
-        customerName,
-        customerPhone,
-        shippingOption,
-        shippingAddress,
-        note,
-        totalThb,
-        originUrl: resolveRequestOrigin(req),
-        items: validatedItems,
-      });
-      lineNotified = lineRes.ok;
-    }
+    // Immediately notify registered mobile/desktop devices via Web Push
+    void dispatchShopWebPush({
+      shopToken,
+      type: "new_order",
+      title: `ออเดอร์ใหม่ #${orderId}`,
+      body: `${customerName} สั่งซื้อ ${validatedItems.length} รายการ รวม ฿${totalThb.toLocaleString()}`,
+      url: "/?openTab=orders",
+      tag: `order-${orderId}`,
+    });
 
     res.status(201).json({
       ok: true,
       order: incomingOrder,
-      lineNotified,
       storeName: shop.storeName,
       promptPayId: shop.promptPayId,
       promptPayName: shop.promptPayName,
@@ -3848,6 +2866,445 @@ async function startServer() {
       await persistPublicShopOrders();
     }
     res.json({ ok: true });
+  });
+
+  // --- Real Web Push Notifications (Background Mobile/Desktop Alerts for New Orders & Customer Chat) ---
+  const VAPID_KEYS_FILE = path.resolve(__dirname, "data", "vapid-keys.json");
+  const PUSH_SUBS_FILE = path.resolve(
+    __dirname,
+    "data",
+    "push-subscriptions.json"
+  );
+
+  interface StoredPushSubscriptionRecord {
+    endpoint: string;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    ownerUid: string;
+    shopToken: string;
+    deviceLabel: string;
+    enabledForOrders: boolean;
+    enabledForChat: boolean;
+    updatedAtMs: number;
+  }
+
+  let vapidPublicKey = "";
+  let vapidPrivateKey = "";
+  const vapidSubject = "mailto:notifications@denewbagstore.app";
+
+  try {
+    const savedVapidRaw = await fs.readFile(VAPID_KEYS_FILE, "utf-8");
+    const parsed = JSON.parse(savedVapidRaw) as {
+      publicKey?: string;
+      privateKey?: string;
+    };
+    if (parsed.publicKey && parsed.privateKey) {
+      vapidPublicKey = parsed.publicKey.trim();
+      vapidPrivateKey = parsed.privateKey.trim();
+    }
+  } catch {
+    // Generate persistent VAPID keys automatically once if none exist yet
+  }
+
+  if (!vapidPublicKey || !vapidPrivateKey) {
+    const generated = webpush.generateVAPIDKeys();
+    vapidPublicKey = generated.publicKey;
+    vapidPrivateKey = generated.privateKey;
+    try {
+      await fs.mkdir(path.dirname(VAPID_KEYS_FILE), { recursive: true });
+      await fs.writeFile(
+        VAPID_KEYS_FILE,
+        JSON.stringify(
+          { publicKey: vapidPublicKey, privateKey: vapidPrivateKey },
+          null,
+          2
+        ),
+        { encoding: "utf-8", mode: 0o600 }
+      );
+    } catch {
+      // Non-fatal in ephemeral read-only environments
+    }
+  }
+
+  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+
+  const pushSubscriptionsMap = new Map<string, StoredPushSubscriptionRecord>();
+
+  const loadPushSubscriptions = async () => {
+    try {
+      const raw = await fs.readFile(PUSH_SUBS_FILE, "utf-8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item === "object" &&
+            typeof (item as StoredPushSubscriptionRecord).endpoint === "string" &&
+            (item as StoredPushSubscriptionRecord).endpoint.startsWith("https://") &&
+            typeof (item as StoredPushSubscriptionRecord).keys?.p256dh === "string" &&
+            typeof (item as StoredPushSubscriptionRecord).keys?.auth === "string" &&
+            typeof (item as StoredPushSubscriptionRecord).ownerUid === "string" &&
+            typeof (item as StoredPushSubscriptionRecord).shopToken === "string"
+          ) {
+            const rec = item as StoredPushSubscriptionRecord;
+            pushSubscriptionsMap.set(rec.endpoint, rec);
+          }
+        }
+      }
+    } catch {
+      // Fresh start
+    }
+  };
+
+  const persistPushSubscriptions = async () => {
+    try {
+      await fs.mkdir(path.dirname(PUSH_SUBS_FILE), { recursive: true });
+      await fs.writeFile(
+        PUSH_SUBS_FILE,
+        JSON.stringify(Array.from(pushSubscriptionsMap.values()), null, 2),
+        { encoding: "utf-8", mode: 0o600 }
+      );
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  await loadPushSubscriptions();
+
+  const pushEventRateMap = new Map<string, number[]>();
+
+  function isWithinPushRateLimit(key: string, maxPerMinute = 18): boolean {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const recent = (pushEventRateMap.get(key) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= maxPerMinute) {
+      pushEventRateMap.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    pushEventRateMap.set(key, recent);
+    return true;
+  }
+
+  async function dispatchShopWebPush(params: {
+    shopToken: string;
+    ownerUid?: string;
+    type: "new_order" | "customer_chat" | "test";
+    title: string;
+    body: string;
+    url: string;
+    tag: string;
+  }): Promise<{ sent: number; failed: number }> {
+    const targets = Array.from(pushSubscriptionsMap.values()).filter((sub) => {
+      if (params.ownerUid) {
+        if (sub.ownerUid !== params.ownerUid) return false;
+      } else if (sub.shopToken !== params.shopToken) {
+        return false;
+      }
+      if (params.type === "new_order" && !sub.enabledForOrders) return false;
+      if (params.type === "customer_chat" && !sub.enabledForChat) return false;
+      return true;
+    });
+
+    if (targets.length === 0) return { sent: 0, failed: 0 };
+
+    const payload = JSON.stringify({
+      type: params.type,
+      title: params.title.slice(0, 120),
+      body: params.body.slice(0, 220),
+      url: params.url.startsWith("/") ? params.url : "/",
+      tag: params.tag.slice(0, 64),
+      timestamp: Date.now(),
+    });
+
+    let sent = 0;
+    let failed = 0;
+    let pruned = false;
+
+    await Promise.all(
+      targets.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: sub.keys,
+            },
+            payload,
+            {
+              TTL: 60 * 60 * 12,
+              urgency: "high",
+            }
+          );
+          sent += 1;
+        } catch (err: unknown) {
+          failed += 1;
+          const statusCode =
+            typeof err === "object" && err !== null && "statusCode" in err
+              ? Number((err as { statusCode?: unknown }).statusCode)
+              : 0;
+          if (statusCode === 404 || statusCode === 410) {
+            pushSubscriptionsMap.delete(sub.endpoint);
+            pruned = true;
+          }
+        }
+      })
+    );
+
+    if (pruned) {
+      await persistPushSubscriptions();
+    }
+    return { sent, failed };
+  }
+
+  app.get("/api/push/vapid-public-key", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, publicKey: vapidPublicKey });
+  });
+
+  app.get("/api/push/status", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+    const shopToken = String(req.query.shopToken || "").trim();
+    const matching = Array.from(pushSubscriptionsMap.values()).filter(
+      (s) =>
+        s.ownerUid === verified.uid &&
+        (!shopToken || s.shopToken === shopToken)
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      deviceCount: matching.length,
+      devices: matching.map((s) => ({
+        deviceLabel: s.deviceLabel,
+        enabledForOrders: s.enabledForOrders,
+        enabledForChat: s.enabledForChat,
+        updatedAtMs: s.updatedAtMs,
+      })),
+    });
+  });
+
+  app.post("/api/push/subscribe", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const body = req.body as {
+      shopToken?: unknown;
+      deviceLabel?: unknown;
+      enabledForOrders?: unknown;
+      enabledForChat?: unknown;
+      subscription?: {
+        endpoint?: unknown;
+        keys?: { p256dh?: unknown; auth?: unknown };
+      };
+    };
+
+    const shopToken =
+      typeof body?.shopToken === "string" ? body.shopToken.trim() : "";
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken)) {
+      res.status(400).json({ ok: false, error: "รหัสลิงก์หน้าร้านไม่ถูกต้อง" });
+      return;
+    }
+
+    const endpoint =
+      typeof body?.subscription?.endpoint === "string"
+        ? body.subscription.endpoint.trim()
+        : "";
+    const p256dh =
+      typeof body?.subscription?.keys?.p256dh === "string"
+        ? body.subscription.keys.p256dh.trim()
+        : "";
+    const auth =
+      typeof body?.subscription?.keys?.auth === "string"
+        ? body.subscription.keys.auth.trim()
+        : "";
+
+    if (
+      !endpoint.startsWith("https://") ||
+      endpoint.length > 2048 ||
+      !p256dh ||
+      p256dh.length > 512 ||
+      !auth ||
+      auth.length > 512
+    ) {
+      res
+        .status(400)
+        .json({ ok: false, error: "ข้อมูลอุปกรณ์สำหรับรับแจ้งเตือนไม่ถูกต้อง" });
+      return;
+    }
+
+    const deviceLabel =
+      typeof body?.deviceLabel === "string" && body.deviceLabel.trim()
+        ? body.deviceLabel.trim().slice(0, 80)
+        : "อุปกรณ์ร้านค้า";
+
+    pushSubscriptionsMap.set(endpoint, {
+      endpoint,
+      keys: { p256dh, auth },
+      ownerUid: verified.uid,
+      shopToken,
+      deviceLabel,
+      enabledForOrders: body?.enabledForOrders !== false,
+      enabledForChat: body?.enabledForChat !== false,
+      updatedAtMs: Date.now(),
+    });
+
+    // Enforce reasonable global cap (max 500 devices)
+    while (pushSubscriptionsMap.size > 500) {
+      const oldestKey = pushSubscriptionsMap.keys().next().value;
+      if (!oldestKey) break;
+      pushSubscriptionsMap.delete(oldestKey);
+    }
+
+    await persistPushSubscriptions();
+
+    const ownerDeviceCount = Array.from(pushSubscriptionsMap.values()).filter(
+      (s) => s.ownerUid === verified.uid && s.shopToken === shopToken
+    ).length;
+
+    res.json({ ok: true, deviceCount: ownerDeviceCount });
+  });
+
+  app.post("/api/push/unsubscribe", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+    const body = req.body as { endpoint?: unknown };
+    const endpoint =
+      typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
+    const existing = pushSubscriptionsMap.get(endpoint);
+    if (existing && existing.ownerUid === verified.uid) {
+      pushSubscriptionsMap.delete(endpoint);
+      await persistPushSubscriptions();
+    }
+    res.json({ ok: true });
+  });
+
+  app.post("/api/push/test", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+    const body = req.body as { shopToken?: unknown };
+    const shopToken =
+      typeof body?.shopToken === "string" ? body.shopToken.trim() : "";
+    const result = await dispatchShopWebPush({
+      shopToken,
+      ownerUid: verified.uid,
+      type: "test",
+      title: "ทดสอบแจ้งเตือน ร้านจง Dénew Bag Store",
+      body: "แจ้งเตือนเด้งหน้าจอพร้อมใช้งานแล้ว! เมื่อลูกค้าทักแชทหรือสั่งสินค้าจะเด้งทันที",
+      url: "/?openTab=customer-chat",
+      tag: `test-${Date.now()}`,
+    });
+    if (result.sent === 0) {
+      res.status(400).json({
+        ok: false,
+        error: "ยังไม่มีอุปกรณ์ที่เปิดรับแจ้งเตือนไว้ กรุณากดเปิดแจ้งเตือนบนเครื่องนี้ก่อนค่ะ",
+      });
+      return;
+    }
+    res.json({ ok: true, sent: result.sent });
+  });
+
+  app.post("/api/push/notify-event", async (req, res) => {
+    const body = req.body as {
+      shopToken?: unknown;
+      type?: unknown;
+      customerName?: unknown;
+      preview?: unknown;
+      orderId?: unknown;
+      totalThb?: unknown;
+      itemCount?: unknown;
+    };
+
+    const shopToken =
+      typeof body?.shopToken === "string" ? body.shopToken.trim() : "";
+    const eventType =
+      body?.type === "new_order" || body?.type === "customer_chat"
+        ? body.type
+        : null;
+
+    if (!PUBLIC_SHARE_TOKEN_REGEX.test(shopToken) || !eventType) {
+      res.status(400).json({ ok: false, error: "พารามิเตอร์ไม่ถูกต้อง" });
+      return;
+    }
+
+    if (!isWithinPushRateLimit(`push:${shopToken}`, 18)) {
+      res.status(429).json({ ok: false, error: "ส่งแจ้งเตือนถี่เกินไป" });
+      return;
+    }
+
+    const customerName =
+      typeof body?.customerName === "string" && body.customerName.trim()
+        ? body.customerName.trim().slice(0, 60)
+        : "ลูกค้าหน้าร้าน";
+
+    if (eventType === "new_order") {
+      const orderId =
+        typeof body?.orderId === "string"
+          ? body.orderId.trim().slice(0, 48)
+          : "";
+      const totalThb = Math.max(
+        0,
+        Math.min(10_000_000, Number(body?.totalThb) || 0)
+      );
+      const itemCount = Math.max(
+        1,
+        Math.min(999, Math.round(Number(body?.itemCount) || 1))
+      );
+      const result = await dispatchShopWebPush({
+        shopToken,
+        type: "new_order",
+        title: orderId ? `ออเดอร์ใหม่ #${orderId}` : "มีออเดอร์ใหม่จากหน้าร้าน!",
+        body: `${customerName} สั่งซื้อ ${itemCount} รายการ ยอดรวม ฿${totalThb.toLocaleString()}`,
+        url: "/?openTab=orders",
+        tag: orderId ? `order-${orderId}` : `order-${Date.now()}`,
+      });
+      res.json({ ok: true, sent: result.sent });
+      return;
+    }
+
+    const preview =
+      typeof body?.preview === "string" && body.preview.trim()
+        ? body.preview.trim().slice(0, 140)
+        : "ส่งข้อความใหม่ถึงร้านค้า";
+
+    const result = await dispatchShopWebPush({
+      shopToken,
+      type: "customer_chat",
+      title: `แชทใหม่จาก ${customerName}`,
+      body: preview,
+      url: "/?openTab=customer-chat",
+      tag: `chat-${shopToken.slice(0, 12)}`,
+    });
+    res.json({ ok: true, sent: result.sent });
   });
 
   let cachedFirebaseAppletConfig: {

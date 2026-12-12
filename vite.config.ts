@@ -49,6 +49,7 @@ export default defineConfig(() => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
+          importScripts: ['/sw-push.js'],
           // Only precache static icons/fonts so Safari never serves stale index.html pointing to removed hashed JS chunks after deploys
           globPatterns: ['**/*.{ico,png,svg,woff2}'],
           navigateFallback: null,

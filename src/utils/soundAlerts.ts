@@ -1,5 +1,6 @@
 export type AlertSoundType =
   | "new_order"
+  | "customer_chat"
   | "ready_to_ship"
   | "important_change"
   | "urgent_alert";
@@ -134,6 +135,12 @@ const SOUND_PATTERNS: Record<AlertSoundType, ToneStep[]> = {
     { freq: 659.25, startOffset: 0.11, duration: 0.16, gain: 0.22, type: "triangle" },
     { freq: 783.99, startOffset: 0.22, duration: 0.18, gain: 0.22, type: "triangle" },
     { freq: 1046.5, startOffset: 0.34, duration: 0.36, gain: 0.24, type: "sine" },
+  ],
+  // Crisp bright 3-note message ping for incoming customer live chat
+  customer_chat: [
+    { freq: 880.0, startOffset: 0.0, duration: 0.11, gain: 0.2, type: "sine" },
+    { freq: 1174.66, startOffset: 0.1, duration: 0.14, gain: 0.22, type: "sine" },
+    { freq: 1318.51, startOffset: 0.22, duration: 0.22, gain: 0.2, type: "triangle" },
   ],
   // Distinct double-pulse dispatch chime for Orders Ready to Ship
   ready_to_ship: [

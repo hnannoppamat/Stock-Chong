@@ -23,6 +23,7 @@ import { uploadPhoto } from "../utils/image";
 import { useIosScrollLock } from "../utils/iosScrollLock";
 import { resolveOrderItemImage } from "../utils/orderItemImage";
 import { formatOrderOwnerLabel } from "../utils/orderShare";
+import { analyzeOrderShortage } from "../utils/shortageAlert";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { PaginationBar } from "./PaginationBar";
 import { ResilientImage } from "./ResilientImage";
@@ -72,6 +73,11 @@ interface OrdersViewProps {
   onOpenReturnOrder?: (order: Order) => void;
   onApproveOrderChangeRequest?: (reqId: string, approved: boolean) => void;
   onCompleteExchangeDelivery?: (req: OrderChangeRequest) => void;
+  canSendShortageToChat?: (order: Order) => boolean;
+  onNotifyCustomerShortage?: (
+    order: Order,
+    channel: "chat" | "copy" | "share"
+  ) => Promise<boolean> | void;
 }
 
 const COURIERS: CourierName[] = [
@@ -221,7 +227,15 @@ export const OrdersView = memo(function OrdersView({
   onOpenReturnOrder,
   onApproveOrderChangeRequest,
   onCompleteExchangeDelivery,
+  canSendShortageToChat,
+  onNotifyCustomerShortage,
 }: OrdersViewProps) {
+  const [notifyingShortageOrderId, setNotifyingShortageOrderId] = useState<
+    string | null
+  >(null);
+  const [notifiedShortageOrders, setNotifiedShortageOrders] = useState<
+    Record<string, string>
+  >({});
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState(1);
@@ -1775,6 +1789,130 @@ export const OrdersView = memo(function OrdersView({
                       </div>
                     )}
                 </div>
+
+                {/* Customer Shortage / Out-of-Stock 1-Tap Notification Bar */}
+                {(() => {
+                  const shortage = analyzeOrderShortage(order.items, order.totalThb);
+                  if (!shortage.hasShortage) return null;
+                  const hasChatLink = Boolean(canSendShortageToChat?.(order));
+                  const isSendingAlert = notifyingShortageOrderId === order.id;
+                  const notifiedLabel = notifiedShortageOrders[order.id];
+                  const canNativeShare =
+                    typeof navigator !== "undefined" &&
+                    typeof navigator.share === "function";
+
+                  const triggerNotify = async (
+                    channel: "chat" | "copy" | "share"
+                  ) => {
+                    if (!onNotifyCustomerShortage || isSendingAlert) return;
+                    setNotifyingShortageOrderId(order.id);
+                    try {
+                      const ok = await onNotifyCustomerShortage(order, channel);
+                      if (ok !== false) {
+                        const nowStr = new Date().toLocaleTimeString("th-TH", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        });
+                        setNotifiedShortageOrders((prev) => ({
+                          ...prev,
+                          [order.id]:
+                            channel === "chat"
+                              ? `ส่งแจ้งในแชทแล้ว ${nowStr}`
+                              : `คัดลอกแจ้งลูกค้าแล้ว ${nowStr}`,
+                        }));
+                      }
+                    } finally {
+                      setNotifyingShortageOrderId(null);
+                    }
+                  };
+
+                  return (
+                    <div className="rounded-xl border border-[#f59e0b]/60 bg-[#fffbeb] p-3 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <span className="material-symbols-outlined text-[18px] text-[#b45309] shrink-0 mt-0.5">
+                            notification_important
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-[12.5px] font-bold text-[#92400e] leading-snug">
+                              มีรายการสินค้าหมด/หยิบไม่ครบ (
+                              {shortage.outOfStockCount > 0
+                                ? `หมด ${shortage.outOfStockCount}`
+                                : ""}
+                              {shortage.outOfStockCount > 0 && shortage.partialCount > 0
+                                ? " · "
+                                : ""}
+                              {shortage.partialCount > 0
+                                ? `ไม่ครบ ${shortage.partialCount}`
+                                : ""}
+                              )
+                            </p>
+                            <p className="text-[11px] text-[#78350f] leading-snug mt-0.5 tabular-nums">
+                              ระบบอัปเดตแจ้งเตือนบนหน้าเช็กออเดอร์ลูกค้าแล้ว
+                              {shortage.deductedThb > 0
+                                ? ` · ยอดตามของที่ได้จริง ฿${shortage.adjustedTotalThb.toLocaleString()}`
+                                : ""}
+                            </p>
+                          </div>
+                        </div>
+                        {notifiedLabel && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#dcfce7] text-[#15803d] text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0">
+                            <span className="material-symbols-outlined text-[13px]">
+                              check_circle
+                            </span>
+                            <span>{notifiedLabel}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {onNotifyCustomerShortage && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {hasChatLink && (
+                            <button
+                              type="button"
+                              disabled={isSendingAlert}
+                              onClick={() => void triggerNotify("chat")}
+                              className="h-8 px-3 rounded-lg bg-[#b45309] hover:bg-[#92400e] text-white text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">
+                                send
+                              </span>
+                              <span>
+                                {isSendingAlert
+                                  ? "กำลังส่ง..."
+                                  : "ส่งแจ้งเตือนเข้าแชทลูกค้า"}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isSendingAlert}
+                            onClick={() => void triggerNotify("copy")}
+                            className="h-8 px-3 rounded-lg bg-white hover:bg-[#fef3c7] border border-[#f59e0b]/65 text-[#92400e] text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">
+                              content_copy
+                            </span>
+                            <span>คัดลอกข้อความแจ้งลูกค้า (LINE)</span>
+                          </button>
+                          {canNativeShare && (
+                            <button
+                              type="button"
+                              disabled={isSendingAlert}
+                              onClick={() => void triggerNotify("share")}
+                              className="h-8 px-2.5 rounded-lg bg-white hover:bg-[#fef3c7] border border-[#f59e0b]/65 text-[#92400e] text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">
+                                share
+                              </span>
+                              <span>แชร์</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Ready-to-Ship Fulfillment Options: ส่งถึงหน้าร้าน / ส่งขนส่ง (พร้อมระบุขนส่ง) / มารับหน้าร้าน */}
                 {order.status === "ready_to_ship" &&

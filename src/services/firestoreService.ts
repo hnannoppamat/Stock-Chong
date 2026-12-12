@@ -1780,60 +1780,6 @@ export async function startOrderShippingDoc(
   }
 }
 
-export async function confirmOrderShipDoc(
-  uid: string,
-  orderId: string,
-  options: {
-    shippingOption: ShippingOption;
-    carrierName?: string;
-    courier?: CourierName;
-    trackingCode?: string;
-    shippedBy?: string;
-  }
-) {
-  const id = sanitizeDocId(orderId);
-  const path = `users/${uid}/orders/${id}`;
-  const payload: Record<string, unknown> = {
-    status: "shipped",
-    shippingOption: options.shippingOption,
-    updatedAt: serverTimestamp(),
-  };
-  if (typeof options.shippedBy === "string" && options.shippedBy.trim()) {
-    payload.shippedBy = options.shippedBy.trim().slice(0, LIMITS.OWNER_NAME_MAX);
-  }
-
-  if (options.shippingOption === "carrier") {
-    const cleanCarrier = clampString(
-      options.carrierName || options.courier || "Flash Express",
-      LIMITS.CARRIER_NAME_MAX,
-      "Flash Express"
-    );
-    payload.carrierName = cleanCarrier;
-    if (STANDARD_COURIERS.includes(cleanCarrier as CourierName)) {
-      payload.courier = cleanCarrier as CourierName;
-    } else if (options.courier && STANDARD_COURIERS.includes(options.courier)) {
-      payload.courier = options.courier;
-    }
-    if (options.trackingCode && options.trackingCode.trim()) {
-      payload.trackingCode = clampString(
-        options.trackingCode,
-        LIMITS.TRACKING_CODE_MAX
-      );
-    }
-  } else if (options.trackingCode && options.trackingCode.trim()) {
-    payload.trackingCode = clampString(
-      options.trackingCode,
-      LIMITS.TRACKING_CODE_MAX
-    );
-  }
-
-  try {
-    await updateDoc(doc(db, "users", uid, "orders", id), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
 export async function confirmOrderDeliveryDoc(
   uid: string,
   payload: {
@@ -2281,49 +2227,6 @@ export async function deleteCustomerDoc(uid: string, customerId: string) {
     await deleteDoc(doc(db, "users", uid, "customers", id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function createAccountingDoc(
-  uid: string,
-  entryId: string,
-  entry: Omit<AccountingEntry, "id">
-) {
-  const id = sanitizeDocId(entryId);
-  const path = `users/${uid}/accounting/${id}`;
-  try {
-    await setDoc(doc(db, "users", uid, "accounting", id), {
-      ...buildAccountingPayload(uid, entry),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function updateAccountingDoc(
-  uid: string,
-  entryId: string,
-  updates: Omit<AccountingEntry, "id">
-) {
-  const id = sanitizeDocId(entryId);
-  const path = `users/${uid}/accounting/${id}`;
-  const fullPayload = buildAccountingPayload(uid, updates);
-  delete fullPayload.ownerUid;
-
-  const updatePayload: Record<string, unknown> = {
-    ...fullPayload,
-    referenceCode: fullPayload.referenceCode ?? deleteField(),
-    note: fullPayload.note ?? deleteField(),
-    receiptImageUrl: fullPayload.receiptImageUrl ?? deleteField(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    await updateDoc(doc(db, "users", uid, "accounting", id), updatePayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

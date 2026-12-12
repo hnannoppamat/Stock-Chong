@@ -9,6 +9,7 @@ import {
   isSafePublicImageUrl,
 } from "../../utils/orderShare";
 import { fetchPublicOrderShareViaRest } from "../../utils/publicFirestoreRest";
+import { analyzeOrderShortage } from "../../utils/shortageAlert";
 import { SavedCustomerOrder } from "./customerShopStorage";
 
 interface ShopCustomerOrdersTabProps {
@@ -17,7 +18,7 @@ interface ShopCustomerOrdersTabProps {
   lang: "th" | "zh";
   onReorderItems: (order: SavedCustomerOrder) => void;
   onGoToShop: () => void;
-  onAskStaffAboutOrder: (orderId: string) => void;
+  onAskStaffAboutOrder: (orderId: string, prefillNote?: string) => void;
 }
 
 const STATUS_ORDER: OrderStatus[] = [
@@ -214,11 +215,18 @@ export function ShopCustomerOrdersTab({
             const trackUrl = buildOrderShareUrl(ord.shareToken);
             const displayItems =
               live?.items && live.items.length > 0 ? live.items : ord.items;
+            const shortageReport = live?.items
+              ? analyzeOrderShortage(live.items, live.totalThb ?? ord.totalThb)
+              : null;
 
             return (
               <article
                 key={ord.orderId}
-                className="rounded-2xl border border-outline-variant/45 bg-white p-4 shadow-2xs flex flex-col gap-3"
+                className={`rounded-2xl border bg-white p-4 shadow-2xs flex flex-col gap-3 ${
+                  shortageReport?.hasShortage
+                    ? "border-[#f59e0b]/80 ring-1 ring-[#f59e0b]/25"
+                    : "border-outline-variant/45"
+                }`}
               >
                 {/* Top Row: Order ID, Date & Status Badge */}
                 <div className="flex items-start justify-between gap-2 flex-wrap">
@@ -278,6 +286,94 @@ export function ShopCustomerOrdersTab({
                     );
                   })}
                 </div>
+
+                {/* Shortage / Out-of-Stock Customer Alert Banner */}
+                {shortageReport?.hasShortage && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-[#fffbeb] border border-[#f59e0b]/70 p-3 flex flex-col gap-2"
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className="material-symbols-outlined text-[19px] text-[#b45309] shrink-0 mt-0.5">
+                        notification_important
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12.5px] font-bold text-[#92400e] leading-snug">
+                          {t(
+                            `แจ้งเตือนจากร้านค้า: มีสินค้าหมดหรือหยิบได้ไม่ครบ (${shortageReport.shortageItems.length} รายการ)`,
+                            `店铺通知：有 ${shortageReport.shortageItems.length} 件商品缺货或配货不足`
+                          )}
+                        </p>
+                        <p className="text-[11.5px] text-[#78350f] mt-0.5 leading-snug">
+                          {t(
+                            "สามารถทักแชทแจ้งเปลี่ยนสี/รุ่น หรือรับเฉพาะสินค้าที่มีได้เลยค่ะ",
+                            "您可联系客服更换颜色/款式，或按现有数量发货"
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1 bg-white/85 rounded-lg px-2.5 py-2 border border-[#fde68a] text-[11.5px]">
+                      {shortageReport.shortageItems.map((si, idx) => (
+                        <div
+                          key={`${ord.orderId}-short-${si.sku}-${idx}`}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="font-semibold text-on-surface truncate">
+                            {si.name}
+                            {si.colorName ? ` (${si.colorName})` : ""}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold shrink-0 tabular-nums text-[10.5px] ${
+                              si.isOutOfStock
+                                ? "bg-error-container text-error"
+                                : "bg-[#fef3c7] text-[#92400e]"
+                            }`}
+                          >
+                            {si.isOutOfStock
+                              ? t(
+                                  `หมด (0/${si.orderedQty})`,
+                                  `缺货 (0/${si.orderedQty})`
+                                )
+                              : t(
+                                  `ได้ ${si.pickedQty}/${si.orderedQty} · ขาด ${si.missingQty}`,
+                                  `实配 ${si.pickedQty}/${si.orderedQty}`
+                                )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                      {shortageReport.deductedThb > 0 && (
+                        <span className="text-[11.5px] font-bold text-[#92400e] tabular-nums">
+                          {t(
+                            `ยอดตามของที่ได้จริง: ฿${shortageReport.adjustedTotalThb.toLocaleString()}`,
+                            `按实配金额：฿${shortageReport.adjustedTotalThb.toLocaleString()}`
+                          )}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskStaffAboutOrder(
+                            ord.orderId,
+                            t(
+                              `สอบถามเรื่องสินค้าไม่ครบ/หมด ในออเดอร์ #${ord.orderId} ค่ะ`,
+                              `咨询订单 #${ord.orderId} 缺货/配货不足处理`
+                            )
+                          )
+                        }
+                        className="h-8 px-3 rounded-lg bg-[#b45309] hover:bg-[#92400e] text-white text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">
+                          chat
+                        </span>
+                        <span>
+                          {t("ทักแชทแจ้งเปลี่ยนรุ่น / รับเท่าที่มี", "联系客服更换或按实发")}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Tracking Info when available */}
                 {(live?.trackingCode || live?.courier || live?.carrierName) && (
@@ -343,6 +439,19 @@ export function ShopCustomerOrdersTab({
                     const img = isSafePublicImageUrl(rawImg)
                       ? rawImg
                       : undefined;
+                    const liveItem =
+                      live?.items && live.items[idx] ? live.items[idx] : undefined;
+                    const isItemOut = Boolean(liveItem?.outOfStock);
+                    const pickedQty =
+                      typeof liveItem?.pickedQuantity === "number"
+                        ? liveItem.pickedQuantity
+                        : undefined;
+                    const isItemPartial =
+                      !isItemOut &&
+                      typeof pickedQty === "number" &&
+                      pickedQty > 0 &&
+                      pickedQty < item.quantity;
+
                     return (
                       <div
                         key={`${ord.orderId}-${item.sku}-${item.colorName || idx}`}
@@ -368,14 +477,35 @@ export function ShopCustomerOrdersTab({
                             <p className="font-semibold text-on-surface truncate leading-tight">
                               {item.name}
                             </p>
-                            <p className="text-[11px] text-on-surface-variant truncate">
-                              {item.sku}
-                              {item.colorName ? ` · ${item.colorName}` : ""} · x
-                              {item.quantity}
-                            </p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-[11px] text-on-surface-variant truncate">
+                                {item.sku}
+                                {item.colorName ? ` · ${item.colorName}` : ""} · x
+                                {item.quantity}
+                              </p>
+                              {isItemOut && (
+                                <span className="px-1.5 py-0.2 rounded bg-error-container text-error text-[10px] font-bold">
+                                  {t("สินค้าหมด", "缺货")}
+                                </span>
+                              )}
+                              {isItemPartial && (
+                                <span className="px-1.5 py-0.2 rounded bg-[#fef3c7] text-[#92400e] text-[10px] font-bold tabular-nums">
+                                  {t(
+                                    `ได้ ${pickedQty}/${item.quantity}`,
+                                    `实配 ${pickedQty}/${item.quantity}`
+                                  )}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                        <span className="font-bold text-on-surface tabular-nums shrink-0">
+                        <span
+                          className={`font-bold tabular-nums shrink-0 ${
+                            isItemOut
+                              ? "text-on-surface-variant line-through"
+                              : "text-on-surface"
+                          }`}
+                        >
                           ฿{(item.quantity * item.unitPriceThb).toLocaleString()}
                         </span>
                       </div>

@@ -265,21 +265,6 @@ export interface IncomingShopOrder {
   items: IncomingShopOrderItem[];
 }
 
-export interface LineOaDestination {
-  id: string;
-  type: "user" | "group" | "room";
-  label: string;
-  lastSeenAt: string;
-}
-
-export interface LineOaStatusInfo {
-  tokenConfigured: boolean;
-  secretConfigured: boolean;
-  envTargetId: string;
-  webhookUrl: string;
-  recentDestinations: LineOaDestination[];
-}
-
 export interface StockApprovalColorChange {
   name: string;
   hex: string;
@@ -372,61 +357,6 @@ export interface Customer {
   address?: string;
   note?: string;
   createdAt: string;
-}
-
-export type DeviceFormFactor = "mobile" | "tablet" | "desktop";
-
-export interface ConnectedDevice {
-  deviceId: string;
-  deviceName: string;
-  deviceType: DeviceFormFactor;
-  roleMode: RoleMode;
-  roomId?: string;
-  connectedAt?: string;
-  lastActiveAt: number;
-  source?: "live" | "cloud";
-}
-
-export interface LiveActivityEvent {
-  id: string;
-  action: string;
-  summary: string;
-  category:
-    | "order"
-    | "stock"
-    | "accounting"
-    | "customer"
-    | "approval"
-    | "cloud"
-    | "system";
-  deviceName: string;
-  timestamp: number;
-  source: "live" | "cloud";
-}
-
-export interface LiveExchangeRate {
-  pair: string;
-  rate: number;
-  updatedAt: string;
-  source: string;
-  isFallback?: boolean;
-}
-
-export interface LiveStoreSnapshot {
-  version: number;
-  ownerName: string;
-  ownerPin: string;
-  promptPayId?: string;
-  promptPayName?: string;
-  categories: string[];
-  products: ProductItem[];
-  orders: Order[];
-  customers: Customer[];
-  approvals: StockApprovalRequest[];
-  notifications: AppNotification[];
-  accountingEntries: AccountingEntry[];
-  stockInRecords?: StockInRecord[];
-  recentEvents?: LiveActivityEvent[];
 }
 
 export type AttendanceEscalationMode = "double" | "linear";
