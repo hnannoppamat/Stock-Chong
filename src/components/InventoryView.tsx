@@ -233,7 +233,7 @@ export const InventoryView = memo(function InventoryView({
         targetGender: p.targetGender,
       }));
 
-      const runFallback = () => {
+      try {
         applyResult(
           runLocalShopAssistant({
             question: q,
@@ -241,106 +241,11 @@ export const InventoryView = memo(function InventoryView({
             products: mappedProducts,
           })
         );
-      };
-
-      try {
-        const compactCatalog = products.slice(0, 2000).map((p) => ({
-          id: p.id,
-          sku: p.sku,
-          name: p.name,
-          category: p.category,
-          stock: p.stock,
-          sellPriceThb: p.sellPriceThb,
-          colors: (p.colors || []).slice(0, 14).map((c) => ({
-            name: c.name,
-            stock: typeof c.stock === "number" ? c.stock : undefined,
-          })),
-          searchTags: p.searchTags || "",
-          size: p.size || "",
-          material: p.material || "",
-          usageStyle: p.usageStyle || "",
-          targetGender: p.targetGender || "",
-        }));
-
-        const controller =
-          typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timeoutId = controller
-          ? window.setTimeout(() => controller.abort(), 8000)
-          : null;
-
-        let res: Response;
-        try {
-          res = await fetch("/api/public-shop/ask-assistant", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Requested-With": "DenewStock",
-            },
-            signal: controller?.signal,
-            body: JSON.stringify({
-              question: q,
-              lang: "th",
-              history: assistantMessages.slice(-6),
-              catalog: compactCatalog,
-            }),
-          });
-        } finally {
-          if (timeoutId !== null) window.clearTimeout(timeoutId);
-        }
-
-        if (!res.ok) {
-          runFallback();
-          return;
-        }
-        const data = (await res.json()) as {
-          ok?: boolean;
-          reply?: string;
-          matchedProductIds?: string[];
-          followUpSuggestions?: string[];
-        };
-        if (!data.ok) {
-          runFallback();
-          return;
-        }
-        const aiMatched = Array.isArray(data.matchedProductIds)
-          ? data.matchedProductIds.filter(
-              (id): id is string => typeof id === "string"
-            )
-          : [];
-        // Merge local recall with AI results (AI ranking first) so ALL related products are always returned
-        const localRecall = runLocalShopAssistant({
-          question: q,
-          lang: "th",
-          products: mappedProducts,
-        });
-        const mergedIds: string[] = [];
-        const seenMerged = new Set<string>();
-        for (const id of [...aiMatched, ...localRecall.matchedProductIds]) {
-          if (!seenMerged.has(id)) {
-            seenMerged.add(id);
-            mergedIds.push(id);
-          }
-        }
-        const followUps = Array.isArray(data.followUpSuggestions)
-          ? data.followUpSuggestions
-              .filter(
-                (s): s is string => typeof s === "string" && s.trim().length > 0
-              )
-              .slice(0, 3)
-          : [];
-        applyResult({
-          reply: (data.reply || "").trim() || localRecall.reply,
-          matchedProductIds: mergedIds,
-          followUpSuggestions:
-            followUps.length > 0 ? followUps : localRecall.followUpSuggestions,
-        });
-      } catch {
-        runFallback();
       } finally {
         setAssistantLoading(false);
       }
     },
-    [assistantLoading, assistantMessages, products, searchQuery]
+    [assistantLoading, products, searchQuery]
   );
 
   const handleSaveSkuTaggedPhoto = useCallback(

@@ -608,7 +608,7 @@ export function CreateOrderModal({
                   progressText: "",
                   errorText:
                     analysis.engineNotice ||
-                    "ไม่สามารถใช้งาน AI อ่านรูปได้ในขณะนี้ กรุณาตรวจสอบ GEMINI_API_KEY ในเมนู Settings > Secrets",
+                    "ไม่สามารถอ่านข้อความจากรูปนี้ได้ กรุณาเลือกสินค้าหรือกรอกข้อมูลเพิ่มเติมเองค่ะ",
                 }
               : item
           )
@@ -1193,8 +1193,8 @@ export function CreateOrderModal({
                     </p>
                     <p className="text-[10.5px] text-[#1e40af]/80">
                       {chatImages.every((e) => e.status === "error")
-                        ? "กรุณาตรวจสอบหรือเลือก GEMINI_API_KEY ในเมนู Settings > Secrets แล้วลองใหม่"
-                        : "กรอกชื่อลูกค้า ประเภทออเดอร์ และเพิ่มสินค้าลงรายการให้อัตโนมัติแล้ว"}
+                        ? "ไม่สามารถอ่านข้อมูลจากรูปนี้ได้ กรุณาเลือกรูปที่ชัดขึ้นหรือเลือกสินค้าเองได้เลย"
+                        : "อ่านข้อมูลในเครื่อง (ฟรี) และช่วยจับคู่สินค้าในคลังให้อัตโนมัติแล้ว"}
                     </p>
                   </div>
                 </div>

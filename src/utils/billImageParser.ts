@@ -26,20 +26,20 @@ export interface ParsedSupplierBillError {
   errorCode?: string;
 }
 
+function normalizeSkuToken(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/**
+ * Reads supplier bill images 100% locally in-browser using free Tesseract OCR
+ * (no server or GEMINI_API_KEY required — works directly on Vercel).
+ */
 export async function parseSupplierBillImage(
   file: File,
   products: ProductItem[],
   categories: string[],
-  idToken: string
+  _idToken: string
 ): Promise<ParsedSupplierBillResult | ParsedSupplierBillError> {
-  if (!idToken) {
-    return {
-      ok: false,
-      error: "กรุณาเข้าสู่ระบบร้านค้าก่อนใช้งาน AI อ่านบิล",
-      errorCode: "UNAUTHENTICATED",
-    };
-  }
-
   let imageDataUrl: string;
   try {
     imageDataUrl = await compressPhotoToDataUrl(file, 1400, 0.85);
@@ -51,68 +51,110 @@ export async function parseSupplierBillImage(
     };
   }
 
-  const catalogHints = products.slice(0, 600).map((p) => ({
-    sku: p.sku.slice(0, 40),
-    name: p.name.slice(0, 80),
-    category: (p.category || "").slice(0, 40),
-  }));
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 32_000);
-
   try {
-    const res = await fetch("/api/stock-in/parse-bill-image", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${idToken}`,
-        "X-Requested-With": "DenewStock",
-      },
-      body: JSON.stringify({
-        imageDataUrl,
-        categories: categories.slice(0, 50),
-        catalogHints,
-      }),
-      signal: controller.signal,
-    });
+    const mod = await import("tesseract.js");
+    const worker = await mod.createWorker("eng+tha");
+    let rawText = "";
+    try {
+      const { data } = await worker.recognize(imageDataUrl);
+      rawText = data?.text || "";
+    } finally {
+      await worker.terminate();
+    }
 
-    const json = (await res.json().catch(() => null)) as
-      | (ParsedSupplierBillResult & { error?: string; errorCode?: string })
-      | { ok?: false; error?: string; errorCode?: string }
-      | null;
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
 
-    if (!res.ok || !json || !json.ok) {
+    const byNormalizedSku = new Map<string, ProductItem>();
+    for (const p of products) {
+      const norm = normalizeSkuToken(p.sku);
+      if (norm.length >= 2) {
+        byNormalizedSku.set(norm, p);
+      }
+    }
+
+    const defaultCategory = categories[0] || "ทั่วไป";
+    const items: ParsedBillItem[] = [];
+    const seenSkus = new Set<string>();
+
+    let billNumber = "";
+    let billDate = "";
+
+    for (const line of lines) {
+      if (!billNumber) {
+        const billMatch = line.match(/(?:NO\.?|INV|BILL|เลขที่)[:#\s-]*([A-Z0-9-]{4,24})/i);
+        if (billMatch) billNumber = billMatch[1];
+      }
+      if (!billDate) {
+        const dateMatch = line.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/);
+        if (dateMatch) billDate = dateMatch[1];
+      }
+
+      const tokens = line.match(/[A-Za-z0-9][A-Za-z0-9-]{2,16}/g) || [];
+      let matchedProd: ProductItem | null = null;
+      let matchedSkuToken = "";
+
+      for (const tok of tokens) {
+        const norm = normalizeSkuToken(tok);
+        if (norm.length >= 3 && byNormalizedSku.has(norm)) {
+          matchedProd = byNormalizedSku.get(norm) || null;
+          matchedSkuToken = matchedProd?.sku || tok;
+          break;
+        }
+      }
+
+      if (!matchedProd) continue;
+      const dedupKey = normalizeSkuToken(matchedSkuToken);
+      if (seenSkus.has(dedupKey)) continue;
+      seenSkus.add(dedupKey);
+
+      const nums = (line.match(/\b\d+(?:\.\d{1,2})?\b/g) || [])
+        .map((n) => Number(n))
+        .filter((n) => Number.isFinite(n) && n > 0 && String(n) !== dedupKey);
+
+      const qty =
+        nums.find((n) => Number.isInteger(n) && n >= 1 && n <= 500) ?? 1;
+      const priceCandidate = nums.find((n) => n !== qty && n >= 10 && n <= 50000);
+
+      items.push({
+        sku: matchedProd.sku,
+        name: matchedProd.name,
+        category: matchedProd.category || defaultCategory,
+        colorName: "",
+        quantity: qty,
+        unitCostThb:
+          priceCandidate ??
+          (typeof matchedProd.landedCostThb === "number"
+            ? matchedProd.landedCostThb
+            : 0),
+        sellPriceThb: matchedProd.sellPriceThb || 0,
+      });
+    }
+
+    if (items.length === 0) {
       return {
         ok: false,
         error:
-          (typeof json?.error === "string" && json.error.trim()) ||
-          (res.status === 503
-            ? "คีย์ Gemini API ไม่ถูกต้องหรือยังไม่ได้ตั้งค่า กรุณาตรวจสอบ GEMINI_API_KEY ในเมนู Settings > Secrets"
-            : "ไม่สามารถให้ AI อ่านรูปบิลได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง"),
-        errorCode:
-          (typeof json?.errorCode === "string" && json.errorCode.trim()) ||
-          (res.status === 503 ? "API_KEY_INVALID" : "UPSTREAM_ERROR"),
+          "อ่านข้อความในบิลแล้วแต่ยังไม่พบรหัสสินค้าที่ตรงกับในคลัง กรุณาเพิ่มรายการด้วยตนเองหรือพิมพ์ข้อความด่วนได้เลยค่ะ",
+        errorCode: "NO_ITEMS_FOUND",
       };
     }
 
     return {
       ok: true,
-      billNumber: json.billNumber || "",
-      billDate: json.billDate || "",
-      supplierName: json.supplierName || "",
-      missingOnBill: Array.isArray(json.missingOnBill) ? json.missingOnBill : [],
-      items: Array.isArray(json.items) ? json.items : [],
+      billNumber,
+      billDate,
+      supplierName: "",
+      missingOnBill: [],
+      items,
     };
-  } catch (err) {
-    const isAbort = err instanceof DOMException && err.name === "AbortError";
+  } catch {
     return {
       ok: false,
-      error: isAbort
-        ? "ระบบ AI อ่านบิลใช้เวลานานเกินกำหนด กรุณาลองใหม่อีกครั้ง"
-        : "ไม่สามารถเชื่อมต่อระบบ AI อ่านบิลได้ กรุณาตรวจสอบอินเทอร์เน็ต",
-      errorCode: "NETWORK_ERROR",
+      error: "ไม่สามารถอ่านข้อความจากรูปบิลในเครื่องได้ กรุณาเพิ่มรายการด้วยตนเองค่ะ",
+      errorCode: "OCR_ERROR",
     };
-  } finally {
-    window.clearTimeout(timer);
   }
 }
