@@ -71,7 +71,9 @@ export async function readProductPhotoWithAi(
         ok: false,
         error:
           (typeof json?.error === "string" && json.error.trim()) ||
-          "AI อ่านรูปไม่สำเร็จ กรุณากดอ่านใหม่",
+          (res.status === 404 || res.status === 405
+            ? `ไม่พบระบบ AI บนเซิร์ฟเวอร์ (HTTP ${res.status})`
+            : `AI อ่านรูปไม่สำเร็จ (HTTP ${res.status}) กรุณากดอ่านใหม่`),
         errorCode:
           (typeof json?.errorCode === "string" && json.errorCode) || "UPSTREAM_ERROR",
       };
