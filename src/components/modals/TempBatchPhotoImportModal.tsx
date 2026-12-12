@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
 import { uploadPhoto } from "../../utils/image";
+import {
+  readProductPhotoWithAi,
+  ProductPhotoReadResult,
+} from "../../utils/productPhotoReader";
 import { PRESET_COLORS } from "./modalConstants";
 
 interface TempBatchPhotoImportModalProps {
@@ -35,10 +39,18 @@ interface DraftPhotoItem {
   material: string;
   usageStyle: string;
   targetGender: string;
+  /** AI auto-read of SKU / price / colors from the photo */
+  aiStatus: "idle" | "queued" | "reading" | "done" | "error";
+  aiError?: string;
+  aiNote?: string;
+  /** Thai labels of fields the AI filled in (shown as a hint to double-check) */
+  aiFilled: string[];
+  aiColorsVisual?: boolean;
 }
 
 const MAX_BATCH_PHOTOS = 30;
 const UPLOAD_CONCURRENCY = 4;
+const AI_READ_CONCURRENCY = 2;
 
 function normalizeSku(raw: string): string {
   return raw.trim().replace(/#/g, "").toLowerCase();
@@ -117,6 +129,7 @@ export function TempBatchPhotoImportModal({
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [isUploadingBatch, setIsUploadingBatch] = useState(false);
   const [zoomedPreviewUrl, setZoomedPreviewUrl] = useState<string | null>(null);
+  const [aiAutoRead, setAiAutoRead] = useState(true);
 
   const existingSkuSet = useMemo(() => {
     const set = new Set<string>();
@@ -244,6 +257,107 @@ export function TempBatchPhotoImportModal({
     }
   };
 
+  /**
+   * Merge an AI result into a draft. Without `overwrite`, only empty fields are
+   * filled so anything the user already typed is kept.
+   */
+  const applyAiResult = (
+    draftId: string,
+    result: ProductPhotoReadResult,
+    overwrite: boolean
+  ) => {
+    setDrafts((prev) =>
+      prev.map((d) => {
+        if (d.id !== draftId) return d;
+        const next: DraftPhotoItem = {
+          ...d,
+          aiStatus: "done",
+          aiError: undefined,
+          aiNote: result.note || undefined,
+        };
+        const filled: string[] = [];
+        if (result.sku && (overwrite || !d.sku.trim())) {
+          next.sku = result.sku;
+          filled.push("รหัส");
+        }
+        if (result.sellPriceThb > 0 && (overwrite || !d.sellPrice.trim())) {
+          next.sellPrice = String(result.sellPriceThb);
+          filled.push("ราคา");
+        }
+        if (result.colors.length > 0 && (overwrite || !d.colorsText.trim())) {
+          next.colorsText = result.colors.join(", ");
+          next.aiColorsVisual = result.colorsSource === "visual";
+          filled.push(result.colorsSource === "visual" ? "สี (ดูจากรูป)" : "สี");
+        }
+        if (result.size && (overwrite || !d.size.trim())) {
+          next.size = result.size;
+          filled.push("ขนาด");
+        }
+        if (next.nameAutoFromCategorySku) {
+          next.name = buildFallbackName(next.category, next.sku);
+        }
+        next.aiFilled = filled;
+        return next;
+      })
+    );
+  };
+
+  const readSingleDraftWithAi = async (
+    draftId: string,
+    file: File,
+    overwrite: boolean
+  ) => {
+    if (!mountedRef.current) return;
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.id === draftId ? { ...d, aiStatus: "reading", aiError: undefined } : d
+      )
+    );
+    const result = await readProductPhotoWithAi(file, batchCategoryRef.current);
+    if (!mountedRef.current) return;
+    if (result.ok) {
+      applyAiResult(draftId, result, overwrite);
+    } else {
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === draftId
+            ? { ...d, aiStatus: "error", aiError: result.error }
+            : d
+        )
+      );
+    }
+  };
+
+  const runAiQueue = async (
+    items: { id: string; file: File }[],
+    overwrite: boolean
+  ) => {
+    if (items.length === 0) return;
+    const ids = new Set(items.map((i) => i.id));
+    setDrafts((prev) =>
+      prev.map((d) =>
+        ids.has(d.id) ? { ...d, aiStatus: "queued", aiError: undefined } : d
+      )
+    );
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < items.length && mountedRef.current) {
+        const target = items[cursor];
+        cursor += 1;
+        await readSingleDraftWithAi(target.id, target.file, overwrite);
+      }
+    };
+    const workerCount = Math.min(AI_READ_CONCURRENCY, items.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  };
+
+  const handleAiReadAll = () => {
+    const targets = drafts
+      .filter((d) => d.aiStatus !== "queued" && d.aiStatus !== "reading")
+      .map((d) => ({ id: d.id, file: d.file }));
+    void runAiQueue(targets, false);
+  };
+
   const handleSelectFiles = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setLimitNotice(null);
@@ -278,11 +392,17 @@ export function TempBatchPhotoImportModal({
         material: "",
         usageStyle: "",
         targetGender: "",
+        aiStatus: aiAutoRead ? "queued" : "idle",
+        aiFilled: [],
       };
     });
 
     setDrafts((prev) => [...prev, ...newDrafts]);
-    void runQueueUpload(newDrafts.map((d) => ({ id: d.id, file: d.file })));
+    const queueItems = newDrafts.map((d) => ({ id: d.id, file: d.file }));
+    void runQueueUpload(queueItems);
+    if (aiAutoRead) {
+      void runAiQueue(queueItems, false);
+    }
   };
 
   const handleUpdateDraft = (id: string, patch: Partial<DraftPhotoItem>) => {
@@ -329,7 +449,9 @@ export function TempBatchPhotoImportModal({
     let uploading = 0;
     let uploaded = 0;
     let selectedReady = 0;
+    let aiReading = 0;
     drafts.forEach((d) => {
+      if (d.aiStatus === "queued" || d.aiStatus === "reading") aiReading += 1;
       if (d.uploadStatus === "queued" || d.uploadStatus === "uploading") {
         uploading += 1;
       } else if (d.uploadStatus === "done") {
@@ -339,7 +461,7 @@ export function TempBatchPhotoImportModal({
         selectedReady += 1;
       }
     });
-    return { uploading, uploaded, selectedReady };
+    return { uploading, uploaded, selectedReady, aiReading };
   }, [drafts]);
 
   const handleSaveSelected = () => {
@@ -437,7 +559,7 @@ export function TempBatchPhotoImportModal({
                 </span>
               </div>
               <p className="text-[12px] text-on-surface-variant truncate">
-                เลือกหมวดหมู่แล้วอัปโหลดรูปพร้อมกันหลายรูป คีย์รหัส ราคา ขนาด สี แล้วบันทึกเข้าคลังทีเดียว (ไม่ใช้ AI ไม่มีค่าใช้จ่าย)
+                เลือกหมวดหมู่แล้วอัปโหลดรูปพร้อมกันหลายรูป คีย์รหัส ราคา ขนาด สี แล้วบันทึกเข้าคลังทีเดียว (AI ช่วยอ่านรหัส ราคา สี จากรูปให้อัตโนมัติ)
               </p>
             </div>
           </div>
@@ -670,6 +792,44 @@ export function TempBatchPhotoImportModal({
             </button>
           </div>
 
+          {/* AI auto-read controls */}
+          <div className="rounded-xl border border-violet-300 bg-violet-50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <label className="inline-flex items-start gap-2 cursor-pointer select-none min-w-0">
+              <input
+                type="checkbox"
+                checked={aiAutoRead}
+                onChange={(e) => setAiAutoRead(e.target.checked)}
+                className="accent-violet-600 w-4 h-4 mt-0.5 cursor-pointer shrink-0"
+              />
+              <span className="min-w-0">
+                <span className="text-[12.5px] font-bold text-violet-900 flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[16px]">
+                    auto_awesome
+                  </span>
+                  ให้ AI อ่านรหัส ราคา และสีจากรูปอัตโนมัติ
+                </span>
+                <span className="block text-[11px] text-violet-800/80">
+                  {stats.aiReading > 0
+                    ? `AI กำลังอ่านรูปอีก ${stats.aiReading} รูป...`
+                    : "AI กรอกเฉพาะช่องที่ยังว่าง กรุณาตรวจทานก่อนบันทึก"}
+                </span>
+              </span>
+            </label>
+            {drafts.length > 0 && (
+              <button
+                type="button"
+                disabled={stats.aiReading > 0}
+                onClick={handleAiReadAll}
+                className="h-9 px-3 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  auto_awesome
+                </span>
+                <span>AI อ่านทุกรูป</span>
+              </button>
+            )}
+          </div>
+
           {limitNotice && (
             <div
               role="alert"
@@ -726,6 +886,20 @@ export function TempBatchPhotoImportModal({
                               </span>
                             </div>
                           )}
+                          {!isUploading &&
+                            (draft.aiStatus === "reading" ||
+                              draft.aiStatus === "queued") && (
+                              <div className="absolute inset-x-0 bottom-0 bg-violet-700/85 text-white text-[10px] font-bold py-0.5 flex items-center justify-center gap-0.5">
+                                <span className="material-symbols-outlined text-[12px] animate-spin">
+                                  progress_activity
+                                </span>
+                                <span>
+                                  {draft.aiStatus === "reading"
+                                    ? "AI กำลังอ่าน"
+                                    : "รอ AI อ่าน"}
+                                </span>
+                              </div>
+                            )}
                           <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono font-bold">
                             #{idx + 1}
                           </span>
@@ -779,6 +953,29 @@ export function TempBatchPhotoImportModal({
                                 รหัสซ้ำในคลัง
                               </span>
                             )}
+                            {draft.aiStatus === "done" && (
+                              <span
+                                title={draft.aiNote || undefined}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-300 text-violet-800 text-[10px] font-bold"
+                              >
+                                <span className="material-symbols-outlined text-[12px]">
+                                  auto_awesome
+                                </span>
+                                <span>
+                                  {draft.aiFilled.length > 0
+                                    ? `AI กรอก: ${draft.aiFilled.join(", ")}`
+                                    : "AI ไม่พบข้อมูลในรูป"}
+                                </span>
+                              </span>
+                            )}
+                            {draft.aiStatus === "error" && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-error-container text-error text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px]">
+                                  error
+                                </span>
+                                <span>{draft.aiError || "AI อ่านรูปไม่สำเร็จ"}</span>
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
@@ -798,6 +995,32 @@ export function TempBatchPhotoImportModal({
                                 <span>ลองใหม่</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              disabled={
+                                draft.aiStatus === "reading" ||
+                                draft.aiStatus === "queued"
+                              }
+                              onClick={() =>
+                                void runAiQueue(
+                                  [{ id: draft.id, file: draft.file }],
+                                  draft.aiStatus === "done"
+                                )
+                              }
+                              title={
+                                draft.aiStatus === "done"
+                                  ? "ให้ AI อ่านใหม่ (เขียนทับรหัส ราคา สี ขนาด)"
+                                  : "ให้ AI อ่านรหัส ราคา สีจากรูปนี้"
+                              }
+                              className="h-7 px-2 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                auto_awesome
+                              </span>
+                              <span>
+                                {draft.aiStatus === "done" ? "อ่านใหม่" : "AI อ่าน"}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -971,6 +1194,25 @@ export function TempBatchPhotoImportModal({
                           })}
                         </div>
 
+                        {draft.aiStatus === "done" &&
+                          (draft.aiNote || draft.aiColorsVisual) && (
+                            <p className="text-[10.5px] text-violet-800/90 flex items-start gap-1">
+                              <span className="material-symbols-outlined text-[13px] mt-[1px]">
+                                info
+                              </span>
+                              <span>
+                                {[
+                                  draft.aiColorsVisual
+                                    ? "สีที่ AI ใส่ให้ดูจากตัวกระเป๋าในรูป (ไม่มีเขียนไว้)"
+                                    : "",
+                                  draft.aiNote || "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            </p>
+                          )}
+
                         {/* Optional Extra Details */}
                         {draft.showExtra && (
                           <div className="pt-2 border-t border-outline-variant/30 flex flex-col gap-2">
@@ -1081,7 +1323,11 @@ export function TempBatchPhotoImportModal({
             </button>
             <button
               type="button"
-              disabled={isUploadingBatch || stats.selectedReady === 0}
+              disabled={
+                isUploadingBatch ||
+                stats.aiReading > 0 ||
+                stats.selectedReady === 0
+              }
               onClick={handleSaveSelected}
               className="h-10 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -1089,7 +1335,9 @@ export function TempBatchPhotoImportModal({
                 done_all
               </span>
               <span>
-                บันทึกเข้าคลังทั้งหมด ({stats.selectedReady} รายการ)
+                {stats.aiReading > 0
+                  ? `รอ AI อ่านอีก ${stats.aiReading} รูป...`
+                  : `บันทึกเข้าคลังทั้งหมด (${stats.selectedReady} รายการ)`}
               </span>
             </button>
           </div>
