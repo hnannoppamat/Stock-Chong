@@ -3291,6 +3291,284 @@ async function startServer() {
     }
   });
 
+  // --- Batch Product-Photo AI Analyzer (reads SKU / price / colors from each photo) (Server-side Gemini API) ---
+  const productPhotoAnalyzeRateLimitMap = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
+  app.post("/api/products/analyze-photo", async (req, res) => {
+    const authHeader = req.header("authorization") || "";
+    const idToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: "กรุณาเข้าสู่ระบบร้านค้าก่อน" });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const rate = productPhotoAnalyzeRateLimitMap.get(verified.uid);
+    if (!rate || rate.resetAt < nowMs) {
+      productPhotoAnalyzeRateLimitMap.set(verified.uid, {
+        count: 1,
+        resetAt: nowMs + 60_000,
+      });
+    } else if (rate.count >= 60) {
+      res.status(429).json({
+        ok: false,
+        error: "วิเคราะห์รูปสินค้าถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+      });
+      return;
+    } else {
+      rate.count += 1;
+    }
+
+    const geminiApiKey = getServerGeminiApiKey();
+    if (!geminiApiKey) {
+      res.status(503).json({
+        ok: false,
+        errorCode: "API_KEY_MISSING",
+        error:
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบหรือเลือกคีย์ในเมนู Settings > Secrets",
+      });
+      return;
+    }
+
+    try {
+      const body = req.body as {
+        imageDataUrl?: unknown;
+        categories?: unknown;
+      };
+
+      let inlineImg: { mimeType: string; data: string } | null = null;
+      if (typeof body.imageDataUrl === "string" && body.imageDataUrl.trim()) {
+        const raw = body.imageDataUrl.trim();
+        if (raw.length <= 4_500_000) {
+          const base64Part = raw.includes(",") ? raw.split(",")[1] || "" : raw;
+          const buf = Buffer.from(base64Part, "base64");
+          if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+            const detected = detectImageMagicBytes(buf);
+            if (detected) {
+              inlineImg = {
+                mimeType: detected.mimeType,
+                data: buf.toString("base64"),
+              };
+            }
+          }
+        }
+      }
+
+      if (!inlineImg) {
+        res.status(400).json({
+          ok: false,
+          error: "ไม่พบรูปภาพสินค้าที่รองรับ (รองรับ JPG, PNG, WebP ขนาดไม่เกิน 3 MB)",
+        });
+        return;
+      }
+
+      const categoryList = Array.isArray(body.categories)
+        ? body.categories
+            .slice(0, 50)
+            .map((c: unknown) => (typeof c === "string" ? c.trim().slice(0, 60) : ""))
+            .filter(Boolean)
+        : [];
+
+      const prompt = [
+        "You are an expert Thai bag-shop OCR and catalog AI. Carefully read ALL text, numbers, labels, and visual details in this product photo (Thai, English, and Chinese) and extract structured catalog data in Thai.",
+        "IMPORTANT — Standard Layout of This Shop's Product Photos (ALWAYS inspect these exact positions first!):",
+        "1. sku (รหัสสินค้า): Look FIRST at the TOP-RIGHT CORNER (มุมขวาบน) of the image. The SKU is typically printed as 'No.' followed by the product code (e.g. 'No.3085', 'No. 3085', 'NO.A12', 'No.8820'). Also check anywhere else on the photo if not in the top-right corner. Extract ONLY the code itself without 'No.' / '#' / 'รุ่น' (for example, 'No.3085' -> '3085'). Return empty string ONLY if truly no code exists anywhere on the photo.",
+        "2. sellPriceThb (ราคาขาย): Look FIRST at the TOP-CENTER (ตรงกลางด้านบน) of the image! Almost every photo has the selling price in Thai Baht displayed prominently at the top-center (e.g. '290', '290.-', '290฿', '฿290', 'ราคา 290', '290 บาท', '350', '490'). Also check any price badges/banners elsewhere on the photo. If both wholesale (ส่ง) and retail (ปลีก) prices appear, return the retail price (ปลีก). Return a plain positive number (e.g. 290). Do NOT confuse the top-right 'No.xxxx' SKU or cm measurements with the price. Return 0 ONLY if truly no price appears anywhere.",
+        "3. colors (ชื่อสีทั้งหมดในรูป): Look carefully across the ENTIRE image for color names printed next to each bag, below each photo, or in a text list (in Thai, English, or Chinese). Extract EVERY single color label printed in the photo! Keep Thai color names clean (strip leading 'สี', e.g. 'สีดำ' -> 'ดำ', 'สีครีม' -> 'ครีม'). Translate English/Chinese color labels into short natural Thai (e.g. Black->ดำ, White->ขาว, Cream/Beige->ครีม, Khaki->กากี, Brown->น้ำตาล, Coffee->น้ำตาลกาแฟ, Pink->ชมพู, Red->แดง, Blue->ฟ้า, Navy->กรม, Green->เขียว, Grey->เทา, Yellow->เหลือง, Purple->ม่วง, Apricot->แอปริคอต). If no color text is printed anywhere, list the visible colors of the product(s) shown.",
+        "4. size (ขนาด / ไซส์ / ซม.): Look carefully for ANY size label or measurements printed anywhere on the image in Thai/Chinese/English (e.g. 'กว้าง 25 สูง 18 หนา 10 ซม.', '25×18×10 cm', 'ไซส์ S/M/L', '8 นิ้ว', '长25 高18 厚10cm' -> '25×18×10 ซม.', '20cm' -> '20 ซม.'). Preserve the exact measurements/size written on the photo using Thai units (ซม. / นิ้ว / ไซส์). ONLY if no size text is written anywhere in the image, visually estimate the size in Thai ('มินิ', 'เล็ก', 'กลาง', 'ใหญ่').",
+        "5. name (ชื่อสินค้า): Extract a product name/title ONLY IF an explicit product name is printed on the photo (do NOT treat 'No.xxxx', price numbers, or color labels as a product name). If NO explicit product title is written on the photo, you MUST return an EMPTY STRING \"\" so the system automatically names it '<category> <sku>'.",
+        "6. category: Pick the closest matching category from the Known store categories below.",
+        "7. material: Short Thai material description from text or visual inspection (e.g. 'หนัง PU', 'ผ้าไนลอนกันน้ำ', 'ผ้าแคนวาส', 'ผ้าร่ม', 'หนังกลับ', 'ABS/PC').",
+        "8. usageStyle: Short Thai usage style (e.g. 'สะพายข้าง', 'สะพายไหล่', 'สะพายหลัง', 'ถือ/สะพายได้', 'คาดอก', 'ล้อลาก', 'ใส่บัตร/ธนบัตร').",
+        "9. targetGender: One of 'ผู้หญิง', 'ผู้ชาย', 'ใช้ได้ทุกเพศ', or 'เด็ก/นักเรียน'.",
+        "10. searchTags: Comma-separated concise Thai keywords describing strap, zipper, quilting, pockets, style (max 150 chars).",
+        categoryList.length > 0
+          ? `Known store categories (first is the currently selected batch category): ${categoryList.join(", ")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const response = await runWithServerGeminiClient((ai) =>
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: [
+              { inlineData: inlineImg },
+              { text: prompt },
+            ],
+          },
+          config: {
+            systemInstruction:
+              "You are a high-precision OCR and Thai e-commerce catalog extraction engine. Always read the top-right 'No.xxx' SKU, top-center selling price in THB, all printed color names, and any cm/inch/size text on the image accurately before returning JSON.",
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              required: [
+                "sku",
+                "name",
+                "category",
+                "sellPriceThb",
+                "colors",
+                "size",
+                "material",
+                "usageStyle",
+                "targetGender",
+                "searchTags",
+              ],
+              properties: {
+                sku: {
+                  type: Type.STRING,
+                  description:
+                    "Product code extracted from top-right 'No.xxx' (or elsewhere on photo), stripped of 'No.' prefix.",
+                },
+                name: {
+                  type: Type.STRING,
+                  description:
+                    "Explicit product title printed on photo only; empty string if none is written.",
+                },
+                category: {
+                  type: Type.STRING,
+                  description: "Closest matching store category.",
+                },
+                sellPriceThb: {
+                  type: Type.NUMBER,
+                  description:
+                    "Retail selling price in Thai Baht read from top-center (or price badge) of the photo.",
+                },
+                colors: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description:
+                    "All color names printed on the photo (in Thai, without leading 'สี').",
+                },
+                size: {
+                  type: Type.STRING,
+                  description:
+                    "Exact size/cm/inch written on the photo in Thai units, or visual estimate if none printed.",
+                },
+                material: {
+                  type: Type.STRING,
+                  description: "Material in short Thai.",
+                },
+                usageStyle: {
+                  type: Type.STRING,
+                  description: "Carry/usage style in short Thai.",
+                },
+                targetGender: {
+                  type: Type.STRING,
+                  description: "Target gender in Thai.",
+                },
+                searchTags: {
+                  type: Type.STRING,
+                  description: "Comma-separated concise Thai search keywords.",
+                },
+              },
+            },
+          },
+        })
+      );
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        sku?: string;
+        name?: string;
+        category?: string;
+        sellPriceThb?: number | string;
+        colors?: string[];
+        size?: string;
+        material?: string;
+        usageStyle?: string;
+        targetGender?: string;
+        searchTags?: string;
+      };
+
+      const cleanSku =
+        typeof parsed.sku === "string"
+          ? parsed.sku
+              .trim()
+              .replace(/^(?:no\.?\s*|#|รุ่น\s*|รหัส(?:สินค้า)?\s*|货号\s*|款号\s*)/i, "")
+              .trim()
+              .slice(0, 64)
+          : "";
+
+      const numericPrice =
+        typeof parsed.sellPriceThb === "number"
+          ? parsed.sellPriceThb
+          : typeof parsed.sellPriceThb === "string"
+            ? Number(parsed.sellPriceThb.replace(/[^\d.]/g, ""))
+            : 0;
+
+      const cleanColors = Array.isArray(parsed.colors)
+        ? Array.from(
+            new Set(
+              parsed.colors
+                .slice(0, 12)
+                .map((c) =>
+                  typeof c === "string"
+                    ? c.trim().replace(/^สี/, "").trim().slice(0, 30)
+                    : ""
+                )
+                .filter(Boolean)
+            )
+          )
+        : [];
+
+      res.json({
+        ok: true,
+        data: {
+          sku: cleanSku,
+          name:
+            typeof parsed.name === "string" ? parsed.name.trim().slice(0, 140) : "",
+          category:
+            typeof parsed.category === "string"
+              ? parsed.category.trim().slice(0, 80)
+              : "",
+          sellPriceThb:
+            Number.isFinite(numericPrice) && numericPrice > 0
+              ? Number(numericPrice.toFixed(2))
+              : 0,
+          colors: cleanColors,
+          size:
+            typeof parsed.size === "string" ? parsed.size.trim().slice(0, 80) : "",
+          material:
+            typeof parsed.material === "string"
+              ? parsed.material.trim().slice(0, 80)
+              : "",
+          usageStyle:
+            typeof parsed.usageStyle === "string"
+              ? parsed.usageStyle.trim().slice(0, 80)
+              : "",
+          targetGender:
+            typeof parsed.targetGender === "string"
+              ? parsed.targetGender.trim().slice(0, 60)
+              : "",
+          searchTags:
+            typeof parsed.searchTags === "string"
+              ? parsed.searchTags.trim().slice(0, 260)
+              : "",
+        },
+      });
+    } catch (error) {
+      const classified = classifyGeminiApiError(
+        error,
+        "ระบบ AI วิเคราะห์รูปสินค้า",
+        "Analyze product photo error"
+      );
+      res.status(classified.status).json({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
+      });
+    }
+  });
+
   // --- Authenticated Staff/Owner Quick-Paste Single Product Parser (Server-side Gemini API) ---
   const quickParseRateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
