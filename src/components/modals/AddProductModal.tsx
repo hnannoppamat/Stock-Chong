@@ -586,7 +586,7 @@ export function AddProductModal({
                     </span>
                   </div>
                   <p className="text-[11px] text-on-surface-variant truncate">
-                    เลือกรูปสินค้าหลายรูปพร้อมกันตามหมวดหมู่ แล้วคีย์ข้อมูลบันทึกเข้าคลังทีเดียว
+                    เลือกรูปสินค้าหลายรูปพร้อมกัน AI อ่านรหัส ราคา สี ให้ ตรวจแล้วบันทึกเข้าคลังทีเดียว
                   </p>
                 </div>
               </div>
