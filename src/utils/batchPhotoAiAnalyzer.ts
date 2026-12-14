@@ -78,8 +78,7 @@ export async function analyzeBatchProductPhoto(
         return {
           ok: false,
           errorCode: "SERVER_UNAVAILABLE",
-          error:
-            "ยังไม่พบโค้ด API อ่านรูปบนเซิร์ฟเวอร์นี้ กรุณาอัปเดตโค้ดล่าสุดขึ้น GitHub/Vercel แล้วกด Redeploy (พร้อมตั้งค่า GEMINI_API_KEY)",
+          error: `ยังไม่พบบริการ API อ่านรูปบนเซิร์ฟเวอร์นี้ (HTTP ${res.status}) กรุณาตรวจสอบว่า Push โค้ดล่าสุดขึ้น GitHub/Vercel แล้วตั้งค่า Framework Preset เป็น Vite และ Redeploy`,
         };
       }
 

@@ -17,7 +17,6 @@ import {
   User,
 } from "firebase/auth";
 import {
-  enableNetwork,
   Firestore,
   getFirestore,
   initializeFirestore,
@@ -143,21 +142,6 @@ async function ensureSafeAuthPersistence(): Promise<void> {
   }
 }
 
-let reconnectInFlight: Promise<void> | null = null;
-
-export function ensureFirestoreNetworkOnline(): Promise<void> {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    return Promise.resolve();
-  }
-  if (reconnectInFlight) return reconnectInFlight;
-  reconnectInFlight = enableNetwork(db)
-    .catch(() => {})
-    .finally(() => {
-      reconnectInFlight = null;
-    });
-  return reconnectInFlight;
-}
-
 export function isFirestoreOfflineError(error: unknown): boolean {
   const code = String((error as { code?: string } | null)?.code || "").toLowerCase();
   const msg = String(
@@ -171,33 +155,6 @@ export function isFirestoreOfflineError(error: unknown): boolean {
     msg.includes("network-request-failed") ||
     msg.includes("timeout")
   );
-}
-
-// Recover Firestore network gently when iOS/iPadOS Safari or standalone PWA resumes
-// after switching apps or reconnecting — without calling disableNetwork(), which
-// causes concurrent reads to throw "client is offline".
-if (typeof window !== "undefined") {
-  let lastResumeAt = 0;
-
-  const recoverFirestoreNetwork = (force = false) => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    const now = Date.now();
-    if (!force && now - lastResumeAt < 3500) return;
-    lastResumeAt = now;
-    void ensureFirestoreNetworkOnline();
-  };
-
-  window.addEventListener("online", () => recoverFirestoreNetwork(true));
-  window.addEventListener("pageshow", (event) => {
-    if ((event as PageTransitionEvent).persisted) {
-      recoverFirestoreNetwork(true);
-    }
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      recoverFirestoreNetwork(false);
-    }
-  });
 }
 
 const USERNAME_EMAIL_DOMAIN = "denewstock.app";

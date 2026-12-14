@@ -2,14 +2,17 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/products/analyze-batch-photo.ts": {
-      "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
+    "api/**/*.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|sw\\.js|sw-push\\.js|manifest\\.webmanifest|favicon\\.ico).*)",
+      "source": "/api/:path*",
+      "destination": "/api/:path*"
+    },
+    {
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

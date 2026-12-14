@@ -3,36 +3,21 @@ import fs from "fs/promises";
 import path from "path";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
-interface VercelLikeRequest {
-  method?: string;
-  headers: Record<string, string | string[] | undefined>;
-  body?: unknown;
-  [Symbol.asyncIterator]?: () => AsyncIterator<Buffer | string>;
-}
-
-interface VercelLikeResponse {
-  status: (code: number) => VercelLikeResponse;
-  setHeader: (name: string, value: string) => void;
-  json: (payload: unknown) => void;
-}
-
 const SAFE_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const FIREBASE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
 const BATCH_PHOTO_DATA_URL_REGEX =
   /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/;
+const DEFAULT_FIREBASE_PROJECT_ID = "stock-chong";
 
 const RATE_WINDOW_MS = 60_000;
 const MAX_REQ_PER_WINDOW = 60;
-const rateBuckets = new Map<string, number[]>();
+const rateBuckets = new Map();
 
-let cachedProjectId: string | null = null;
-let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null =
-  null;
+let cachedProjectId = null;
+let cachedCerts = null;
 
-const DEFAULT_FIREBASE_PROJECT_ID = "stock-chong";
-
-async function getFirebaseProjectId(): Promise<string> {
+async function getFirebaseProjectId() {
   if (cachedProjectId) return cachedProjectId;
   const envProjectId = (process.env.FIREBASE_PROJECT_ID || "").trim();
   if (envProjectId) {
@@ -46,8 +31,8 @@ async function getFirebaseProjectId(): Promise<string> {
   for (const candidate of candidates) {
     try {
       const raw = await fs.readFile(candidate, "utf-8");
-      const parsed = JSON.parse(raw) as { projectId?: unknown };
-      if (typeof parsed.projectId === "string" && parsed.projectId.trim()) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.projectId === "string" && parsed.projectId.trim()) {
         cachedProjectId = parsed.projectId.trim();
         return cachedProjectId;
       }
@@ -59,7 +44,7 @@ async function getFirebaseProjectId(): Promise<string> {
   return cachedProjectId;
 }
 
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+async function getFirebasePublicCerts() {
   const now = Date.now();
   if (cachedCerts && cachedCerts.expiresAt > now) {
     return cachedCerts.certs;
@@ -70,7 +55,7 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   if (!res.ok) {
     throw new Error(`Failed to fetch Firebase public certs: ${res.status}`);
   }
-  const certs = (await res.json()) as Record<string, string>;
+  const certs = await res.json();
   const cacheControl = res.headers.get("cache-control") || "";
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
   const ttlSec = maxAgeMatch
@@ -83,33 +68,23 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
-function decodeBase64UrlJson<T>(segment: string): T | null {
+function decodeBase64UrlJson(segment) {
   try {
     const json = Buffer.from(segment, "base64url").toString("utf-8");
-    return JSON.parse(json) as T;
+    return JSON.parse(json);
   } catch {
     return null;
   }
 }
 
-async function verifyFirebaseIdToken(
-  token: unknown
-): Promise<{ uid: string; email: string | null } | null> {
+async function verifyFirebaseIdToken(token) {
   if (typeof token !== "string") return null;
   const parts = token.trim().split(".");
   if (parts.length !== 3) return null;
 
   const [headerB64, payloadB64, sigB64] = parts;
-  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
-  const payload = decodeBase64UrlJson<{
-    aud?: string;
-    iss?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    email?: string;
-    firebase?: { sign_in_provider?: string };
-  }>(payloadB64);
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
 
   if (!header || !payload) return null;
   if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
@@ -159,7 +134,7 @@ async function verifyFirebaseIdToken(
   }
 }
 
-function checkRateLimit(uid: string): boolean {
+function checkRateLimit(uid) {
   const now = Date.now();
   const prev = rateBuckets.get(uid) || [];
   const recent = prev.filter((ts) => now - ts < RATE_WINDOW_MS);
@@ -179,28 +154,26 @@ function checkRateLimit(uid: string): boolean {
   return true;
 }
 
-async function readRequestJsonBody(
-  req: VercelLikeRequest
-): Promise<Record<string, unknown>> {
-  const { body } = req;
+async function readRequestJsonBody(req) {
+  const body = req?.body;
   if (body && typeof body === "object" && !Array.isArray(body)) {
-    return body as Record<string, unknown>;
+    return body;
   }
   if (typeof body === "string" && body.trim()) {
     try {
       const parsed = JSON.parse(body);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
+        return parsed;
       }
     } catch {
       return {};
     }
   }
-  if (typeof req[Symbol.asyncIterator] === "function") {
-    const chunks: Buffer[] = [];
+  if (req && typeof req[Symbol.asyncIterator] === "function") {
+    const chunks = [];
     let totalBytes = 0;
     const maxBytes = 6 * 1024 * 1024;
-    for await (const chunk of req as AsyncIterable<Buffer | string>) {
+    for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       totalBytes += buf.length;
       if (totalBytes > maxBytes) {
@@ -213,7 +186,7 @@ async function readRequestJsonBody(
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
+          return parsed;
         }
       } catch {
         return {};
@@ -223,15 +196,21 @@ async function readRequestJsonBody(
   return {};
 }
 
-export default async function handler(
-  req: VercelLikeRequest,
-  res: VercelLikeResponse
-): Promise<void> {
+function sendJson(res, statusCode, payload) {
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
+  if (typeof res.status === "function" && typeof res.json === "function") {
+    res.status(statusCode).json(payload);
+    return;
+  }
+  res.statusCode = statusCode;
+  res.end(JSON.stringify(payload));
+}
 
+export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
-    res.status(405).json({
+    sendJson(res, 405, {
       ok: false,
       errorCode: "METHOD_NOT_ALLOWED",
       error: "Method Not Allowed",
@@ -240,7 +219,7 @@ export default async function handler(
   }
 
   try {
-    const rawAuth = req.headers.authorization;
+    const rawAuth = req.headers?.authorization;
     const authHeader = Array.isArray(rawAuth)
       ? String(rawAuth[0] || "").trim()
       : String(rawAuth || "").trim();
@@ -249,7 +228,7 @@ export default async function handler(
       : "";
     const verified = await verifyFirebaseIdToken(idToken);
     if (!verified) {
-      res.status(401).json({
+      sendJson(res, 401, {
         ok: false,
         errorCode: "UNAUTHORIZED",
         error: "กรุณาเข้าสู่ระบบใหม่อีกครั้งก่อนใช้ AI อ่านรูป",
@@ -258,7 +237,7 @@ export default async function handler(
     }
 
     if (!checkRateLimit(verified.uid)) {
-      res.status(429).json({
+      sendJson(res, 429, {
         ok: false,
         errorCode: "RATE_LIMIT",
         error: "ส่งคำขอ AI ถี่เกินกำหนดชั่วคราว กรุณารอสักครู่แล้วกดลองใหม่",
@@ -271,7 +250,7 @@ export default async function handler(
       .replace(/^["']|["']$/g, "")
       .trim();
     if (!apiKey) {
-      res.status(503).json({
+      sendJson(res, 503, {
         ok: false,
         errorCode: "MISSING_API_KEY",
         error:
@@ -285,7 +264,7 @@ export default async function handler(
       typeof body.imageDataUrl === "string" ? body.imageDataUrl.trim() : "";
     const match = imageDataUrl.match(BATCH_PHOTO_DATA_URL_REGEX);
     if (!match) {
-      res.status(400).json({
+      sendJson(res, 400, {
         ok: false,
         errorCode: "INVALID_IMAGE",
         error: "รูปแบบไฟล์รูปภาพไม่รองรับ (รองรับ JPG, PNG, WebP)",
@@ -296,7 +275,7 @@ export default async function handler(
     const mimeType = match[1] === "image/jpg" ? "image/jpeg" : match[1];
     const base64Data = match[2].replace(/\s+/g, "");
     if (base64Data.length === 0 || base64Data.length > 4_500_000) {
-      res.status(400).json({
+      sendJson(res, 400, {
         ok: false,
         errorCode: "IMAGE_TOO_LARGE",
         error: "ขนาดรูปภาพใหญ่เกินไป กรุณาลองเลือกไฟล์ใหม่",
@@ -310,7 +289,7 @@ export default async function handler(
         : "";
     const rawCategories = Array.isArray(body.categories) ? body.categories : [];
     const categoriesList = rawCategories
-      .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+      .filter((c) => typeof c === "string" && c.trim().length > 0)
       .map((c) => c.trim().slice(0, 60))
       .slice(0, 30);
     const isOwner = body.role === "owner";
@@ -407,10 +386,7 @@ export default async function handler(
     } catch (firstErr) {
       const msg =
         firstErr instanceof Error ? firstErr.message : String(firstErr);
-      const status =
-        typeof (firstErr as { status?: unknown })?.status === "number"
-          ? (firstErr as { status: number }).status
-          : 0;
+      const status = typeof firstErr?.status === "number" ? firstErr.status : 0;
       const isTransient =
         status >= 500 ||
         /timeout|ETIMEDOUT|ECONNRESET|UNAVAILABLE|503|502|500/i.test(msg);
@@ -421,7 +397,7 @@ export default async function handler(
 
     const rawText = (response.text || "").trim();
     if (!rawText) {
-      res.status(502).json({
+      sendJson(res, 502, {
         ok: false,
         errorCode: "EMPTY_RESPONSE",
         error: "AI ไม่ส่งผลลัพธ์กลับมา กรุณากดลองใหม่อีกครั้ง",
@@ -429,10 +405,10 @@ export default async function handler(
       return;
     }
 
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    const cleanStr = (v: unknown, maxLen: number): string =>
+    const parsed = JSON.parse(rawText);
+    const cleanStr = (v, maxLen) =>
       typeof v === "string" ? v.trim().slice(0, maxLen) : "";
-    const cleanPrice = (v: unknown): number | null => {
+    const cleanPrice = (v) => {
       const n = typeof v === "number" ? v : Number(v);
       if (!Number.isFinite(n) || n <= 0 || n > 1_000_000) return null;
       return Math.round(n * 100) / 100;
@@ -442,7 +418,7 @@ export default async function handler(
     const colors = Array.from(
       new Set(
         rawColors
-          .filter((c): c is string => typeof c === "string")
+          .filter((c) => typeof c === "string")
           .map((c) => c.trim().replace(/^สี/, "").trim().slice(0, 32))
           .filter(Boolean)
       )
@@ -452,7 +428,7 @@ export default async function handler(
       .replace(/^(no\.?|sku[:\s-]*|#)/i, "")
       .trim();
 
-    res.status(200).json({
+    sendJson(res, 200, {
       ok: true,
       data: {
         sku: rawSku,
@@ -469,14 +445,10 @@ export default async function handler(
     });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    const errStatus =
-      typeof (err as { status?: unknown })?.status === "number"
-        ? (err as { status: number }).status
-        : 0;
-    console.error("[vercel analyze-batch-photo] Gemini error:", errStatus, errMsg);
+    const errStatus = typeof err?.status === "number" ? err.status : 0;
 
     if (errStatus === 429 || /RESOURCE_EXHAUSTED|quota|429/i.test(errMsg)) {
-      res.status(429).json({
+      sendJson(res, 429, {
         ok: false,
         errorCode: "RATE_LIMIT",
         error:
@@ -491,7 +463,7 @@ export default async function handler(
         errMsg
       )
     ) {
-      res.status(503).json({
+      sendJson(res, 503, {
         ok: false,
         errorCode: "INVALID_API_KEY",
         error:
@@ -500,7 +472,7 @@ export default async function handler(
       return;
     }
     if (/timeout|ETIMEDOUT|AbortError/i.test(errMsg)) {
-      res.status(504).json({
+      sendJson(res, 504, {
         ok: false,
         errorCode: "TIMEOUT",
         error: "AI ใช้เวลาอ่านรูปนานเกินไป กรุณากดลองใหม่อีกครั้ง",
@@ -508,7 +480,8 @@ export default async function handler(
       return;
     }
 
-    res.status(502).json({
+    console.error("[vercel analyze-batch-photo] Unexpected Gemini error:", errStatus);
+    sendJson(res, 502, {
       ok: false,
       errorCode: "AI_ERROR",
       error: "AI อ่านรูปไม่สำเร็จชั่วคราว กรุณากดลองใหม่หรือคีย์ข้อมูลเอง",

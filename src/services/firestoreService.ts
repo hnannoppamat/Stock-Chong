@@ -21,7 +21,6 @@ import {
 } from "../data/initialData";
 import {
   db,
-  ensureFirestoreNetworkOnline,
   handleFirestoreError,
   isFirestoreOfflineError,
   OperationType,
@@ -402,7 +401,6 @@ export async function ensureUserWorkspace(
 
   let snap;
   try {
-    await ensureFirestoreNetworkOnline();
     snap = await getDoc(workspaceRef);
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
@@ -414,7 +412,6 @@ export async function ensureUserWorkspace(
           setTimeout(resolve, 800);
         }
       });
-      await ensureFirestoreNetworkOnline();
       try {
         snap = await getDoc(workspaceRef);
       } catch (retryError) {
@@ -3718,7 +3715,6 @@ export async function sendStaffChatReply(params: {
   ).slice(0, 300);
 
   try {
-    await ensureFirestoreNetworkOnline();
     await setDoc(msgRef, msgPayload);
     await updateDoc(threadRef, {
       lastMessage: lastMessagePreview,
@@ -3857,7 +3853,6 @@ export async function saveShopChatSettings(
   };
 
   try {
-    await ensureFirestoreNetworkOnline();
     const existing = await getDoc(ref);
     if (existing.exists()) {
       await updateDoc(ref, updateFields);
