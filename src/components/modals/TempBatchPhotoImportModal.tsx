@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
+import {
+  analyzeBatchProductPhoto,
+  BatchPhotoAiResult,
+} from "../../utils/batchPhotoAiAnalyzer";
 import { uploadPhoto } from "../../utils/image";
 import { PRESET_COLORS } from "./modalConstants";
 
@@ -20,6 +24,8 @@ interface DraftPhotoItem {
   uploadedImageUrl: string;
   uploadStatus: "queued" | "uploading" | "done" | "error";
   uploadError?: string;
+  aiStatus: "idle" | "queued" | "analyzing" | "done" | "error";
+  aiError?: string;
   selected: boolean;
   showExtra: boolean;
   /** Automatically tracks "<category> <sku>" until user edits product name manually */
@@ -35,10 +41,12 @@ interface DraftPhotoItem {
   material: string;
   usageStyle: string;
   targetGender: string;
+  searchTags: string;
 }
 
 const MAX_BATCH_PHOTOS = 30;
 const UPLOAD_CONCURRENCY = 4;
+const AI_CONCURRENCY = 2;
 
 function normalizeSku(raw: string): string {
   return raw.trim().replace(/#/g, "").toLowerCase();
@@ -116,7 +124,12 @@ export function TempBatchPhotoImportModal({
   const [drafts, setDrafts] = useState<DraftPhotoItem[]>([]);
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [isUploadingBatch, setIsUploadingBatch] = useState(false);
+  const [autoAnalyzeOnUpload, setAutoAnalyzeOnUpload] = useState(false);
+  const [aiGlobalNotice, setAiGlobalNotice] = useState<string | null>(null);
   const [zoomedPreviewUrl, setZoomedPreviewUrl] = useState<string | null>(null);
+  const aiCancelRef = useRef(false);
+  const autoAnalyzeRef = useRef(autoAnalyzeOnUpload);
+  autoAnalyzeRef.current = autoAnalyzeOnUpload;
 
   const existingSkuSet = useMemo(() => {
     const set = new Set<string>();
@@ -244,6 +257,196 @@ export function TempBatchPhotoImportModal({
     }
   };
 
+  const applyAiResultToDraft = (
+    draft: DraftPhotoItem,
+    data: BatchPhotoAiResult
+  ): DraftPhotoItem => {
+    const nextSku = draft.sku.trim() ? draft.sku : data.sku;
+    let nextName = draft.name;
+    let nextNameAuto = draft.nameAutoFromCategorySku;
+
+    if (draft.nameAutoFromCategorySku) {
+      if (data.name) {
+        nextName =
+          nextSku && !data.name.toLowerCase().includes(nextSku.toLowerCase())
+            ? `${data.name} ${nextSku}`.slice(0, 140)
+            : data.name.slice(0, 140);
+        nextNameAuto = false;
+      } else if (nextSku) {
+        nextName = buildFallbackName(draft.category, nextSku);
+      }
+    }
+
+    return {
+      ...draft,
+      aiStatus: "done",
+      aiError: undefined,
+      sku: nextSku,
+      name: nextName,
+      nameAutoFromCategorySku: nextNameAuto,
+      sellPrice:
+        !draft.sellPrice.trim() && data.sellPriceThb !== null
+          ? String(data.sellPriceThb)
+          : draft.sellPrice,
+      cost:
+        isOwner && !draft.cost.trim() && data.landedCostThb !== null
+          ? String(data.landedCostThb)
+          : draft.cost,
+      colorsText:
+        !draft.colorsText.trim() && data.colors.length > 0
+          ? data.colors.join(", ")
+          : draft.colorsText,
+      size: !draft.size.trim() && data.size ? data.size : draft.size,
+      material:
+        !draft.material.trim() && data.material ? data.material : draft.material,
+      usageStyle:
+        !draft.usageStyle.trim() && data.usageStyle
+          ? data.usageStyle
+          : draft.usageStyle,
+      targetGender:
+        !draft.targetGender.trim() && data.targetGender
+          ? data.targetGender
+          : draft.targetGender,
+      searchTags:
+        !draft.searchTags.trim() && data.searchTags
+          ? data.searchTags
+          : draft.searchTags,
+    };
+  };
+
+  const analyzeSingleDraft = async (
+    draftId: string,
+    file: File,
+    categoryHint: string
+  ): Promise<{ fatalError?: string }> => {
+    if (!mountedRef.current || aiCancelRef.current) return {};
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.id === draftId
+          ? { ...d, aiStatus: "analyzing", aiError: undefined }
+          : d
+      )
+    );
+
+    const res = await analyzeBatchProductPhoto(file, {
+      categoryHint,
+      categories,
+      role,
+    });
+
+    if (!mountedRef.current) return {};
+    if (res.ok) {
+      setDrafts((prev) =>
+        prev.map((d) => (d.id === draftId ? applyAiResultToDraft(d, res.data) : d))
+      );
+      return {};
+    }
+
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.id === draftId
+          ? { ...d, aiStatus: "error", aiError: res.error }
+          : d
+      )
+    );
+
+    if (
+      res.errorCode === "MISSING_API_KEY" ||
+      res.errorCode === "INVALID_API_KEY" ||
+      res.errorCode === "UNAUTHORIZED" ||
+      res.errorCode === "SERVER_UNAVAILABLE"
+    ) {
+      return { fatalError: res.error };
+    }
+    return {};
+  };
+
+  const runQueueAiAnalyze = async (
+    itemsToAnalyze: { id: string; file: File; category: string }[]
+  ) => {
+    if (itemsToAnalyze.length === 0) return;
+    aiCancelRef.current = false;
+    setAiGlobalNotice(null);
+
+    const targetIdSet = new Set(itemsToAnalyze.map((item) => item.id));
+    setDrafts((prev) =>
+      prev.map((d) =>
+        targetIdSet.has(d.id)
+          ? { ...d, aiStatus: "queued", aiError: undefined }
+          : d
+      )
+    );
+
+    let cursor = 0;
+    let fatalMessage: string | null = null;
+
+    const worker = async () => {
+      while (
+        cursor < itemsToAnalyze.length &&
+        mountedRef.current &&
+        !aiCancelRef.current &&
+        !fatalMessage
+      ) {
+        const idx = cursor;
+        cursor += 1;
+        const target = itemsToAnalyze[idx];
+        const outcome = await analyzeSingleDraft(
+          target.id,
+          target.file,
+          target.category
+        );
+        if (outcome.fatalError) {
+          fatalMessage = outcome.fatalError;
+          aiCancelRef.current = true;
+        }
+      }
+    };
+
+    const workerCount = Math.min(AI_CONCURRENCY, itemsToAnalyze.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    if (mountedRef.current) {
+      if (fatalMessage) {
+        setAiGlobalNotice(fatalMessage);
+      }
+      // Reset any unstarted queued items from this batch back to idle if cancelled or halted
+      setDrafts((prev) =>
+        prev.map((d) =>
+          targetIdSet.has(d.id) && d.aiStatus === "queued"
+            ? { ...d, aiStatus: "idle" }
+            : d
+        )
+      );
+    }
+  };
+
+  const handleAnalyzeAllWithAi = () => {
+    const pendingItems = drafts.filter(
+      (d) => d.aiStatus !== "done" && d.aiStatus !== "analyzing"
+    );
+    const targets =
+      pendingItems.length > 0
+        ? pendingItems
+        : drafts.filter((d) => d.aiStatus !== "analyzing");
+    if (targets.length === 0) return;
+    void runQueueAiAnalyze(
+      targets.map((d) => ({
+        id: d.id,
+        file: d.file,
+        category: d.category || batchCategoryRef.current,
+      }))
+    );
+  };
+
+  const handleStopAiBatch = () => {
+    aiCancelRef.current = true;
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.aiStatus === "queued" ? { ...d, aiStatus: "idle" } : d
+      )
+    );
+  };
+
   const handleSelectFiles = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setLimitNotice(null);
@@ -264,6 +467,7 @@ export function TempBatchPhotoImportModal({
         previewUrl,
         uploadedImageUrl: "",
         uploadStatus: "queued",
+        aiStatus: "idle",
         selected: true,
         showExtra: false,
         nameAutoFromCategorySku: true,
@@ -278,11 +482,21 @@ export function TempBatchPhotoImportModal({
         material: "",
         usageStyle: "",
         targetGender: "",
+        searchTags: "",
       };
     });
 
     setDrafts((prev) => [...prev, ...newDrafts]);
     void runQueueUpload(newDrafts.map((d) => ({ id: d.id, file: d.file })));
+    if (autoAnalyzeRef.current) {
+      void runQueueAiAnalyze(
+        newDrafts.map((d) => ({
+          id: d.id,
+          file: d.file,
+          category: d.category,
+        }))
+      );
+    }
   };
 
   const handleUpdateDraft = (id: string, patch: Partial<DraftPhotoItem>) => {
@@ -329,6 +543,9 @@ export function TempBatchPhotoImportModal({
     let uploading = 0;
     let uploaded = 0;
     let selectedReady = 0;
+    let aiDone = 0;
+    let aiWorking = 0;
+    let aiPending = 0;
     drafts.forEach((d) => {
       if (d.uploadStatus === "queued" || d.uploadStatus === "uploading") {
         uploading += 1;
@@ -338,9 +555,18 @@ export function TempBatchPhotoImportModal({
       } else if (d.selected && (d.sku.trim() || d.name.trim())) {
         selectedReady += 1;
       }
+      if (d.aiStatus === "done") {
+        aiDone += 1;
+      } else if (d.aiStatus === "queued" || d.aiStatus === "analyzing") {
+        aiWorking += 1;
+      } else {
+        aiPending += 1;
+      }
     });
-    return { uploading, uploaded, selectedReady };
+    return { uploading, uploaded, selectedReady, aiDone, aiWorking, aiPending };
   }, [drafts]);
+
+  const isAnalyzingBatch = stats.aiWorking > 0;
 
   const handleSaveSelected = () => {
     const cleanAddedBy = addedBy.trim().slice(0, 80);
@@ -398,6 +624,7 @@ export function TempBatchPhotoImportModal({
           material: d.material.trim().slice(0, 100) || undefined,
           usageStyle: d.usageStyle.trim().slice(0, 100) || undefined,
           targetGender: d.targetGender.trim().slice(0, 60) || undefined,
+          searchTags: d.searchTags.trim().slice(0, 240) || undefined,
           addedBy: cleanAddedBy,
         };
       }
@@ -432,12 +659,15 @@ export function TempBatchPhotoImportModal({
                 <h2 className="text-[16px] font-bold text-on-surface truncate">
                   อัปโหลดหลายรูปเพื่อเพิ่มสินค้า
                 </h2>
-                <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-bold">
-                  ฟีเจอร์ชั่วคราว
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-100 border border-violet-300 text-violet-900 text-[10.5px] font-bold">
+                  <span className="material-symbols-outlined text-[13px]">
+                    auto_awesome
+                  </span>
+                  <span>รองรับ AI อ่านรูป</span>
                 </span>
               </div>
               <p className="text-[12px] text-on-surface-variant truncate">
-                เลือกหมวดหมู่แล้วอัปโหลดรูปพร้อมกันหลายรูป คีย์รหัส ราคา ขนาด สี แล้วบันทึกเข้าคลังทีเดียว (ไม่ใช้ AI ไม่มีค่าใช้จ่าย)
+                เลือกหมวดหมู่แล้วอัปโหลดหลายรูปพร้อมกัน คีย์เองหรือให้ AI อ่านรหัส ราคา สี ขนาด และวัสดุจากรูปอัตโนมัติ
               </p>
             </div>
           </div>
@@ -633,42 +863,123 @@ export function TempBatchPhotoImportModal({
           </div>
 
           {/* Multi-Photo Upload Zone */}
-          <div className="rounded-xl border-2 border-dashed border-primary/45 bg-primary-fixed/15 p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0">
-                <span className="material-symbols-outlined text-[24px]">
-                  photo_library
+          <div className="rounded-xl border-2 border-dashed border-primary/45 bg-primary-fixed/15 p-4 flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[24px]">
+                    photo_library
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-bold text-on-surface">
+                    เลือกรูปสินค้าหมวด &ldquo;{batchCategory}&rdquo; (สูงสุด{" "}
+                    {MAX_BATCH_PHOTOS} รูปต่อครั้ง)
+                  </p>
+                  <p className="text-[11.5px] text-on-surface-variant">
+                    เลือกแล้ว {drafts.length}/{MAX_BATCH_PHOTOS} รูป ·{" "}
+                    {stats.uploading > 0
+                      ? `กำลังอัปโหลดรูปอีก ${stats.uploading} รูป...`
+                      : stats.uploaded > 0
+                        ? `อัปโหลดรูปพร้อมแล้ว ${stats.uploaded} รูป (แตะที่รูปเพื่อซูมดูรายละเอียดได้)`
+                        : "อัปโหลดรูปขึ้นคลังภาพอัตโนมัติ แล้วคีย์เองหรือกดให้ AI อ่านรูปได้เลย"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={drafts.length >= MAX_BATCH_PHOTOS}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-10 px-4 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50 shrink-0 w-full sm:w-auto justify-center"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  add_photo_alternate
                 </span>
-              </div>
-              <div className="min-w-0">
-                <p className="text-[13.5px] font-bold text-on-surface">
-                  เลือกรูปสินค้าหมวด &ldquo;{batchCategory}&rdquo; (สูงสุด{" "}
-                  {MAX_BATCH_PHOTOS} รูปต่อครั้ง)
-                </p>
-                <p className="text-[11.5px] text-on-surface-variant">
-                  เลือกแล้ว {drafts.length}/{MAX_BATCH_PHOTOS} รูป ·{" "}
-                  {stats.uploading > 0
-                    ? `กำลังอัปโหลดรูปอีก ${stats.uploading} รูป...`
-                    : stats.uploaded > 0
-                      ? `อัปโหลดรูปพร้อมแล้ว ${stats.uploaded} รูป (แตะที่รูปเพื่อซูมดูรายละเอียดได้)`
-                      : "อัปโหลดรูปขึ้นคลังภาพอัตโนมัติ แล้วคีย์ข้อมูลแต่ละรายการได้เลย"}
-                </p>
-              </div>
+                <span>
+                  {drafts.length > 0 ? "+ เพิ่มรูปสินค้าอีก" : "เลือกรูปสินค้าหลายรูป"}
+                </span>
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={drafts.length >= MAX_BATCH_PHOTOS}
-              onClick={() => fileInputRef.current?.click()}
-              className="h-10 px-4 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50 shrink-0 w-full sm:w-auto justify-center"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                add_photo_alternate
-              </span>
-              <span>
-                {drafts.length > 0 ? "+ เพิ่มรูปสินค้าอีก" : "เลือกรูปสินค้าหลายรูป"}
-              </span>
-            </button>
+
+            {/* AI Photo Reading Option Bar */}
+            <div className="pt-2.5 border-t border-primary/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+              <label className="inline-flex items-center gap-2 text-[12px] font-semibold text-on-surface cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoAnalyzeOnUpload}
+                  onChange={(e) => setAutoAnalyzeOnUpload(e.target.checked)}
+                  className="accent-violet-600 w-4 h-4 cursor-pointer rounded"
+                />
+                <span className="inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[16px] text-violet-700">
+                    auto_awesome
+                  </span>
+                  <span>ให้ AI อ่านรูปอัตโนมัติทันทีหลังเลือกไฟล์</span>
+                </span>
+              </label>
+
+              {drafts.length > 0 && (
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
+                  {stats.aiDone > 0 && (
+                    <span className="text-[11.5px] font-semibold text-violet-800 tabular-nums">
+                      AI อ่านแล้ว {stats.aiDone}/{drafts.length} รูป
+                    </span>
+                  )}
+                  {isAnalyzingBatch ? (
+                    <button
+                      type="button"
+                      onClick={handleStopAiBatch}
+                      className="h-9 px-3.5 rounded-xl bg-error-container hover:bg-error-container/80 text-error text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">
+                        stop_circle
+                      </span>
+                      <span>
+                        หยุดอ่านชั่วคราว (กำลังอ่าน {stats.aiWorking} รูป)
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeAllWithAi}
+                      className="h-9 px-3.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[12px] font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer w-full sm:w-auto justify-center"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">
+                        auto_awesome
+                      </span>
+                      <span>
+                        {stats.aiPending > 0
+                          ? `ให้ AI อ่านรูปทั้งหมด (${stats.aiPending} รูป)`
+                          : `ให้ AI อ่านใหม่อีกครั้ง (${drafts.length} รูป)`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
+          {aiGlobalNotice && (
+            <div
+              role="alert"
+              className="rounded-xl bg-error-container/35 border border-error/50 px-3.5 py-2.5 text-[12px] font-medium text-error flex items-start justify-between gap-2"
+            >
+              <div className="flex items-start gap-2">
+                <span className="material-symbols-outlined text-[17px] shrink-0 mt-0.5">
+                  warning
+                </span>
+                <span>{aiGlobalNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiGlobalNotice(null)}
+                aria-label="ปิดข้อความแจ้งเตือน"
+                className="text-error/80 hover:text-error cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px]">close</span>
+              </button>
+            </div>
+          )}
 
           {limitNotice && (
             <div
@@ -726,6 +1037,16 @@ export function TempBatchPhotoImportModal({
                               </span>
                             </div>
                           )}
+                          {!isUploading && draft.aiStatus === "analyzing" && (
+                            <div className="absolute inset-0 bg-violet-950/60 flex flex-col items-center justify-center text-white gap-1">
+                              <span className="material-symbols-outlined text-[20px] animate-spin">
+                                auto_awesome
+                              </span>
+                              <span className="text-[10px] font-bold">
+                                AI กำลังอ่าน...
+                              </span>
+                            </div>
+                          )}
                           <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono font-bold">
                             #{idx + 1}
                           </span>
@@ -750,7 +1071,7 @@ export function TempBatchPhotoImportModal({
                         </label>
                       </div>
 
-                      {/* Fast Manual Key-In Form */}
+                      {/* Fast Manual Key-In + AI Reading Form */}
                       <div className="flex-1 min-w-0 flex flex-col gap-2">
                         {/* Card Top Status & Auto Name Preview */}
                         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -774,6 +1095,38 @@ export function TempBatchPhotoImportModal({
                                 <span>{draft.uploadError || "อัปโหลดไม่สำเร็จ"}</span>
                               </span>
                             )}
+                            {draft.aiStatus === "queued" && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px]">
+                                  schedule
+                                </span>
+                                <span>รอคิว AI...</span>
+                              </span>
+                            )}
+                            {draft.aiStatus === "analyzing" && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 border border-violet-300 text-violet-900 text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px] animate-spin">
+                                  progress_activity
+                                </span>
+                                <span>AI กำลังอ่านรูป...</span>
+                              </span>
+                            )}
+                            {draft.aiStatus === "done" && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-300 text-violet-800 text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px]">
+                                  auto_awesome
+                                </span>
+                                <span>AI อ่านแล้ว</span>
+                              </span>
+                            )}
+                            {draft.aiStatus === "error" && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-error-container/70 text-error text-[10px] font-bold">
+                                <span className="material-symbols-outlined text-[12px]">
+                                  warning
+                                </span>
+                                <span>{draft.aiError || "AI อ่านรูปไม่สำเร็จ"}</span>
+                              </span>
+                            )}
                             {isDupSku && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
                                 รหัสซ้ำในคลัง
@@ -782,6 +1135,34 @@ export function TempBatchPhotoImportModal({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={
+                                draft.aiStatus === "analyzing" ||
+                                draft.aiStatus === "queued"
+                              }
+                              onClick={() =>
+                                void runQueueAiAnalyze([
+                                  {
+                                    id: draft.id,
+                                    file: draft.file,
+                                    category: draft.category || batchCategory,
+                                  },
+                                ])
+                              }
+                              className="h-7 px-2 rounded-lg bg-violet-50 hover:bg-violet-100 border border-violet-300 text-violet-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                auto_awesome
+                              </span>
+                              <span>
+                                {draft.aiStatus === "error"
+                                  ? "AI ลองใหม่"
+                                  : draft.aiStatus === "done"
+                                    ? "อ่านใหม่"
+                                    : "AI อ่านรูป"}
+                              </span>
+                            </button>
                             {draft.uploadStatus === "error" && (
                               <button
                                 type="button"
@@ -971,6 +1352,36 @@ export function TempBatchPhotoImportModal({
                           })}
                         </div>
 
+                        {/* Compact AI-extracted summary strip when collapsed */}
+                        {!draft.showExtra &&
+                          (draft.material ||
+                            draft.usageStyle ||
+                            draft.targetGender ||
+                            draft.searchTags) && (
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-on-surface-variant pt-0.5">
+                              {draft.material && (
+                                <span className="px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40">
+                                  วัสดุ: {draft.material}
+                                </span>
+                              )}
+                              {draft.usageStyle && (
+                                <span className="px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40">
+                                  {draft.usageStyle}
+                                </span>
+                              )}
+                              {draft.targetGender && (
+                                <span className="px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40">
+                                  {draft.targetGender}
+                                </span>
+                              )}
+                              {draft.searchTags && (
+                                <span className="text-[10.5px] text-on-surface-variant/85 truncate max-w-full">
+                                  แท็ก: {draft.searchTags}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                         {/* Optional Extra Details */}
                         {draft.showExtra && (
                           <div className="pt-2 border-t border-outline-variant/30 flex flex-col gap-2">
@@ -1053,6 +1464,18 @@ export function TempBatchPhotoImportModal({
                                 className="h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[11.5px] text-on-surface focus:outline-none focus:border-primary"
                               />
                             </div>
+                            <input
+                              type="text"
+                              value={draft.searchTags}
+                              maxLength={240}
+                              placeholder="คีย์เวิร์ดช่วยค้นหา เช่น ทรงกล่อง, สายโซ่, มินิมอล"
+                              onChange={(e) =>
+                                handleUpdateDraft(draft.id, {
+                                  searchTags: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/45 text-[11.5px] text-on-surface focus:outline-none focus:border-primary"
+                            />
                           </div>
                         )}
                       </div>
@@ -1069,7 +1492,9 @@ export function TempBatchPhotoImportModal({
           <span className="text-[12px] text-on-surface-variant tabular-nums">
             {drafts.length === 0
               ? `พร้อมเพิ่มสินค้าในหมวด "${batchCategory}"`
-              : `เลือกนำเข้า ${stats.selectedReady} / ${drafts.length} รายการ (หมวด ${batchCategory})`}
+              : isAnalyzingBatch
+                ? `AI กำลังอ่านรูป... (อ่านแล้ว ${stats.aiDone}/${drafts.length} รูป)`
+                : `เลือกนำเข้า ${stats.selectedReady} / ${drafts.length} รายการ (หมวด ${batchCategory})`}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -1081,7 +1506,9 @@ export function TempBatchPhotoImportModal({
             </button>
             <button
               type="button"
-              disabled={isUploadingBatch || stats.selectedReady === 0}
+              disabled={
+                isUploadingBatch || isAnalyzingBatch || stats.selectedReady === 0
+              }
               onClick={handleSaveSelected}
               className="h-10 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >

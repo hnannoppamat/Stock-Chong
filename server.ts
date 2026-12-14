@@ -7,6 +7,7 @@ import { fileURLToPath } from "url";
 import multer from "multer";
 import dotenv from "dotenv";
 import * as webpush from "web-push";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 dotenv.config();
 
@@ -154,6 +155,314 @@ async function startServer() {
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // --- Server-Side Gemini Vision: Batch Product Photo Analyzer ---
+  const BATCH_AI_RATE_WINDOW_MS = 60_000;
+  const BATCH_AI_MAX_REQ_PER_WINDOW = 60;
+  const batchAiRateBuckets = new Map<string, number[]>();
+
+  const checkBatchAiRateLimit = (uid: string): boolean => {
+    const now = Date.now();
+    const prev = batchAiRateBuckets.get(uid) || [];
+    const recent = prev.filter((ts) => now - ts < BATCH_AI_RATE_WINDOW_MS);
+    if (recent.length >= BATCH_AI_MAX_REQ_PER_WINDOW) {
+      batchAiRateBuckets.set(uid, recent);
+      return false;
+    }
+    recent.push(now);
+    batchAiRateBuckets.set(uid, recent);
+    if (batchAiRateBuckets.size > 500) {
+      for (const [key, list] of batchAiRateBuckets.entries()) {
+        if (list.every((ts) => now - ts >= BATCH_AI_RATE_WINDOW_MS)) {
+          batchAiRateBuckets.delete(key);
+        }
+      }
+    }
+    return true;
+  };
+
+  const BATCH_PHOTO_DATA_URL_REGEX =
+    /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/;
+
+  app.post("/api/products/analyze-batch-photo", async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || "").trim();
+      const idToken = authHeader.startsWith("Bearer ")
+        ? authHeader.slice(7).trim()
+        : "";
+      const verified = await verifyFirebaseIdToken(idToken);
+      if (!verified) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "UNAUTHORIZED",
+          error: "กรุณาเข้าสู่ระบบใหม่อีกครั้งก่อนใช้ AI อ่านรูป",
+        });
+        return;
+      }
+
+      if (!checkBatchAiRateLimit(verified.uid)) {
+        res.status(429).json({
+          ok: false,
+          errorCode: "RATE_LIMIT",
+          error: "ส่งคำขอ AI ถี่เกินกำหนดชั่วคราว กรุณารอสักครู่แล้วกดลองใหม่",
+        });
+        return;
+      }
+
+      const apiKey = (process.env.GEMINI_API_KEY || "")
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .trim();
+      if (!apiKey) {
+        res.status(503).json({
+          ok: false,
+          errorCode: "MISSING_API_KEY",
+          error:
+            "ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ (เพิ่มคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AIza... ใน Settings > Secrets หรือ Environment Variables เพื่อใช้ AI อ่านรูป)",
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const imageDataUrl =
+        typeof body.imageDataUrl === "string" ? body.imageDataUrl.trim() : "";
+      const match = imageDataUrl.match(BATCH_PHOTO_DATA_URL_REGEX);
+      if (!match) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "INVALID_IMAGE",
+          error: "รูปแบบไฟล์รูปภาพไม่รองรับ (รองรับ JPG, PNG, WebP)",
+        });
+        return;
+      }
+
+      const mimeType = match[1] === "image/jpg" ? "image/jpeg" : match[1];
+      const base64Data = match[2].replace(/\s+/g, "");
+      if (base64Data.length === 0 || base64Data.length > 4_500_000) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "IMAGE_TOO_LARGE",
+          error: "ขนาดรูปภาพใหญ่เกินไป กรุณาลองเลือกไฟล์ใหม่",
+        });
+        return;
+      }
+
+      const categoryHint =
+        typeof body.categoryHint === "string"
+          ? body.categoryHint.trim().slice(0, 80)
+          : "";
+      const rawCategories = Array.isArray(body.categories) ? body.categories : [];
+      const categoriesList = rawCategories
+        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+        .map((c) => c.trim().slice(0, 60))
+        .slice(0, 30);
+      const isOwner = body.role === "owner";
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const promptLines = [
+        "คุณคือผู้ช่วยจัดการสต็อกร้านกระเป๋าและแฟชั่นในไทย (ร้านจง หาดใหญ่ Dénewbagstore)",
+        "วิเคราะห์รูปภาพสินค้านี้แล้วดึงข้อมูลสำคัญเป็นภาษาไทยที่กระชับ ใช้งานได้จริงในระบบคลังสินค้า:",
+        categoryHint ? `- หมวดหมู่ที่พนักงานเลือกไว้: "${categoryHint}"` : "",
+        categoriesList.length > 0
+          ? `- หมวดหมู่ที่มีในร้าน: ${categoriesList.join(", ")}`
+          : "",
+        "กติกาสำคัญ:",
+        "1. sku: อ่านรหัสสินค้า/รหัสรุ่นที่พิมพ์อยู่บนรูป ป้ายแท็ก หรือลายน้ำ (เช่น 3085, No.551 -> 551, A128) หากไม่มีตัวเลข/รหัสบนรูปให้คืนค่าว่าง \"\" ห้ามเดารหัสเอง",
+        "2. name: ตั้งชื่อสินค้าภาษาไทยสั้นกระชับ ชัดเจน เห็นภาพสินค้า (เช่น \"กระเป๋าสะพายข้างหนัง PU ทรงกล่อง\", \"เป้ผ้าไนลอนกันน้ำ\")",
+        "3. sellPriceThb: ราคาขาย (บาท) เฉพาะเมื่อมีตัวเลขราคาขายระบุชัดบนรูป/ป้ายราคา หากไม่มีราคาบนรูปให้คืน -1 ห้ามเดาราคาเอง",
+        "4. landedCostThb: ต้นทุน (บาท) เฉพาะเมื่อมีป้ายระบุว่าเป็นราคาทุนชัดเจน มิฉะนั้นคืน -1",
+        "5. colors: รายชื่อสีกระเป๋าทั้งหมดที่มองเห็นในรูปเป็นภาษาไทยสั้นๆ (เช่น ดำ, ขาว, ครีม, เบจ, น้ำตาล, น้ำตาลเข้ม, ชมพู, แดง, เทา, เขียว, ฟ้า, กรมท่า, กากี, ม่วง, เหลือง) หากในรูปมีหลายใบหลายสีให้ระบุทุกสีที่เห็น",
+        "6. size: ถ้ามีขนาดพิมพ์บนรูปให้อ่านตามจริง (เช่น \"24×16×8 ซม.\" หรือ \"8 นิ้ว\") ถ้าไม่มีให้ประเมินสั้นๆ จากสัดส่วน (เช่น \"ใบเล็ก/มินิ\", \"ขนาดกลาง\", \"ใบใหญ่ ใส่ A4 ได้\")",
+        "7. material: วัสดุหลักที่สังเกตเห็น (เช่น หนัง PU, ผ้าไนลอน, ผ้าแคนวาส, ผ้าลูกฟูก, ผ้าร่มกันน้ำ, หนังกลับ)",
+        "8. usageStyle: รูปแบบการใช้งาน (เช่น สะพายข้าง, สะพายไหล่, ถือ/สะพายได้, เป้สะพายหลัง, คาดอก/คาดเอว, กระเป๋าสตางค์, กระเป๋าเดินทาง)",
+        "9. targetGender: เลือกหนึ่งค่าจาก ผู้หญิง, ผู้ชาย, ใช้ได้ทั้งชาย-หญิง, เด็ก",
+        "10. searchTags: คีย์เวิร์ดภาษาไทย 4-8 คำคั่นด้วยลูกน้ำ ช่วยค้นหาในคลัง (เช่น ทรงกล่อง, สายโซ่, ซิปบน, มินิมอล, ไปทำงาน)",
+      ].filter(Boolean);
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          sku: { type: Type.STRING },
+          name: { type: Type.STRING },
+          sellPriceThb: { type: Type.NUMBER },
+          landedCostThb: { type: Type.NUMBER },
+          colors: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          size: { type: Type.STRING },
+          material: { type: Type.STRING },
+          usageStyle: { type: Type.STRING },
+          targetGender: { type: Type.STRING },
+          searchTags: { type: Type.STRING },
+        },
+        required: [
+          "sku",
+          "name",
+          "sellPriceThb",
+          "landedCostThb",
+          "colors",
+          "size",
+          "material",
+          "usageStyle",
+          "targetGender",
+          "searchTags",
+        ],
+      };
+
+      const runGeminiCall = async () => {
+        return await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Data,
+                },
+              },
+              {
+                text: promptLines.join("\n"),
+              },
+            ],
+          },
+          config: {
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+            responseMimeType: "application/json",
+            responseSchema,
+          },
+        });
+      };
+
+      let response;
+      try {
+        response = await runGeminiCall();
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const status =
+          typeof (firstErr as { status?: unknown })?.status === "number"
+            ? (firstErr as { status: number }).status
+            : 0;
+        const isTransient =
+          status >= 500 ||
+          /timeout|ETIMEDOUT|ECONNRESET|UNAVAILABLE|503|502|500/i.test(msg);
+        if (!isTransient) throw firstErr;
+        await new Promise((r) => setTimeout(r, 600));
+        response = await runGeminiCall();
+      }
+
+      const rawText = (response.text || "").trim();
+      if (!rawText) {
+        res.status(502).json({
+          ok: false,
+          errorCode: "EMPTY_RESPONSE",
+          error: "AI ไม่ส่งผลลัพธ์กลับมา กรุณากดลองใหม่อีกครั้ง",
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const cleanStr = (v: unknown, maxLen: number): string =>
+        typeof v === "string" ? v.trim().slice(0, maxLen) : "";
+      const cleanPrice = (v: unknown): number | null => {
+        const n = typeof v === "number" ? v : Number(v);
+        if (!Number.isFinite(n) || n <= 0 || n > 1_000_000) return null;
+        return Math.round(n * 100) / 100;
+      };
+
+      const rawColors = Array.isArray(parsed.colors) ? parsed.colors : [];
+      const colors = Array.from(
+        new Set(
+          rawColors
+            .filter((c): c is string => typeof c === "string")
+            .map((c) => c.trim().replace(/^สี/, "").trim().slice(0, 32))
+            .filter(Boolean)
+        )
+      ).slice(0, 10);
+
+      const rawSku = cleanStr(parsed.sku, 64)
+        .replace(/^(no\.?|sku[:\s-]*|#)/i, "")
+        .trim();
+
+      res.json({
+        ok: true,
+        data: {
+          sku: rawSku,
+          name: cleanStr(parsed.name, 140),
+          sellPriceThb: cleanPrice(parsed.sellPriceThb),
+          landedCostThb: isOwner ? cleanPrice(parsed.landedCostThb) : null,
+          colors,
+          size: cleanStr(parsed.size, 100),
+          material: cleanStr(parsed.material, 100),
+          usageStyle: cleanStr(parsed.usageStyle, 100),
+          targetGender: cleanStr(parsed.targetGender, 60),
+          searchTags: cleanStr(parsed.searchTags, 240),
+        },
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const errStatus =
+        typeof (err as { status?: unknown })?.status === "number"
+          ? (err as { status: number }).status
+          : 0;
+
+      if (
+        errStatus === 429 ||
+        /RESOURCE_EXHAUSTED|quota|429/i.test(errMsg)
+      ) {
+        console.warn("[analyze-batch-photo] Gemini rate limited (429)");
+        res.status(429).json({
+          ok: false,
+          errorCode: "RATE_LIMIT",
+          error:
+            "ใช้งาน AI เกินโควต้าชั่วคราว กรุณารอสักครู่แล้วกดลองใหม่ หรือคีย์ข้อมูลเองได้ทันที",
+        });
+        return;
+      }
+      if (
+        errStatus === 401 ||
+        errStatus === 403 ||
+        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(
+          errMsg
+        )
+      ) {
+        console.warn("[analyze-batch-photo] Invalid or unauthorized GEMINI_API_KEY");
+        res.status(503).json({
+          ok: false,
+          errorCode: "INVALID_API_KEY",
+          error:
+            "GEMINI_API_KEY ไม่ถูกต้อง กรุณาเปลี่ยนเป็นคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AIza... ใน Settings > Secrets (หรือ Environment Variables)",
+        });
+        return;
+      }
+      if (/timeout|ETIMEDOUT|AbortError/i.test(errMsg)) {
+        console.warn("[analyze-batch-photo] Gemini request timed out");
+        res.status(504).json({
+          ok: false,
+          errorCode: "TIMEOUT",
+          error: "AI ใช้เวลาอ่านรูปนานเกินไป กรุณากดลองใหม่อีกครั้ง",
+        });
+        return;
+      }
+
+      console.error("[analyze-batch-photo] Unexpected Gemini error:", errStatus);
+      res.status(502).json({
+        ok: false,
+        errorCode: "AI_ERROR",
+        error: "AI อ่านรูปไม่สำเร็จชั่วคราว กรุณากดลองใหม่หรือคีย์ข้อมูลเอง",
+      });
+    }
   });
 
   // --- Photo Upload API (Online-ready: local server storage + optional ImgBB CDN relay) ---
