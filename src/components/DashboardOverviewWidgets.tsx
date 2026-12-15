@@ -20,7 +20,6 @@ interface DashboardOverviewWidgetsProps {
   onOpenPaymentQr: (order: Order) => void;
   onOpenShareOrder: (order: Order) => void;
   onQuickCreateOrder: () => void;
-  onFilterLowStockInInventory: () => void;
   onDeleteOrder: (orderId: string) => void;
   onDeleteProduct: (productId: string) => void;
 }
@@ -175,7 +174,6 @@ export function DashboardOverviewWidgets({
   onOpenPaymentQr,
   onOpenShareOrder,
   onQuickCreateOrder,
-  onFilterLowStockInInventory,
   onDeleteOrder,
   onDeleteProduct,
 }: DashboardOverviewWidgetsProps) {

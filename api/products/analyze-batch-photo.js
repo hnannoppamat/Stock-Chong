@@ -254,7 +254,7 @@ export default async function handler(req, res) {
         ok: false,
         errorCode: "MISSING_API_KEY",
         error:
-          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ (เพิ่มคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AIza... ใน Environment Variables ของ Vercel แล้วกด Redeploy)",
+          "ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ (เพิ่มคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AQ. หรือ AIza ใน Environment Variables ของ Vercel แล้วกด Redeploy)",
       });
       return;
     }
@@ -467,7 +467,7 @@ export default async function handler(req, res) {
         ok: false,
         errorCode: "INVALID_API_KEY",
         error:
-          "GEMINI_API_KEY ไม่ถูกต้อง กรุณาใช้คีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AIza... ใน Environment Variables ของ Vercel แล้ว Redeploy",
+          "GEMINI_API_KEY ไม่ถูกต้อง กรุณาใช้คีย์จาก Google AI Studio (ขึ้นต้นด้วย AQ. หรือ AIza) ใน Environment Variables ของ Vercel แล้ว Redeploy",
       });
       return;
     }

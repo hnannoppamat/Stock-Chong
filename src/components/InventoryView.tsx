@@ -66,7 +66,6 @@ interface InventoryViewProps {
   onSyncNow: () => void;
   onNotify?: (msg: string, icon?: string) => void;
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
-  onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
   onOpenStockHistory?: () => void;
   stockInCount?: number;
   onOpenAddProduct: () => void;
@@ -122,7 +121,6 @@ export const InventoryView = memo(function InventoryView({
   onSyncNow,
   onNotify,
   onQuickCreateOrderForProduct,
-  onOpenStockIn,
   onOpenStockHistory,
   stockInCount = 0,
   onOpenAddProduct,

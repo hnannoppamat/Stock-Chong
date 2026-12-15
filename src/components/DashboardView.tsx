@@ -27,7 +27,6 @@ interface DashboardViewProps {
   onQuickCreateOrderForProduct: (product: ProductItem) => void;
   onNavigateInventory: (filter?: "all" | "low") => void;
   onNavigateOrdersWithTab: (tab: OrderStatus) => void;
-  onOpenStockIn?: (mode?: "single" | "quick_paste") => void;
   onSelectProductForEdit: (product: ProductItem) => void;
   onConfirmPack: (orderId: string) => void;
   onMarkReadyToShip: (orderId: string) => void;
@@ -410,7 +409,6 @@ export const DashboardView = memo(function DashboardView({
         onOpenPaymentQr={onOpenPaymentQr}
         onOpenShareOrder={onOpenShareOrder}
         onQuickCreateOrder={onQuickCreateOrder}
-        onFilterLowStockInInventory={() => onNavigateInventory("low")}
         onDeleteOrder={onDeleteOrder}
         onDeleteProduct={onDeleteProduct}
       />

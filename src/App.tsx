@@ -2049,8 +2049,7 @@ function DenewStockApp() {
   const pushNotification = (
     title: string,
     detail: string,
-    type: AppNotification["type"],
-    emitLive = true
+    type: AppNotification["type"]
   ): AppNotification => {
     const noti: AppNotification = {
       id: makeId("noti"),
@@ -2482,8 +2481,6 @@ function DenewStockApp() {
     if (missingCategories.length > 0) {
       const nextCategories = [...categories, ...missingCategories].slice(0, 40);
       setCategories(nextCategories);
-      missingCategories.forEach((categoryName) => {
-      });
       if (cloudUser) {
         runCloudWrite(
           updateWorkspaceSettings(cloudUser.uid, { categories: nextCategories })
@@ -3319,8 +3316,7 @@ function DenewStockApp() {
     pushNotification(
       "คำขออนุญาตแก้ไขสต็อก",
       notiDetail,
-      "approval",
-      false
+      "approval"
     );
     if (cloudUser) {
       runCloudWrite(
@@ -4360,8 +4356,7 @@ function DenewStockApp() {
       pushNotification(
         `ออเดอร์ใหม่จากลิงก์ลูกค้า #${newOrder.id}`,
         `${newOrder.customerName} · ฿${newOrder.totalThb.toLocaleString()} (${orderItems.length} รายการ)`,
-        "order",
-        false
+        "order"
       );
 
       runCloudWrite(createOrderDoc(uid, newOrder));
@@ -5156,8 +5151,7 @@ function DenewStockApp() {
     pushNotification(
       `ออเดอร์รอจัดส่ง #${orderId}`,
       `${order.customerName} · ฿${order.totalThb.toLocaleString()} แพ็คเสร็จพร้อมจัดส่งแล้ว`,
-      "order",
-      false
+      "order"
     );
     if (cloudUser) {
       runCloudWrite(
@@ -5360,8 +5354,7 @@ function DenewStockApp() {
       `${customerName} · ฿${totalThb.toLocaleString()}${
         cleanCreatedBy ? ` · สร้างโดย ${cleanCreatedBy}` : ""
       }`,
-      "order",
-      false
+      "order"
     );
 
     if (cloudUser) {
@@ -5894,7 +5887,6 @@ function DenewStockApp() {
               setActiveOrderTab(tab);
               handleTabChange("orders");
             }}
-            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onSelectProductForEdit={(prod) => setEditingProduct(prod)}
             onConfirmPack={handleConfirmPack}
             onMarkReadyToShip={handleMarkReadyToShip}
@@ -5925,7 +5917,6 @@ function DenewStockApp() {
             onSyncNow={handleSyncNow}
             onNotify={showToast}
             onQuickCreateOrderForProduct={handleQuickCreateOrderForProduct}
-            onOpenStockIn={(mode) => setStockInModalMode(mode || "single")}
             onOpenStockHistory={() => handleTabChange("stock-history")}
             stockInCount={stockInRecords.length}
             onOpenAddProduct={() => setShowAddProductModal(true)}

@@ -4,7 +4,6 @@ import crypto from "crypto";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
-import multer from "multer";
 import dotenv from "dotenv";
 import * as webpush from "web-push";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -219,7 +218,7 @@ async function startServer() {
           ok: false,
           errorCode: "MISSING_API_KEY",
           error:
-            "ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ (เพิ่มคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AIza... ใน Settings > Secrets หรือ Environment Variables เพื่อใช้ AI อ่านรูป)",
+            "ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ (เพิ่มคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AQ. หรือ AIza ใน Settings > Secrets หรือ Environment Variables เพื่อใช้ AI อ่านรูป)",
         });
         return;
       }
@@ -442,7 +441,7 @@ async function startServer() {
           ok: false,
           errorCode: "INVALID_API_KEY",
           error:
-            "GEMINI_API_KEY ไม่ถูกต้อง กรุณาเปลี่ยนเป็นคีย์จาก Google AI Studio ที่ขึ้นต้นด้วย AIza... ใน Settings > Secrets (หรือ Environment Variables)",
+            "GEMINI_API_KEY ไม่ถูกต้อง กรุณาเปลี่ยนเป็นคีย์จาก Google AI Studio (ขึ้นต้นด้วย AQ. หรือ AIza) ใน Settings > Secrets (หรือ Environment Variables)",
         });
         return;
       }
@@ -465,37 +464,20 @@ async function startServer() {
     }
   });
 
-  // --- Photo Upload API (Online-ready: local server storage + optional ImgBB CDN relay) ---
+  // --- Legacy Local Photo Reader (kept read-only so existing /api/photos/* links still render) ---
   const UPLOADS_DIR = path.resolve(__dirname, "uploads");
   await fs.mkdir(UPLOADS_DIR, { recursive: true });
 
   const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB
   const PHOTO_FILENAME_REGEX = /^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)$/;
-  const ALLOWED_FOLDERS = new Set([
-    "products",
-    "colors",
-    "delivery",
-    "receipts",
-    "general",
-  ]);
-
-  const uploadMiddleware = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-      fileSize: MAX_PHOTO_BYTES,
-      files: 1,
-    },
-  });
 
   function detectImageMagicBytes(
     buf: Buffer
   ): { ext: "jpg" | "png" | "webp" | "gif"; mimeType: string } | null {
     if (buf.length < 12) return null;
-    // JPEG: FF D8 FF
     if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
       return { ext: "jpg", mimeType: "image/jpeg" };
     }
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
     if (
       buf[0] === 0x89 &&
       buf[1] === 0x50 &&
@@ -508,14 +490,12 @@ async function startServer() {
     ) {
       return { ext: "png", mimeType: "image/png" };
     }
-    // WEBP: RIFF....WEBP
     if (
       buf.subarray(0, 4).toString("ascii") === "RIFF" &&
       buf.subarray(8, 12).toString("ascii") === "WEBP"
     ) {
       return { ext: "webp", mimeType: "image/webp" };
     }
-    // GIF: GIF87a or GIF89a
     const gifHeader = buf.subarray(0, 6).toString("ascii");
     if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
       return { ext: "gif", mimeType: "image/gif" };
@@ -546,149 +526,6 @@ async function startServer() {
     }
   }
 
-  const handlePhotoUpload: express.RequestHandler = async (req, res) => {
-    try {
-      const filesMap = req.files as
-        | Record<string, Express.Multer.File[]>
-        | undefined;
-      const uploadedFile = filesMap?.photo?.[0] || filesMap?.file?.[0];
-
-      let rawBuffer: Buffer | null = null;
-      let folder = "general";
-
-      if (uploadedFile && uploadedFile.buffer?.length) {
-        rawBuffer = uploadedFile.buffer;
-        if (
-          typeof req.body?.folder === "string" &&
-          ALLOWED_FOLDERS.has(req.body.folder)
-        ) {
-          folder = req.body.folder;
-        }
-      } else if (req.body && typeof req.body === "object") {
-        const body = req.body as {
-          dataUrl?: unknown;
-          image?: unknown;
-          folder?: unknown;
-        };
-        if (typeof body.folder === "string" && ALLOWED_FOLDERS.has(body.folder)) {
-          folder = body.folder;
-        }
-        const rawStr =
-          typeof body.dataUrl === "string"
-            ? body.dataUrl
-            : typeof body.image === "string"
-              ? body.image
-              : "";
-        if (rawStr) {
-          const base64Part = rawStr.includes(",")
-            ? rawStr.split(",")[1] || ""
-            : rawStr;
-          rawBuffer = Buffer.from(base64Part, "base64");
-        }
-      }
-
-      if (!rawBuffer || rawBuffer.length === 0) {
-        res.status(400).json({ error: "กรุณาเลือกรูปภาพที่ต้องการอัปโหลด" });
-        return;
-      }
-
-      if (rawBuffer.length > MAX_PHOTO_BYTES) {
-        res.status(413).json({ error: "ขนาดไฟล์รูปภาพต้องไม่เกิน 5 MB" });
-        return;
-      }
-
-      const detected = detectImageMagicBytes(rawBuffer);
-      if (!detected) {
-        res.status(400).json({
-          error: "รองรับเฉพาะไฟล์รูปภาพ JPG, PNG, WebP หรือ GIF เท่านั้น",
-        });
-        return;
-      }
-
-      const id = `${folder}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
-      const filename = `${id}.${detected.ext}`;
-
-      const targetPath = resolveSafePhotoPath(filename);
-      if (!targetPath) {
-        res.status(400).json({ error: "ชื่อไฟล์ไม่ถูกต้อง" });
-        return;
-      }
-
-      await fs.writeFile(targetPath, rawBuffer);
-      const relativeUrl = `/api/photos/${filename}`;
-      const appBaseUrl = process.env.APP_URL?.trim().replace(/\/$/, "");
-      const absoluteUrl = appBaseUrl ? `${appBaseUrl}${relativeUrl}` : relativeUrl;
-
-      res.status(201).json({
-        ok: true,
-        id,
-        filename,
-        url: relativeUrl,
-        absoluteUrl,
-        mimeType: detected.mimeType,
-        size: rawBuffer.length,
-        storage: "server_storage",
-      });
-    } catch (error) {
-      console.error("Photo upload error:", error);
-      res.status(500).json({ error: "เกิดข้อผิดพลาดในการอัปโหลดรูปภาพ" });
-    }
-  };
-
-  const photoUploadFields = uploadMiddleware.fields([
-    { name: "photo", maxCount: 1 },
-    { name: "file", maxCount: 1 },
-  ]);
-
-  const handleMulterOrNext: express.RequestHandler = (req, res, next) => {
-    const contentType = req.headers["content-type"] || "";
-    if (contentType.includes("multipart/form-data")) {
-      photoUploadFields(req, res, (err) => {
-        if (err) {
-          const message =
-            err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE"
-              ? "ขนาดไฟล์รูปภาพต้องไม่เกิน 5 MB"
-              : "รูปแบบไฟล์อัปโหลดไม่ถูกต้อง";
-          res.status(400).json({ error: message });
-          return;
-        }
-        next();
-      });
-    } else {
-      next();
-    }
-  };
-
-  const requireAuthenticatedPhotoAdmin: express.RequestHandler = async (
-    req,
-    res,
-    next
-  ) => {
-    const authHeader = req.header("authorization") || "";
-    const idToken = authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    const verified = await verifyFirebaseIdToken(idToken);
-    if (!verified) {
-      res.status(401).json({ error: "กรุณาเข้าสู่ระบบร้านค้าก่อนจัดการรูปภาพ" });
-      return;
-    }
-    next();
-  };
-
-  app.post(
-    "/api/upload-photo",
-    requireAuthenticatedPhotoAdmin,
-    handleMulterOrNext,
-    handlePhotoUpload
-  );
-  app.post(
-    "/api/photos/upload",
-    requireAuthenticatedPhotoAdmin,
-    handleMulterOrNext,
-    handlePhotoUpload
-  );
-
   app.get("/api/photos/:filename", async (req, res) => {
     const safePath = resolveSafePhotoPath(req.params.filename || "");
     if (!safePath) {
@@ -707,24 +544,6 @@ async function startServer() {
       res.status(404).json({ error: "ไม่พบรูปภาพที่ต้องการ" });
     }
   });
-
-  app.delete(
-    "/api/photos/:filename",
-    requireAuthenticatedPhotoAdmin,
-    async (req, res) => {
-      const safePath = resolveSafePhotoPath(req.params.filename || "");
-      if (!safePath) {
-        res.status(400).json({ error: "รหัสรูปภาพไม่ถูกต้อง" });
-        return;
-      }
-      try {
-        await fs.unlink(safePath);
-        res.json({ ok: true });
-      } catch {
-        res.status(404).json({ error: "ไม่พบรูปภาพที่ต้องการลบ" });
-      }
-    }
-  );
 
   // --- Same-Origin Image Proxy (Hardened allowlist + LRU cache for reliable iPad/iOS Safari loading) ---
   const ALLOWED_PROXY_IMAGE_HOSTS = new Set([
