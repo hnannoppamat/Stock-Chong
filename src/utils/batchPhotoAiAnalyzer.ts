@@ -37,10 +37,10 @@ export async function analyzeBatchProductPhoto(
       };
     }
 
-    const imageDataUrl = await compressPhotoToDataUrl(file, 960, 0.78);
+    const imageDataUrl = await compressPhotoToDataUrl(file, 720, 0.72);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
 
     try {
       const res = await fetch("/api/products/analyze-batch-photo", {
@@ -65,6 +65,13 @@ export async function analyzeBatchProductPhoto(
             ok: false,
             errorCode: "IMAGE_TOO_LARGE",
             error: "ไฟล์รูปภาพใหญ่เกินกว่าที่เซิร์ฟเวอร์รองรับ กรุณาลองเลือกรูปขนาดเล็กลง",
+          };
+        }
+        if (res.status === 504) {
+          return {
+            ok: false,
+            errorCode: "TIMEOUT",
+            error: "เซิร์ฟเวอร์ใช้เวลาอ่านรูปนานเกินไป กรุณากดลองใหม่อีกครั้ง",
           };
         }
         if (res.status >= 500) {

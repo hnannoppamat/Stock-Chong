@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 const SAFE_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const FIREBASE_CERTS_URL =
@@ -245,7 +245,11 @@ export default async function handler(req, res) {
       return;
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || "")
+    const apiKey = (
+      process.env.GEMINI_PHOTO_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      ""
+    )
       .trim()
       .replace(/^["']|["']$/g, "")
       .trim();
@@ -297,48 +301,48 @@ export default async function handler(req, res) {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: 45_000,
         headers: {
           "User-Agent": "aistudio-build",
         },
       },
     });
 
+    const systemInstruction =
+      "คุณคือผู้ช่วยจัดการสต็อกร้านกระเป๋าและแฟชั่นในไทย (ร้านจง หาดใหญ่ Dénewbagstore) อ่านรูปสินค้าแล้วตอบเป็น JSON ภาษาไทยสั้นกระชับตาม schema เท่านั้น ห้ามเดารหัสสินค้าหรือราคาหากไม่เห็นบนรูป";
+
     const promptLines = [
-      "คุณคือผู้ช่วยจัดการสต็อกร้านกระเป๋าและแฟชั่นในไทย (ร้านจง หาดใหญ่ Dénewbagstore)",
-      "วิเคราะห์รูปภาพสินค้านี้แล้วดึงข้อมูลสำคัญเป็นภาษาไทยที่กระชับ ใช้งานได้จริงในระบบคลังสินค้า:",
-      categoryHint ? `- หมวดหมู่ที่พนักงานเลือกไว้: "${categoryHint}"` : "",
-      categoriesList.length > 0
-        ? `- หมวดหมู่ที่มีในร้าน: ${categoriesList.join(", ")}`
-        : "",
-      "กติกาสำคัญ:",
-      '1. sku: อ่านรหัสสินค้า/รหัสรุ่นที่พิมพ์อยู่บนรูป ป้ายแท็ก หรือลายน้ำ (เช่น 3085, No.551 -> 551, A128) หากไม่มีตัวเลข/รหัสบนรูปให้คืนค่าว่าง "" ห้ามเดารหัสเอง',
-      '2. name: ตั้งชื่อสินค้าภาษาไทยสั้นกระชับ ชัดเจน เห็นภาพสินค้า (เช่น "กระเป๋าสะพายข้างหนัง PU ทรงกล่อง", "เป้ผ้าไนลอนกันน้ำ")',
-      "3. sellPriceThb: ราคาขาย (บาท) เฉพาะเมื่อมีตัวเลขราคาขายระบุชัดบนรูป/ป้ายราคา หากไม่มีราคาบนรูปให้คืน -1 ห้ามเดาราคาเอง",
-      "4. landedCostThb: ต้นทุน (บาท) เฉพาะเมื่อมีป้ายระบุว่าเป็นราคาทุนชัดเจน มิฉะนั้นคืน -1",
-      "5. colors: รายชื่อสีกระเป๋าทั้งหมดที่มองเห็นในรูปเป็นภาษาไทยสั้นๆ (เช่น ดำ, ขาว, ครีม, เบจ, น้ำตาล, น้ำตาลเข้ม, ชมพู, แดง, เทา, เขียว, ฟ้า, กรมท่า, กากี, ม่วง, เหลือง) หากในรูปมีหลายใบหลายสีให้ระบุทุกสีที่เห็น",
-      '6. size: ถ้ามีขนาดพิมพ์บนรูปให้อ่านตามจริง (เช่น "24×16×8 ซม." หรือ "8 นิ้ว") ถ้าไม่มีให้ประเมินสั้นๆ จากสัดส่วน (เช่น "ใบเล็ก/มินิ", "ขนาดกลาง", "ใบใหญ่ ใส่ A4 ได้")',
-      "7. material: วัสดุหลักที่สังเกตเห็น (เช่น หนัง PU, ผ้าไนลอน, ผ้าแคนวาส, ผ้าลูกฟูก, ผ้าร่มกันน้ำ, หนังกลับ)",
-      "8. usageStyle: รูปแบบการใช้งาน (เช่น สะพายข้าง, สะพายไหล่, ถือ/สะพายได้, เป้สะพายหลัง, คาดอก/คาดเอว, กระเป๋าสตางค์, กระเป๋าเดินทาง)",
-      "9. targetGender: เลือกหนึ่งค่าจาก ผู้หญิง, ผู้ชาย, ใช้ได้ทั้งชาย-หญิง, เด็ก",
-      "10. searchTags: คีย์เวิร์ดภาษาไทย 4-8 คำคั่นด้วยลูกน้ำ ช่วยค้นหาในคลัง (เช่น ทรงกล่อง, สายโซ่, ซิปบน, มินิมอล, ไปทำงาน)",
+      "ดึงข้อมูลสินค้าจากรูปนี้:",
+      categoryHint ? `หมวดที่เลือกไว้: ${categoryHint}` : "",
+      categoriesList.length > 0 ? `หมวดในร้าน: ${categoriesList.join(", ")}` : "",
+      '1. sku: รหัสสินค้าบนรูป/ป้าย (เช่น 3085, A128) ไม่มีคืน ""',
+      '2. name: ชื่อสินค้าภาษาไทยสั้นชัด (เช่น "กระเป๋าสะพายข้างหนัง PU ทรงกล่อง")',
+      "3. sellPriceThb: ราคาขาย (บาท) เฉพาะที่มีบนรูป ไม่มีคืน -1",
+      "4. landedCostThb: ราคาทุน (บาท) เฉพาะที่ระบุชัดว่าทุน ไม่มีคืน -1",
+      "5. colors: สีกระเป๋าทุกสีที่เห็นในรูป (ภาษาไทยสั้นๆ เช่น ดำ, ครีม, น้ำตาล)",
+      '6. size: ขนาดที่พิมพ์บนรูป หรือประเมินสั้นๆ (ใบเล็ก/มินิ, ขนาดกลาง, ใบใหญ่ ใส่ A4 ได้)',
+      "7. material: วัสดุหลัก (เช่น หนัง PU, ผ้าไนลอน, ผ้าแคนวาส, ผ้าร่มกันน้ำ)",
+      "8. usageStyle: รูปแบบใช้ (เช่น สะพายข้าง, สะพายไหล่, ถือ/สะพายได้, เป้สะพายหลัง, คาดอก)",
+      "9. targetGender: เลือกหนึ่งค่า (ผู้หญิง, ผู้ชาย, ใช้ได้ทั้งชาย-หญิง, เด็ก)",
+      "10. searchTags: คีย์เวิร์ดไทย 4-6 คำคั่นด้วยลูกน้ำ",
     ].filter(Boolean);
 
     const responseSchema = {
-      type: Type.OBJECT,
+      type: "object",
       properties: {
-        sku: { type: Type.STRING },
-        name: { type: Type.STRING },
-        sellPriceThb: { type: Type.NUMBER },
-        landedCostThb: { type: Type.NUMBER },
+        sku: { type: "string" },
+        name: { type: "string" },
+        sellPriceThb: { type: "number" },
+        landedCostThb: { type: "number" },
         colors: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
+          type: "array",
+          items: { type: "string" },
         },
-        size: { type: Type.STRING },
-        material: { type: Type.STRING },
-        usageStyle: { type: Type.STRING },
-        targetGender: { type: Type.STRING },
-        searchTags: { type: Type.STRING },
+        size: { type: "string" },
+        material: { type: "string" },
+        usageStyle: { type: "string" },
+        targetGender: { type: "string" },
+        searchTags: { type: "string" },
       },
       required: [
         "sku",
@@ -355,47 +359,50 @@ export default async function handler(req, res) {
     };
 
     const runGeminiCall = async () => {
-      return await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: base64Data,
-              },
-            },
-            {
-              text: promptLines.join("\n"),
-            },
-          ],
-        },
-        config: {
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+      return await ai.interactions.create({
+        model: "gemini-3.5-flash-lite",
+        system_instruction: systemInstruction,
+        input: [
+          {
+            type: "image",
+            mime_type: mimeType,
+            data: base64Data,
           },
-          responseMimeType: "application/json",
-          responseSchema,
+          {
+            type: "text",
+            text: promptLines.join("\n"),
+          },
+        ],
+        generation_config: {
+          thinking_level: "minimal",
         },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: responseSchema,
+        },
+        store: false,
       });
     };
 
-    let response;
+    const startedAt = Date.now();
+    let interaction;
     try {
-      response = await runGeminiCall();
+      interaction = await runGeminiCall();
     } catch (firstErr) {
+      const elapsedMs = Date.now() - startedAt;
       const msg =
         firstErr instanceof Error ? firstErr.message : String(firstErr);
       const status = typeof firstErr?.status === "number" ? firstErr.status : 0;
-      const isTransient =
-        status >= 500 ||
-        /timeout|ETIMEDOUT|ECONNRESET|UNAVAILABLE|503|502|500/i.test(msg);
-      if (!isTransient) throw firstErr;
-      await new Promise((r) => setTimeout(r, 600));
-      response = await runGeminiCall();
+      const isFastTransient =
+        elapsedMs < 15_000 &&
+        (status >= 500 || /ECONNRESET|UNAVAILABLE|503|502|500/i.test(msg));
+      if (!isFastTransient) throw firstErr;
+      await new Promise((r) => setTimeout(r, 500));
+      interaction = await runGeminiCall();
     }
 
-    const rawText = (response.text || "").trim();
+    const rawText = (interaction.output_text || "").trim();
     if (!rawText) {
       sendJson(res, 502, {
         ok: false,
@@ -467,7 +474,7 @@ export default async function handler(req, res) {
         ok: false,
         errorCode: "INVALID_API_KEY",
         error:
-          "GEMINI_API_KEY ไม่ถูกต้อง กรุณาใช้คีย์จาก Google AI Studio (ขึ้นต้นด้วย AQ. หรือ AIza) ใน Environment Variables ของ Vercel แล้ว Redeploy",
+          "คีย์ Gemini ไม่ถูกต้อง กรุณาใช้คีย์ AQ. จาก Google AI Studio ใน GEMINI_API_KEY (หรือ GEMINI_PHOTO_API_KEY) ใน Environment Variables ของ Vercel แล้ว Redeploy",
       });
       return;
     }
