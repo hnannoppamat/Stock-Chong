@@ -161,7 +161,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
-          "description": "Product category."
+          "description": "Primary product category."
+        },
+        "extraCategories": {
+          "type": "array",
+          "description": "Optional bounded list of additional secondary product category names (max 5, each 1-80 chars) for products belonging to multiple categories."
         },
         "stock": {
           "type": "number",

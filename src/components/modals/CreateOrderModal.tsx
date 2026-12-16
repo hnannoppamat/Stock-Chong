@@ -192,6 +192,7 @@ export function CreateOrderModal({
         p.name,
         p.sku,
         p.category,
+        ...(p.extraCategories ?? []),
         p.size,
         p.material,
         p.usageStyle,

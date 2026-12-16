@@ -3,6 +3,10 @@ import { ProductColorVariant, ProductItem, RoleMode } from "../../types";
 import { uploadPhoto, type PhotoUploadStage } from "../../utils/image";
 import { generateProductSearchTagsFromPhoto } from "../../utils/productAutoTags";
 import { parseQuickProductTextLocal } from "../../utils/quickProductParser";
+import {
+  MAX_EXTRA_CATEGORIES,
+  sanitizeExtraCategories,
+} from "../../utils/productCategories";
 import { ResilientImage } from "../ResilientImage";
 import { DuplicateSkuPickerModal } from "./DuplicateSkuPickerModal";
 import {
@@ -67,6 +71,8 @@ export function AddProductModal({
   const [name, setName] = useState("");
   const [sku, setSku] = useState("");
   const [category, setCategory] = useState(categories[0] || "กระเป๋าสะพายข้าง");
+  const [extraCategories, setExtraCategories] = useState<string[]>([]);
+  const [showExtraCategoryPicker, setShowExtraCategoryPicker] = useState(false);
   const [showInlineAddCat, setShowInlineAddCat] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryError, setNewCategoryError] = useState("");
@@ -158,6 +164,26 @@ export function AddProductModal({
     }
   };
 
+  const handlePrimaryCategoryChange = (nextCategory: string) => {
+    setCategory(nextCategory);
+    setExtraCategories((prev) => sanitizeExtraCategories(nextCategory, prev));
+  };
+
+  const handleToggleExtraCategory = (targetCategory: string) => {
+    setExtraCategories((prev) => {
+      const exists = prev.some(
+        (c) => c.toLowerCase() === targetCategory.toLowerCase()
+      );
+      if (exists) {
+        return prev.filter(
+          (c) => c.toLowerCase() !== targetCategory.toLowerCase()
+        );
+      }
+      if (prev.length >= MAX_EXTRA_CATEGORIES) return prev;
+      return sanitizeExtraCategories(category, [...prev, targetCategory]);
+    });
+  };
+
   const handleAddInlineCategory = () => {
     const trimmed = newCategoryName.trim();
     if (!trimmed) {
@@ -165,14 +191,14 @@ export function AddProductModal({
       return;
     }
     if (categories.includes(trimmed)) {
-      setCategory(trimmed);
+      handlePrimaryCategoryChange(trimmed);
       setNewCategoryName("");
       setNewCategoryError("");
       setShowInlineAddCat(false);
       return;
     }
     onAddCategory(trimmed);
-    setCategory(trimmed);
+    handlePrimaryCategoryChange(trimmed);
     setNewCategoryName("");
     setNewCategoryError("");
     setShowInlineAddCat(false);
@@ -306,10 +332,10 @@ export function AddProductModal({
         (cat) => cat.trim().toLowerCase() === p.category.trim().toLowerCase()
       );
       if (matchedExisting) {
-        setCategory(matchedExisting);
+        handlePrimaryCategoryChange(matchedExisting);
       } else {
         onAddCategory(p.category.trim());
-        setCategory(p.category.trim());
+        handlePrimaryCategoryChange(p.category.trim());
       }
       filledFields.push("หมวดหมู่");
     }
@@ -409,11 +435,17 @@ export function AddProductModal({
     const cleanMaterial = material.trim().slice(0, 100);
     const cleanUsageStyle = usageStyle.trim().slice(0, 100);
     const cleanTargetGender = targetGender.trim().slice(0, 60);
+    const cleanExtraCategories = sanitizeExtraCategories(
+      category,
+      extraCategories
+    );
     return {
       name: resolvedName,
       sku: resolvedSku,
       origin: "cn" as const,
       category,
+      extraCategories:
+        cleanExtraCategories.length > 0 ? cleanExtraCategories : undefined,
       stock: finalStock,
       lowThreshold: Math.max(1, parseInt(lowThreshold, 10) || 10),
       landedCostThb:
@@ -963,7 +995,7 @@ export function AddProductModal({
               </div>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => handlePrimaryCategoryChange(e.target.value)}
                 className="w-full h-11 px-3 rounded-lg bg-surface-container-low border border-outline-variant/40 text-[14px] text-on-surface focus:outline-none focus:border-primary"
               >
                 {categories.map((cat) => (
@@ -972,6 +1004,92 @@ export function AddProductModal({
                   </option>
                 ))}
               </select>
+
+              {/* Optional Secondary Categories (only when a product belongs to >1 category) */}
+              {categories.length > 1 && (
+                <div className="mt-2 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {extraCategories.map((extraCat) => (
+                        <span
+                          key={extraCat}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary-container/75 text-on-secondary-container text-[11px] font-semibold"
+                        >
+                          <span>+ {extraCat}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleExtraCategory(extraCat)}
+                            aria-label={`ลบหมวดหมู่รอง ${extraCat}`}
+                            className="w-4 h-4 rounded-full hover:bg-black/10 flex items-center justify-center cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">
+                              close
+                            </span>
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShowExtraCategoryPicker((prev) => !prev)
+                      }
+                      className="text-[11px] font-semibold text-on-surface-variant hover:text-primary inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">
+                        {showExtraCategoryPicker ? "expand_less" : "library_add"}
+                      </span>
+                      <span>
+                        {showExtraCategoryPicker
+                          ? "ซ่อนตัวเลือกหมวดรอง"
+                          : extraCategories.length > 0
+                            ? "ปรับหมวดหมู่รอง"
+                            : "+ เพิ่มหมวดหมู่รอง (ไม่บังคับ)"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {showExtraCategoryPicker && (
+                    <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/45 flex flex-col gap-1.5">
+                      <span className="text-[11px] text-on-surface-variant">
+                        เลือกหมวดหมู่เพิ่มเติม (สูงสุด {MAX_EXTRA_CATEGORIES}{" "}
+                        หมวด · ไม่บังคับ) เพื่อให้สินค้าแสดงในหมวดอื่นด้วย
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {categories
+                          .filter(
+                            (cat) =>
+                              cat.trim().toLowerCase() !==
+                              category.trim().toLowerCase()
+                          )
+                          .map((cat) => {
+                            const selected = extraCategories.some(
+                              (c) => c.toLowerCase() === cat.toLowerCase()
+                            );
+                            const atLimit =
+                              !selected &&
+                              extraCategories.length >= MAX_EXTRA_CATEGORIES;
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                disabled={atLimit}
+                                onClick={() => handleToggleExtraCategory(cat)}
+                                className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  selected
+                                    ? "bg-secondary text-on-secondary border-secondary font-semibold"
+                                    : "bg-surface-container-lowest border-outline-variant/45 text-on-surface hover:border-secondary/60"
+                                }`}
+                              >
+                                {selected ? `✓ ${cat}` : `+ ${cat}`}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

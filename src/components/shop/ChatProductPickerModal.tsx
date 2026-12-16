@@ -3,11 +3,17 @@ import { getThumbnailImageUrl } from "../../utils/image";
 import { isSafePublicImageUrl } from "../../utils/orderShare";
 import { ShopChatMessage } from "../../types";
 
+import {
+  getProductCategories,
+  productHasCategory,
+} from "../../utils/productCategories";
+
 export interface ChatPickerProduct {
   id: string;
   sku: string;
   name: string;
   category: string;
+  extraCategories?: string[];
   sellPriceThb: number;
   stock: number;
   imageUrl?: string;
@@ -40,8 +46,11 @@ export function ChatProductPickerModal({
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of products) {
-      const cat = (p.category || "").trim() || t("ทั่วไป", "通用");
-      counts.set(cat, (counts.get(cat) || 0) + 1);
+      const cats = getProductCategories(p);
+      const effectiveCats = cats.length > 0 ? cats : [t("ทั่วไป", "通用")];
+      for (const cat of effectiveCats) {
+        counts.set(cat, (counts.get(cat) || 0) + 1);
+      }
     }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1])
@@ -53,14 +62,18 @@ export function ChatProductPickerModal({
     return products.filter((p) => {
       if (inStockOnly && p.stock <= 0) return false;
       if (selectedCategory !== "all") {
-        const cat = (p.category || "").trim() || t("ทั่วไป", "通用");
-        if (cat !== selectedCategory) return false;
+        const cats = getProductCategories(p);
+        const matchesCat =
+          cats.length > 0
+            ? productHasCategory(p, selectedCategory)
+            : t("ทั่วไป", "通用") === selectedCategory;
+        if (!matchesCat) return false;
       }
       if (!q) return true;
       return (
         p.sku.toLowerCase().includes(q) ||
         p.name.toLowerCase().includes(q) ||
-        (p.category || "").toLowerCase().includes(q) ||
+        getProductCategories(p).some((c) => c.toLowerCase().includes(q)) ||
         (p.colorNames || []).some((c) => c.toLowerCase().includes(q))
       );
     });

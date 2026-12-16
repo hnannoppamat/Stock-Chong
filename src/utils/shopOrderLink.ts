@@ -7,6 +7,10 @@ import {
   ShippingOption,
 } from "../types";
 import { isSafePublicImageUrl, isValidShareToken } from "./orderShare";
+import {
+  getProductCategories,
+  sanitizeExtraCategories,
+} from "./productCategories";
 
 export function generateShopToken(): string {
   const bytes = new Uint8Array(24);
@@ -162,7 +166,8 @@ export function buildPublicShopPayload(params: {
         .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
         .map((c) => c.trim().slice(0, 80)),
       ...params.products
-        .map((p) => (typeof p.category === "string" ? p.category.trim().slice(0, 80) : ""))
+        .flatMap((p) => getProductCategories(p))
+        .map((c) => c.trim().slice(0, 80))
         .filter((c) => c.length > 0),
     ])
   ).slice(0, 100);
@@ -207,6 +212,13 @@ export function buildPublicShopPayload(params: {
           Math.min(10_000_000, Number((Number(p.sellPriceThb) || 0).toFixed(2)))
         ),
       };
+      const cleanExtras = sanitizeExtraCategories(
+        cleanProduct.category,
+        p.extraCategories
+      );
+      if (cleanExtras.length > 0) {
+        cleanProduct.extraCategories = cleanExtras;
+      }
       if (imageUrl) cleanProduct.imageUrl = imageUrl;
       if (safeColors && safeColors.length > 0) cleanProduct.colors = safeColors;
       if (typeof p.size === "string" && p.size.trim()) {

@@ -18,6 +18,7 @@ import {
   ShopChatThread,
 } from "../types";
 import { isSafePublicImageUrl, isValidShareToken } from "./orderShare";
+import { sanitizeExtraCategories } from "./productCategories";
 
 const PROJECT_ID = firebaseConfig.projectId;
 const DATABASE_ID = firebaseConfig.firestoreDatabaseId || "(default)";
@@ -178,6 +179,13 @@ export async function fetchPublicShopViaRest(
           name: String(p.name || "สินค้า"),
           sku: String(p.sku || "SKU"),
           category: String(p.category || "ทั่วไป"),
+          extraCategories: (() => {
+            const cleaned = sanitizeExtraCategories(
+              String(p.category || "ทั่วไป"),
+              Array.isArray(p.extraCategories) ? p.extraCategories : undefined
+            );
+            return cleaned.length > 0 ? cleaned : undefined;
+          })(),
           stock: Math.max(0, Number(p.stock || 0)),
           sellPriceThb: Math.max(0, Number(p.sellPriceThb || 0)),
           imageUrl: isSafePublicImageUrl(p.imageUrl)

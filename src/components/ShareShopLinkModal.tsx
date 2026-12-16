@@ -6,6 +6,11 @@ import {
   SHOP_SHARE_COVER_URL,
   SHOP_SHARE_TITLE,
 } from "../utils/shopOrderLink";
+import {
+  getProductCategories,
+  productHasCategory,
+  productMatchesAnyCategory,
+} from "../utils/productCategories";
 import { PublicShopOrderView } from "./PublicShopOrderView";
 
 interface ShareShopLinkModalProps {
@@ -53,7 +58,7 @@ export function ShareShopLinkModal({
   const availableCategories = Array.from(
     new Set([
       ...(catalogPreview.categories || []),
-      ...catalogPreview.products.map((p) => p.category).filter(Boolean),
+      ...catalogPreview.products.flatMap((p) => getProductCategories(p)),
     ])
   ).filter((c) => c && c.trim().length > 0);
 
@@ -66,7 +71,7 @@ export function ShareShopLinkModal({
   const filteredPreviewProducts =
     selectedCategories.length > 0
       ? catalogPreview.products.filter((p) =>
-          selectedCategories.includes(p.category)
+          productMatchesAnyCategory(p, selectedCategories)
         )
       : catalogPreview.products;
 
@@ -296,8 +301,8 @@ export function ShareShopLinkModal({
                 </button>
                 {availableCategories.map((cat) => {
                   const isSelected = selectedCategories.includes(cat);
-                  const countInCat = catalogPreview.products.filter(
-                    (p) => p.category === cat
+                  const countInCat = catalogPreview.products.filter((p) =>
+                    productHasCategory(p, cat)
                   ).length;
                   return (
                     <button

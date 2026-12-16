@@ -182,7 +182,8 @@ export function OrderChangeRequestModal({
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q)
+        p.category.toLowerCase().includes(q) ||
+        (p.extraCategories ?? []).some((c) => c.toLowerCase().includes(q))
       );
     });
     return list.slice(0, 30);

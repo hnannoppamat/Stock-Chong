@@ -130,6 +130,7 @@ export function CustomerChatView({
         sku: p.sku,
         name: p.name,
         category: p.category || "ทั่วไป",
+        extraCategories: p.extraCategories,
         sellPriceThb: p.sellPriceThb || 0,
         stock: totalStock,
         imageUrl: p.imageUrl,

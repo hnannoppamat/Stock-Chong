@@ -34,6 +34,11 @@ import {
   SHOP_SHARE_TITLE,
   submitCustomerOrderToServer,
 } from "../utils/shopOrderLink";
+import {
+  getProductCategories,
+  productHasCategory,
+  productMatchesAnyCategory,
+} from "../utils/productCategories";
 import { useLanguage } from "../utils/i18n";
 import { useIosScrollLock } from "../utils/iosScrollLock";
 import { triggerShopPushEvent } from "../utils/webPush";
@@ -739,9 +744,7 @@ export function PublicShopOrderView({
 
   const categories = useMemo(() => {
     if (!catalog) return [];
-    const fromProducts = catalog.products
-      .map((p) => p.category)
-      .filter((c) => Boolean(c && c.trim()));
+    const fromProducts = catalog.products.flatMap((p) => getProductCategories(p));
     return Array.from(new Set([...catalog.categories, ...fromProducts]));
   }, [catalog]);
 
@@ -759,17 +762,18 @@ export function PublicShopOrderView({
     const newestAny = new Map<string, PublicShopProduct>();
 
     for (const p of catalog.products) {
-      const cat = (p.category || "").trim();
-      if (!cat) continue;
-      categoryCountMap.set(cat, (categoryCountMap.get(cat) ?? 0) + 1);
-      if (!newestAny.has(cat)) newestAny.set(cat, p);
-      if (hasPhoto(p) && !newestWithPhoto.has(cat)) {
-        newestWithPhoto.set(cat, p);
-      }
-      if (p.stock > 0) {
-        if (!newestInStock.has(cat)) newestInStock.set(cat, p);
-        if (hasPhoto(p) && !newestInStockWithPhoto.has(cat)) {
-          newestInStockWithPhoto.set(cat, p);
+      const productCats = getProductCategories(p);
+      for (const cat of productCats) {
+        categoryCountMap.set(cat, (categoryCountMap.get(cat) ?? 0) + 1);
+        if (!newestAny.has(cat)) newestAny.set(cat, p);
+        if (hasPhoto(p) && !newestWithPhoto.has(cat)) {
+          newestWithPhoto.set(cat, p);
+        }
+        if (p.stock > 0) {
+          if (!newestInStock.has(cat)) newestInStock.set(cat, p);
+          if (hasPhoto(p) && !newestInStockWithPhoto.has(cat)) {
+            newestInStockWithPhoto.set(cat, p);
+          }
         }
       }
     }
@@ -783,8 +787,11 @@ export function PublicShopOrderView({
       ])
     );
 
-    const items: Array<{ product: PublicShopProduct; categoryCount: number }> =
-      [];
+    const items: Array<{
+      category: string;
+      product: PublicShopProduct;
+      categoryCount: number;
+    }> = [];
     for (const cat of orderedCats) {
       const representative =
         newestInStockWithPhoto.get(cat) ||
@@ -793,6 +800,7 @@ export function PublicShopOrderView({
         newestAny.get(cat);
       if (!representative) continue;
       items.push({
+        category: cat,
         product: representative,
         categoryCount: categoryCountMap.get(cat) ?? 1,
       });
@@ -909,7 +917,7 @@ export function PublicShopOrderView({
         if (!prod) continue;
         if (
           selectedCategories.length > 0 &&
-          !selectedCategories.includes(prod.category)
+          !productMatchesAnyCategory(prod, selectedCategories)
         ) {
           continue;
         }
@@ -918,7 +926,7 @@ export function PublicShopOrderView({
           const allText = [
             prod.name,
             prod.sku,
-            prod.category,
+            ...getProductCategories(prod),
             prod.size,
             prod.material,
             prod.usageStyle,
@@ -948,7 +956,7 @@ export function PublicShopOrderView({
     const matched = catalog.products.filter((p) => {
       if (
         selectedCategories.length > 0 &&
-        !selectedCategories.includes(p.category)
+        !productMatchesAnyCategory(p, selectedCategories)
       ) {
         return false;
       }
@@ -956,7 +964,7 @@ export function PublicShopOrderView({
       const allText = [
         p.name,
         p.sku,
-        p.category,
+        ...getProductCategories(p),
         p.size,
         p.material,
         p.usageStyle,
@@ -1985,14 +1993,15 @@ export function PublicShopOrderView({
                   ref={showcaseScrollRef}
                   className="flex items-stretch gap-2.5 overflow-x-auto pb-1 -mx-1 px-1 snap-x snap-mandatory"
                 >
-                {newArrivalShowcase.map(({ product, categoryCount }, idx) => {
+                {newArrivalShowcase.map(({ category: showcaseCategory, product, categoryCount }, idx) => {
                   const thumb =
                     product.thumbUrl ||
                     product.mediumUrl ||
                     product.imageUrl ||
                     product.image ||
                     "";
-                  const cleanCat = (product.category || "").trim();
+                  const cleanCat =
+                    showcaseCategory.trim() || (product.category || "").trim();
                   const isCurrentCat =
                     cleanCat.length > 0 &&
                     selectedCategories.length === 1 &&
@@ -2580,8 +2589,8 @@ export function PublicShopOrderView({
         {/* Collapsible Category List with Arrow Toggle (NO horizontal scrolling so customers see every category clearly) */}
         {categories.length > 0 && (() => {
           const visibleCategories = categories.filter((cat) => {
-            const count = catalog.products.filter(
-              (p) => p.category === cat
+            const count = catalog.products.filter((p) =>
+              productHasCategory(p, cat)
             ).length;
             return count > 0 || selectedCategories.includes(cat);
           });
@@ -2672,8 +2681,8 @@ export function PublicShopOrderView({
                     </button>
 
                     {visibleCategories.map((cat) => {
-                      const count = catalog.products.filter(
-                        (p) => p.category === cat
+                      const count = catalog.products.filter((p) =>
+                        productHasCategory(p, cat)
                       ).length;
                       const active = selectedCategories.includes(cat);
                       return (
@@ -3548,10 +3557,21 @@ export function PublicShopOrderView({
               <div className="flex-1 overflow-y-auto p-4 sm:p-5 flex flex-col gap-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    {prod.category && (
-                      <span className={`inline-block px-2 py-0.5 rounded-md bg-surface-container text-on-surface-variant ${fontClasses.meta} font-semibold mb-1`}>
-                        {prod.category}
-                      </span>
+                    {getProductCategories(prod).length > 0 && (
+                      <div className="flex items-center gap-1 flex-wrap mb-1">
+                        {getProductCategories(prod).map((cat, catIdx) => (
+                          <span
+                            key={cat}
+                            className={`inline-block px-2 py-0.5 rounded-md ${
+                              catIdx === 0
+                                ? "bg-surface-container text-on-surface-variant"
+                                : "bg-secondary-container/65 text-on-secondary-container"
+                            } ${fontClasses.meta} font-semibold`}
+                          >
+                            {catIdx === 0 ? cat : `+ ${cat}`}
+                          </span>
+                        ))}
+                      </div>
                     )}
                     <h2 className={`${fontClasses.modalTitle} font-bold text-on-surface leading-snug`}>
                       {prod.name}

@@ -521,6 +521,7 @@ export function runLocalShopAssistant(params: {
       product.name,
       product.sku,
       product.category,
+      ...(product.extraCategories ?? []),
       specText,
       product.searchTags || "",
     ]
@@ -730,7 +731,12 @@ export function runLocalShopAssistant(params: {
     .filter((p): p is PublicShopProduct => Boolean(p));
 
   const topCategories = Array.from(
-    new Set(matchedProducts.map((p) => p.category.trim()).filter(Boolean))
+    new Set(
+      matchedProducts
+        .flatMap((p) => [p.category, ...(p.extraCategories ?? [])])
+        .map((c) => c.trim())
+        .filter(Boolean)
+    )
   ).slice(0, 2);
 
   if (typeof maxPrice !== "number") {

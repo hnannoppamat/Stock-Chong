@@ -121,6 +121,7 @@ export function ShopCustomerChatTab({
         sku: p.sku,
         name: p.name,
         category: p.category || t("ทั่วไป", "通用"),
+        extraCategories: p.extraCategories,
         sellPriceThb: p.sellPriceThb || 0,
         stock: totalStock,
         imageUrl: p.imageUrl || p.thumbUrl,

@@ -17,6 +17,10 @@ import {
   resolveProductHighResImage,
 } from "../utils/orderItemImage";
 import { exportSkuTaggedProductPhoto } from "../utils/skuWatermark";
+import {
+  getProductCategories,
+  productHasCategory,
+} from "../utils/productCategories";
 import { ImageLightboxModal, LightboxImageItem } from "./ImageLightboxModal";
 import { ResilientImage } from "./ResilientImage";
 
@@ -216,6 +220,7 @@ export const InventoryView = memo(function InventoryView({
         name: p.name,
         sku: p.sku,
         category: p.category,
+        extraCategories: p.extraCategories,
         stock: p.stock,
         sellPriceThb: p.sellPriceThb,
         colors: p.colors?.map((c) => ({
@@ -445,10 +450,11 @@ export const InventoryView = memo(function InventoryView({
       }
     }
     for (const p of products) {
-      const clean = p.category.trim();
-      if (clean && !seen.has(clean)) {
-        seen.add(clean);
-        list.push(clean);
+      for (const clean of getProductCategories(p)) {
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          list.push(clean);
+        }
       }
     }
     return list;
@@ -457,8 +463,9 @@ export const InventoryView = memo(function InventoryView({
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
     products.forEach((p) => {
-      const key = p.category.trim();
-      map.set(key, (map.get(key) ?? 0) + 1);
+      getProductCategories(p).forEach((key) => {
+        map.set(key, (map.get(key) ?? 0) + 1);
+      });
     });
     return map;
   }, [products]);
@@ -467,7 +474,7 @@ export const InventoryView = memo(function InventoryView({
   const categoryScopedProducts = useMemo(() => {
     if (selectedCategory === "ทั้งหมด") return products;
     const target = selectedCategory.trim();
-    return products.filter((p) => p.category.trim() === target);
+    return products.filter((p) => productHasCategory(p, target));
   }, [products, selectedCategory]);
 
   const scopedLowCount = useMemo(
@@ -503,7 +510,7 @@ export const InventoryView = memo(function InventoryView({
         if (!p) continue;
         if (
           selectedCategory !== "ทั้งหมด" &&
-          p.category.trim() !== selectedCategory.trim()
+          !productHasCategory(p, selectedCategory)
         ) {
           continue;
         }
@@ -520,7 +527,7 @@ export const InventoryView = memo(function InventoryView({
           const nameLower = p.name.toLowerCase();
           const skuLower = p.sku.toLowerCase();
           const normalizedSku = normalizeSkuText(p.sku);
-          const categoryLower = p.category.toLowerCase();
+          const categoryLower = getProductCategories(p).join(" ").toLowerCase();
           const tagsLower = (p.searchTags || "").toLowerCase();
           const specsLower = [p.size, p.material, p.usageStyle, p.targetGender]
             .filter(Boolean)
@@ -548,7 +555,7 @@ export const InventoryView = memo(function InventoryView({
       const nameLower = p.name.toLowerCase();
       const skuLower = p.sku.toLowerCase();
       const normalizedSku = normalizeSkuText(p.sku);
-      const categoryLower = p.category.toLowerCase();
+      const categoryLower = getProductCategories(p).join(" ").toLowerCase();
       const tagsLower = (p.searchTags || "").toLowerCase();
       const specsLower = [p.size, p.material, p.usageStyle, p.targetGender]
         .filter(Boolean)
@@ -2173,9 +2180,19 @@ export const InventoryView = memo(function InventoryView({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 mt-1.5 flex-wrap">
-                        <span className="inline-flex items-center max-w-[160px] px-1.5 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40 text-[10.5px] font-medium text-on-surface-variant">
-                          <span className="truncate">{product.category}</span>
-                        </span>
+                        <div className="flex items-center gap-1 flex-wrap min-w-0">
+                          <span className="inline-flex items-center max-w-[160px] px-1.5 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40 text-[10.5px] font-medium text-on-surface-variant">
+                            <span className="truncate">{product.category}</span>
+                          </span>
+                          {(product.extraCategories ?? []).map((extraCat) => (
+                            <span
+                              key={extraCat}
+                              className="inline-flex items-center max-w-[130px] px-1.5 py-0.5 rounded-md bg-secondary-container/60 text-[10px] font-medium text-on-secondary-container"
+                            >
+                              <span className="truncate">+{extraCat}</span>
+                            </span>
+                          ))}
+                        </div>
                         {role === "owner" && (
                           <span className="text-[10.5px] text-on-surface-variant tabular-nums">
                             ทุน ฿{product.landedCostThb.toFixed(0)}
@@ -2401,12 +2418,24 @@ export const InventoryView = memo(function InventoryView({
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-[12px] text-on-surface-variant whitespace-nowrap">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/40 text-on-surface-variant">
-                          <span className="truncate max-w-[140px]">
-                            {product.category}
+                      <td className="py-2.5 px-3 text-[12px] text-on-surface-variant">
+                        <div className="flex items-center gap-1 flex-wrap max-w-[210px]">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant/40 text-on-surface-variant whitespace-nowrap">
+                            <span className="truncate max-w-[140px]">
+                              {product.category}
+                            </span>
                           </span>
-                        </span>
+                          {(product.extraCategories ?? []).map((extraCat) => (
+                            <span
+                              key={extraCat}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-secondary-container/65 text-on-secondary-container text-[10.5px] font-medium whitespace-nowrap"
+                            >
+                              <span className="truncate max-w-[120px]">
+                                +{extraCat}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                         <span
@@ -2742,8 +2771,14 @@ export const InventoryView = memo(function InventoryView({
 
                   {/* Bottom-Left Category Tag (only when viewing all categories) */}
                   {selectedCategory === "ทั้งหมด" && (
-                    <span className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-medium">
+                    <span
+                      title={getProductCategories(product).join(" / ")}
+                      className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-medium"
+                    >
                       {product.category}
+                      {product.extraCategories && product.extraCategories.length > 0
+                        ? ` +${product.extraCategories.length}`
+                        : ""}
                     </span>
                   )}
                 </div>

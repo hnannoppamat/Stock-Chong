@@ -118,7 +118,7 @@ service cloud.firestore {
           'updatedAtLabel', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerUid', 'name', 'sku', 'origin', 'category',
+          'ownerUid', 'name', 'sku', 'origin', 'category', 'extraCategories',
           'stock', 'lowThreshold', 'landedCostThb', 'cnyUnitPrice',
           'freightPerUnitThb', 'sellPriceThb', 'imageUrl', 'colors',
           'size', 'material', 'usageStyle', 'targetGender',
@@ -129,6 +129,15 @@ service cloud.firestore {
         data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
         data.origin is string && data.origin in ['cn', 'th'] &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        (!('extraCategories' in data) || (
+          data.extraCategories is list &&
+          data.extraCategories.size() <= 5 &&
+          (data.extraCategories.size() == 0 || (
+            data.extraCategories[0] is string &&
+            data.extraCategories[0].size() >= 1 &&
+            data.extraCategories[0].size() <= 80
+          ))
+        )) &&
         data.stock is number && data.stock >= 0 && data.stock <= 1000000 &&
         data.lowThreshold is number && data.lowThreshold >= 0 && data.lowThreshold <= 100000 &&
         data.landedCostThb is number && data.landedCostThb >= 0 && data.landedCostThb <= 10000000 &&
@@ -774,7 +783,7 @@ service cloud.firestore {
               request.auth.uid == userId &&
               // Action: Update stock, pricing, or product metadata
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'sku', 'category', 'stock', 'lowThreshold',
+                'name', 'sku', 'category', 'extraCategories', 'stock', 'lowThreshold',
                 'landedCostThb', 'cnyUnitPrice', 'freightPerUnitThb',
                 'sellPriceThb', 'imageUrl', 'colors',
                 'size', 'material', 'usageStyle', 'targetGender',

@@ -5,6 +5,7 @@ import {
   BatchPhotoAiResult,
 } from "../../utils/batchPhotoAiAnalyzer";
 import { uploadPhoto } from "../../utils/image";
+import { sanitizeExtraCategories } from "../../utils/productCategories";
 import { PRESET_COLORS } from "./modalConstants";
 
 interface TempBatchPhotoImportModalProps {
@@ -33,6 +34,7 @@ interface DraftPhotoItem {
   sku: string;
   name: string;
   category: string;
+  secondaryCategory: string;
   stock: string;
   sellPrice: string;
   cost: string;
@@ -157,6 +159,11 @@ export function TempBatchPhotoImportModal({
       prev.map((d) => ({
         ...d,
         category: nextCat,
+        secondaryCategory:
+          d.secondaryCategory.trim().toLowerCase() ===
+          nextCat.trim().toLowerCase()
+            ? ""
+            : d.secondaryCategory,
         name: d.nameAutoFromCategorySku
           ? buildFallbackName(nextCat, d.sku)
           : d.name,
@@ -474,6 +481,7 @@ export function TempBatchPhotoImportModal({
         sku: "",
         name: activeCat,
         category: activeCat,
+        secondaryCategory: "",
         stock: "1",
         sellPrice: "",
         cost: "",
@@ -504,6 +512,13 @@ export function TempBatchPhotoImportModal({
       prev.map((d) => {
         if (d.id !== id) return d;
         const next: DraftPhotoItem = { ...d, ...patch };
+        if (
+          patch.category !== undefined &&
+          next.secondaryCategory.trim().toLowerCase() ===
+            next.category.trim().toLowerCase()
+        ) {
+          next.secondaryCategory = "";
+        }
         if (patch.name !== undefined && patch.nameAutoFromCategorySku === undefined) {
           next.nameAutoFromCategorySku = false;
         } else if (
@@ -609,11 +624,17 @@ export function TempBatchPhotoImportModal({
               : Math.floor(totalStock / arr.length),
         }));
 
+        const cleanExtras = sanitizeExtraCategories(
+          cleanCategory,
+          d.secondaryCategory ? [d.secondaryCategory] : []
+        );
+
         return {
           name: cleanName.slice(0, 140),
           sku: cleanSku.slice(0, 64),
           origin: "cn",
           category: cleanCategory.slice(0, 80),
+          extraCategories: cleanExtras.length > 0 ? cleanExtras : undefined,
           stock: totalStock,
           lowThreshold: 5,
           landedCostThb: isOwner ? Math.max(0, parseFloat(d.cost) || 0) : 0,
@@ -1354,11 +1375,17 @@ export function TempBatchPhotoImportModal({
 
                         {/* Compact AI-extracted summary strip when collapsed */}
                         {!draft.showExtra &&
-                          (draft.material ||
+                          (draft.secondaryCategory ||
+                            draft.material ||
                             draft.usageStyle ||
                             draft.targetGender ||
                             draft.searchTags) && (
                             <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-on-surface-variant pt-0.5">
+                              {draft.secondaryCategory && (
+                                <span className="px-2 py-0.5 rounded-md bg-secondary-container/70 text-on-secondary-container font-semibold">
+                                  + หมวดรอง: {draft.secondaryCategory}
+                                </span>
+                              )}
                               {draft.material && (
                                 <span className="px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant/40">
                                   วัสดุ: {draft.material}
@@ -1385,7 +1412,7 @@ export function TempBatchPhotoImportModal({
                         {/* Optional Extra Details */}
                         {draft.showExtra && (
                           <div className="pt-2 border-t border-outline-variant/30 flex flex-col gap-2">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <div>
                                 <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
                                   ชื่อสินค้า (แก้เองได้ · ปกติใช้ หมวดหมู่ + รหัส)
@@ -1404,7 +1431,7 @@ export function TempBatchPhotoImportModal({
                               </div>
                               <div>
                                 <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
-                                  หมวดหมู่เฉพาะรายการนี้
+                                  หมวดหมู่หลักรายการนี้
                                 </label>
                                 <select
                                   value={draft.category}
@@ -1426,6 +1453,33 @@ export function TempBatchPhotoImportModal({
                                       {cat}
                                     </option>
                                   ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[10.5px] font-semibold text-on-surface-variant mb-0.5">
+                                  หมวดหมู่รอง (ไม่บังคับ)
+                                </label>
+                                <select
+                                  value={draft.secondaryCategory}
+                                  onChange={(e) =>
+                                    handleUpdateDraft(draft.id, {
+                                      secondaryCategory: e.target.value,
+                                    })
+                                  }
+                                  className="w-full h-8 px-2.5 rounded-lg bg-surface-container-low border border-outline-variant/50 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+                                >
+                                  <option value="">— ไม่มีหมวดหมู่รอง —</option>
+                                  {categories
+                                    .filter(
+                                      (cat) =>
+                                        cat.trim().toLowerCase() !==
+                                        draft.category.trim().toLowerCase()
+                                    )
+                                    .map((cat) => (
+                                      <option key={cat} value={cat}>
+                                        {cat}
+                                      </option>
+                                    ))}
                                 </select>
                               </div>
                             </div>

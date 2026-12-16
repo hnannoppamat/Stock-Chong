@@ -279,6 +279,10 @@ import {
   markServerShopOrderImported,
   syncPublicShopToServer,
 } from "./utils/shopOrderLink";
+import {
+  productHasCategory,
+  sanitizeExtraCategories,
+} from "./utils/productCategories";
 
 const DEFAULT_OWNER_NAME = "คุณธนวัฒน์";
 const DEFAULT_OWNER_PIN = "4145";
@@ -2902,21 +2906,29 @@ function DenewStockApp() {
         ? categories.map((c) => (c === cleanOld ? cleanNew : c))
         : [...categories, cleanNew].slice(0, 40);
 
-    const affected = products.filter((p) => p.category.trim() === cleanOld);
+    const affected = products.filter((p) => productHasCategory(p, cleanOld));
+
+    const renameOnProduct = (p: ProductItem): ProductItem => {
+      const nextPrimary = p.category.trim() === cleanOld ? cleanNew : p.category;
+      const mappedExtras = (p.extraCategories ?? []).map((c) =>
+        c.trim() === cleanOld ? cleanNew : c
+      );
+      const nextExtras = sanitizeExtraCategories(nextPrimary, mappedExtras);
+      return {
+        ...p,
+        category: nextPrimary,
+        extraCategories: nextExtras.length > 0 ? nextExtras : undefined,
+        updatedAt: "เมื่อสักครู่",
+      };
+    };
 
     setCategories(nextCategories);
     if (affected.length > 0) {
       setProducts((prev) =>
-        prev.map((p) =>
-          p.category.trim() === cleanOld
-            ? { ...p, category: cleanNew, updatedAt: "เมื่อสักครู่" }
-            : p
-        )
+        prev.map((p) => (productHasCategory(p, cleanOld) ? renameOnProduct(p) : p))
       );
       setEditingProduct((prev) =>
-        prev && prev.category.trim() === cleanOld
-          ? { ...prev, category: cleanNew, updatedAt: "เมื่อสักครู่" }
-          : prev
+        prev && productHasCategory(prev, cleanOld) ? renameOnProduct(prev) : prev
       );
     }
 
@@ -2926,9 +2938,11 @@ function DenewStockApp() {
         "อัปเดตชื่อหมวดหมู่บนคลาวด์ไม่สำเร็จ"
       );
       affected.forEach((prod) => {
+        const updatedProd = renameOnProduct(prod);
         runCloudWrite(
           updateProductDoc(cloudUser.uid, prod.id, {
-            category: cleanNew,
+            category: updatedProd.category,
+            extraCategories: updatedProd.extraCategories ?? [],
             updatedAtLabel: "เมื่อสักครู่",
           }),
           "อัปเดตหมวดหมู่สินค้าบนคลาวด์ไม่สำเร็จ"
@@ -2971,24 +2985,33 @@ function DenewStockApp() {
       return;
     }
 
+    const moveOnProduct = (p: ProductItem): ProductItem => {
+      const nextExtras = sanitizeExtraCategories(cleanTarget, p.extraCategories);
+      return {
+        ...p,
+        category: cleanTarget,
+        extraCategories: nextExtras.length > 0 ? nextExtras : undefined,
+        updatedAt: "เมื่อสักครู่",
+      };
+    };
+
     setProducts((prev) =>
-      prev.map((p) =>
-        idSet.has(p.id)
-          ? { ...p, category: cleanTarget, updatedAt: "เมื่อสักครู่" }
-          : p
-      )
+      prev.map((p) => (idSet.has(p.id) ? moveOnProduct(p) : p))
     );
     setEditingProduct((prev) =>
-      prev && idSet.has(prev.id)
-        ? { ...prev, category: cleanTarget, updatedAt: "เมื่อสักครู่" }
-        : prev
+      prev && idSet.has(prev.id) ? moveOnProduct(prev) : prev
     );
 
     affected.forEach((prod) => {
       if (cloudUser) {
+        const nextExtras = sanitizeExtraCategories(
+          cleanTarget,
+          prod.extraCategories
+        );
         runCloudWrite(
           updateProductDoc(cloudUser.uid, prod.id, {
             category: cleanTarget,
+            extraCategories: nextExtras,
             updatedAtLabel: "เมื่อสักครู่",
           }),
           "ย้ายหมวดหมู่สินค้าบนคลาวด์ไม่สำเร็จ"
@@ -3121,11 +3144,17 @@ function DenewStockApp() {
     const nextRestockStatus = shouldClearRestock
       ? undefined
       : updated.restockStatus ?? previous?.restockStatus;
+    const cleanExtraCategories = sanitizeExtraCategories(
+      updated.category,
+      updated.extraCategories
+    );
     const updatedItem: ProductItem = {
       ...(previous || updated),
       name: updated.name,
       sku: updated.sku,
       category: updated.category,
+      extraCategories:
+        cleanExtraCategories.length > 0 ? cleanExtraCategories : undefined,
       lowThreshold: updated.lowThreshold,
       stock: updated.stock,
       sellPriceThb: updated.sellPriceThb,
@@ -3151,6 +3180,7 @@ function DenewStockApp() {
           name: updatedItem.name,
           sku: updatedItem.sku,
           category: updatedItem.category,
+          extraCategories: cleanExtraCategories,
           lowThreshold: updatedItem.lowThreshold,
           stock: updatedItem.stock,
           sellPriceThb: updatedItem.sellPriceThb,
@@ -3195,6 +3225,7 @@ function DenewStockApp() {
       | "name"
       | "sku"
       | "category"
+      | "extraCategories"
       | "sellPriceThb"
       | "lowThreshold"
       | "imageUrl"
@@ -3208,10 +3239,16 @@ function DenewStockApp() {
     staffName?: string
   ) => {
     const previous = products.find((p) => p.id === updated.id);
+    const cleanExtraCategories = sanitizeExtraCategories(
+      updated.category,
+      updated.extraCategories
+    );
     const patch = {
       name: updated.name,
       sku: updated.sku,
       category: updated.category,
+      extraCategories:
+        cleanExtraCategories.length > 0 ? cleanExtraCategories : undefined,
       sellPriceThb: updated.sellPriceThb,
       lowThreshold: updated.lowThreshold,
       imageUrl: updated.imageUrl,
@@ -3243,6 +3280,7 @@ function DenewStockApp() {
           name: updated.name,
           sku: updated.sku,
           category: updated.category,
+          extraCategories: cleanExtraCategories,
           sellPriceThb: updated.sellPriceThb,
           lowThreshold: updated.lowThreshold,
           imageUrl: updated.imageUrl ?? "",
@@ -5538,13 +5576,36 @@ function DenewStockApp() {
     const remaining = categories.filter((c) => c !== categoryName);
     setCategories(remaining);
     const fallbackCategory = remaining[0];
-    const affectedProductIds = products
-      .filter((p) => p.category === categoryName)
-      .map((p) => p.id);
+    const affectedProducts = products.filter((p) =>
+      productHasCategory(p, categoryName)
+    );
+    const removeDeletedCategory = (p: ProductItem): ProductItem => {
+      const remainingExtras = (p.extraCategories ?? []).filter(
+        (c) => c.trim() !== categoryName
+      );
+      if (p.category.trim() === categoryName) {
+        const promoted = remainingExtras[0] || fallbackCategory || p.category;
+        const nextExtras = sanitizeExtraCategories(
+          promoted,
+          remainingExtras.slice(promoted === remainingExtras[0] ? 1 : 0)
+        );
+        return {
+          ...p,
+          category: promoted,
+          extraCategories: nextExtras.length > 0 ? nextExtras : undefined,
+        };
+      }
+      const nextExtras = sanitizeExtraCategories(p.category, remainingExtras);
+      return {
+        ...p,
+        extraCategories: nextExtras.length > 0 ? nextExtras : undefined,
+      };
+    };
+
     if (fallbackCategory) {
       setProducts((prev) =>
         prev.map((p) =>
-          p.category === categoryName ? { ...p, category: fallbackCategory } : p
+          productHasCategory(p, categoryName) ? removeDeletedCategory(p) : p
         )
       );
     }
@@ -5553,9 +5614,13 @@ function DenewStockApp() {
         updateWorkspaceSettings(cloudUser.uid, { categories: remaining })
       );
       if (fallbackCategory) {
-        affectedProductIds.forEach((pid) => {
+        affectedProducts.forEach((prod) => {
+          const nextProd = removeDeletedCategory(prod);
           runCloudWrite(
-            updateProductDoc(cloudUser.uid, pid, { category: fallbackCategory })
+            updateProductDoc(cloudUser.uid, prod.id, {
+              category: nextProd.category,
+              extraCategories: nextProd.extraCategories ?? [],
+            })
           );
         });
       }

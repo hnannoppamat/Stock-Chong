@@ -97,6 +97,7 @@ export interface ProductItem {
   sku: string;
   origin: ProductOrigin;
   category: string;
+  extraCategories?: string[];
   stock: number;
   lowThreshold: number;
   landedCostThb: number;
@@ -210,6 +211,7 @@ export interface PublicShopProduct {
   name: string;
   sku: string;
   category: string;
+  extraCategories?: string[];
   stock: number;
   sellPriceThb: number;
   imageUrl?: string;

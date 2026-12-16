@@ -66,6 +66,7 @@ import {
 } from "../types";
 import { sanitizeFirestoreImageUrl } from "../utils/image";
 import { isSafePublicImageUrl, isValidShareToken } from "../utils/orderShare";
+import { sanitizeExtraCategories } from "../utils/productCategories";
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const LIMITS = {
@@ -212,6 +213,13 @@ function buildProductPayload(uid: string, prod: Omit<ProductItem, "id" | "update
     sellPriceThb: clampNumber(prod.sellPriceThb, 0, 10000000),
     updatedAtLabel: clampString(prod.updatedAt || "เมื่อสักครู่", LIMITS.LABEL_MAX, "เมื่อสักครู่"),
   };
+  const cleanExtraCats = sanitizeExtraCategories(
+    String(payload.category || ""),
+    prod.extraCategories
+  );
+  if (cleanExtraCats.length > 0) {
+    payload.extraCategories = cleanExtraCats;
+  }
   if (typeof prod.cnyUnitPrice === "number") {
     payload.cnyUnitPrice = clampNumber(prod.cnyUnitPrice, 0, 1000000);
   }
@@ -1185,6 +1193,13 @@ export function subscribeProducts(
           sku: String(data.sku || ""),
           origin: data.origin === "th" ? "th" : "cn",
           category: String(data.category || "ทั่วไป"),
+          extraCategories: (() => {
+            const cleaned = sanitizeExtraCategories(
+              String(data.category || "ทั่วไป"),
+              Array.isArray(data.extraCategories) ? data.extraCategories : undefined
+            );
+            return cleaned.length > 0 ? cleaned : undefined;
+          })(),
           stock: Number(data.stock || 0),
           lowThreshold: Number(data.lowThreshold || 10),
           landedCostThb: Number(data.landedCostThb || 0),
@@ -1522,6 +1537,7 @@ export async function updateProductDoc(
     name: string;
     sku: string;
     category: string;
+    extraCategories: string[];
     stock: number;
     lowThreshold: number;
     landedCostThb: number;
@@ -1546,6 +1562,13 @@ export async function updateProductDoc(
   if (updates.name !== undefined) clean.name = clampString(updates.name, LIMITS.PRODUCT_NAME_MAX);
   if (updates.sku !== undefined) clean.sku = clampString(updates.sku, LIMITS.SKU_MAX);
   if (updates.category !== undefined) clean.category = clampString(updates.category, LIMITS.CATEGORY_MAX);
+  if (updates.extraCategories !== undefined) {
+    const cleanExtra = sanitizeExtraCategories(
+      updates.category ?? "",
+      updates.extraCategories
+    );
+    clean.extraCategories = cleanExtra.length > 0 ? cleanExtra : deleteField();
+  }
   if (updates.stock !== undefined) clean.stock = clampNumber(updates.stock, 0, 1000000);
   if (updates.lowThreshold !== undefined) clean.lowThreshold = clampNumber(updates.lowThreshold, 0, 100000);
   if (updates.landedCostThb !== undefined) clean.landedCostThb = clampNumber(updates.landedCostThb, 0, 10000000);
@@ -2870,6 +2893,13 @@ function sanitizePublicShopProducts(
         stock: Math.round(clampNumber(p.stock, 0, 1000000)),
         sellPriceThb: Number(clampNumber(p.sellPriceThb, 0, 10000000).toFixed(2)),
       };
+      const cleanExtraCats = sanitizeExtraCategories(
+        clean.category,
+        p.extraCategories
+      );
+      if (cleanExtraCats.length > 0) {
+        clean.extraCategories = cleanExtraCats;
+      }
       const safeMainImg = keepSafeImage(
         p.thumbUrl || p.mediumUrl || p.imageUrl || p.image
       );
