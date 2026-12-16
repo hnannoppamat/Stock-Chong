@@ -60,6 +60,10 @@ interface EditProductModalProps {
   ) => StockApprovalRequest;
   onSwitchToOwnerAuth: () => void;
   onMoveProductCategory?: (productId: string, targetCategory: string) => void;
+  onQuickSavePhoto?: (
+    productId: string,
+    payload: { imageUrl?: string; colors?: ProductColorVariant[] }
+  ) => Promise<boolean>;
 }
 
 interface EditableColorRow extends ProductColorVariant {
@@ -80,10 +84,20 @@ export function EditProductModal({
   onRequestStockChange,
   onSwitchToOwnerAuth,
   onMoveProductCategory,
+  onQuickSavePhoto,
 }: EditProductModalProps) {
   const staffNameInputRef = useRef<HTMLInputElement>(null);
-  const [staffName, setStaffName] = useState("");
+  const [staffName, setStaffName] = useState(() => {
+    try {
+      return (
+        window.localStorage.getItem("denewstock_last_staff_name_v1") || ""
+      );
+    } catch {
+      return "";
+    }
+  });
   const [staffNameError, setStaffNameError] = useState("");
+  const [photoSavedNotice, setPhotoSavedNotice] = useState<string | null>(null);
   const editCameraInputRef = useRef<HTMLInputElement>(null);
   const editGalleryInputRef = useRef<HTMLInputElement>(null);
   const editColorCameraInputRef = useRef<HTMLInputElement>(null);
@@ -270,6 +284,7 @@ export function EditProductModal({
     setIsUploadingPhoto(true);
     setUploadStage("compressing");
     setPhotoAlert(null);
+    setPhotoSavedNotice(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "products",
@@ -278,6 +293,20 @@ export function EditProductModal({
         onStageChange: setUploadStage,
       });
       setImageUrl(result.url);
+      if (onQuickSavePhoto) {
+        const savedOk = await onQuickSavePhoto(product.id, {
+          imageUrl: result.url,
+        });
+        if (savedOk) {
+          setPhotoSavedNotice("บันทึกรูปสินค้าลงคลังแล้ว ✓");
+        } else {
+          setPhotoAlert({
+            type: "error",
+            message:
+              "อัปโหลดรูปแล้ว แต่บันทึกลงคลาวด์ไม่สำเร็จ กรุณากดบันทึกอีกครั้ง",
+          });
+        }
+      }
       if (result.warningMessage) {
         setPhotoAlert({ type: "warning", message: result.warningMessage });
       }
@@ -306,6 +335,7 @@ export function EditProductModal({
     setUploadingColorIdx(targetIdx);
     setUploadStage("compressing");
     setPhotoAlert(null);
+    setPhotoSavedNotice(null);
     try {
       const result = await uploadPhoto(file, {
         folder: "colors",
@@ -313,13 +343,42 @@ export function EditProductModal({
         quality: 0.7,
         onStageChange: setUploadStage,
       });
-      setEditableColors((prev) =>
-        prev.map((c, idx) =>
-          idx === targetIdx ? { ...c, imageUrl: result.url } : c
-        )
+      const nextEditableColors = editableColors.map((c, idx) =>
+        idx === targetIdx ? { ...c, imageUrl: result.url } : c
       );
-      if (!imageUrl) {
+      setEditableColors(nextEditableColors);
+      const shouldSetMainImage = !imageUrl;
+      if (shouldSetMainImage) {
         setImageUrl(result.url);
+      }
+      if (onQuickSavePhoto) {
+        const sanitizedNextColors: ProductColorVariant[] = nextEditableColors
+          .map((c, i) => {
+            const baseVariant: ProductColorVariant = {
+              name:
+                c.name.trim() || product.colors?.[i]?.name || `สี ${i + 1}`,
+              hex: c.hex || "#94A3B8",
+              stock: Math.max(0, Math.round(c.stock)),
+            };
+            if (c.imageUrl) {
+              baseVariant.imageUrl = c.imageUrl;
+            }
+            return baseVariant;
+          })
+          .filter((c) => c.name.length > 0);
+        const savedOk = await onQuickSavePhoto(product.id, {
+          colors: sanitizedNextColors,
+          ...(shouldSetMainImage ? { imageUrl: result.url } : {}),
+        });
+        if (savedOk) {
+          setPhotoSavedNotice("บันทึกรูปสีสินค้าลงคลังแล้ว ✓");
+        } else {
+          setPhotoAlert({
+            type: "error",
+            message:
+              "อัปโหลดรูปสีแล้ว แต่บันทึกลงคลาวด์ไม่สำเร็จ กรุณากดบันทึกอีกครั้ง",
+          });
+        }
       }
       if (result.warningMessage) {
         setPhotoAlert({ type: "warning", message: result.warningMessage });
@@ -415,6 +474,11 @@ export function EditProductModal({
         block: "center",
       });
       return null;
+    }
+    try {
+      window.localStorage.setItem("denewstock_last_staff_name_v1", clean);
+    } catch {
+      // ignore storage errors
     }
     return clean;
   };
@@ -553,7 +617,6 @@ export function EditProductModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={onClose}
     >
       <div
         className="w-full sm:max-w-lg bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[92vh] flex flex-col overflow-hidden"
@@ -772,6 +835,15 @@ export function EditProductModal({
                 />
               </div>
             </div>
+
+            {photoSavedNotice && (
+              <div className="rounded-xl px-3 py-2 text-[11.5px] font-semibold leading-snug flex items-center gap-2 border bg-emerald-50 border-emerald-300 text-emerald-900">
+                <span className="material-symbols-outlined text-[16px] text-emerald-700 shrink-0">
+                  cloud_done
+                </span>
+                <span className="flex-1">{photoSavedNotice}</span>
+              </div>
+            )}
 
             {photoAlert && (
               <div
@@ -1992,6 +2064,17 @@ export function EditProductModal({
 
           {role === "owner" ? (
             <div className="flex flex-col gap-2 pt-1">
+              {staffNameError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-error-container/45 border border-error/50 px-3 py-2 text-[12px] font-semibold text-error flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-[16px] shrink-0">
+                    error
+                  </span>
+                  <span className="flex-1">{staffNameError}</span>
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="button"

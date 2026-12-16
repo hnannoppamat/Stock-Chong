@@ -240,6 +240,7 @@ import {
   OrderFulfillmentType,
   OrderItem,
   OrdersTab,
+  ProductColorVariant,
   ProductItem,
   PublicShopCatalog,
   RoleMode,
@@ -688,6 +689,10 @@ function DenewStockApp() {
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(
     null
   );
+  const [lastAddedProductSignal, setLastAddedProductSignal] = useState<{
+    seq: number;
+    categories: string[];
+  } | null>(null);
   const [printingOrder, setPrintingOrder] = useState<Order | null>(null);
   const [paymentQrOrder, setPaymentQrOrder] = useState<Order | null>(null);
   const [sharingOrderId, setSharingOrderId] = useState<string | null>(null);
@@ -2284,80 +2289,243 @@ function DenewStockApp() {
     showToast(toastMsg, icon);
   };
 
-  const handleAddProduct = (newProd: Omit<ProductItem, "id" | "updatedAt">) => {
+  const formatProductCloudWriteError = (err: unknown): string => {
+    const raw = String(
+      err instanceof Error ? err.message : err || ""
+    ).toLowerCase();
+    if (raw.includes("quota exceeded")) {
+      return "โควต้าฐานข้อมูลคลาวด์วันนี้เต็มแล้ว ระบบจึงไม่สามารถบันทึกเพิ่มได้ กรุณารอรีเซ็ตหรืออัปเกรดแผน Firebase";
+    }
+    if (raw.includes("permission-denied") || raw.includes("insufficient permissions")) {
+      return "สิทธิ์การบันทึกข้อมูลบนคลาวด์ถูกปฏิเสธ กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่อีกครั้ง";
+    }
+    if (isFirestoreOfflineError(err)) {
+      return "ไม่สามารถเชื่อมต่ออินเทอร์เน็ตได้ชั่วคราว กรุณาตรวจสอบสัญญาณแล้วลองบันทึกใหม่";
+    }
+    return "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ กรุณากดลองบันทึกใหม่อีกครั้ง";
+  };
+
+  const ensureCloudWorkspaceReadyForWrite = async () => {
+    if (!cloudUser) return;
+    if (cloudStatus === "connected") return;
+    try {
+      await ensureUserWorkspace(
+        cloudUser.uid,
+        ownerName || cloudUser.displayName || DEFAULT_OWNER_NAME
+      );
+    } catch {
+      // Proceed and let createProductDoc surface the concrete error if workspace is still unavailable
+    }
+  };
+
+  const handleAddProduct = async (
+    newProd: Omit<ProductItem, "id" | "updatedAt">
+  ): Promise<boolean> => {
     const cleanAddedBy = (newProd.addedBy || "").trim().slice(0, 80);
     if (!cleanAddedBy) {
       showToast("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนบันทึก", "error");
-      return;
+      return false;
     }
     const cleanProd: Omit<ProductItem, "id" | "updatedAt"> = {
       ...newProd,
       addedBy: cleanAddedBy,
     };
     const id = makeId("prod");
+    const createdAtMillis = Date.now();
     const created: ProductItem = {
       ...cleanProd,
       id,
       updatedAt: "เมื่อสักครู่",
+      createdAtMillis,
     };
     setProducts((prev) => [created, ...prev]);
+
     if (cloudUser) {
-      runCloudWrite(
-        createProductDoc(cloudUser.uid, id, cleanProd),
-        "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ"
-      );
+      try {
+        await ensureCloudWorkspaceReadyForWrite();
+        await createProductDoc(cloudUser.uid, id, cleanProd);
+        stampSynced();
+      } catch (err) {
+        console.error("Cloud createProductDoc error:", err);
+        if (isFirestoreOfflineError(err)) {
+          setLastAddedProductSignal((prev) => ({
+            seq: (prev?.seq ?? 0) + 1,
+            categories: [cleanProd.category, ...(cleanProd.extraCategories ?? [])],
+          }));
+          showToast(
+            `บันทึก "${cleanProd.name}" ไว้ในเครื่องชั่วคราว (ออฟไลน์) — จะซิงค์เมื่อต่อเน็ต`,
+            "cloud_off"
+          );
+          return true;
+        }
+        setProducts((prev) => prev.filter((p) => p.id !== id));
+        showToast(formatProductCloudWriteError(err), "error");
+        return false;
+      }
     }
+
+    setLastAddedProductSignal((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      categories: [cleanProd.category, ...(cleanProd.extraCategories ?? [])],
+    }));
     showToast(
-      `เพิ่มสินค้า "${cleanProd.name}" เข้าคลังแล้ว (โดย ${cleanAddedBy})`,
+      `เพิ่มสินค้า "${cleanProd.name}" เข้าคลังและบันทึกขึ้นคลาวด์แล้ว (โดย ${cleanAddedBy})`,
       "add_box"
     );
+    return true;
   };
 
   // [TEMPORARY] Batch save handler for TempBatchPhotoImportModal
-  const handleAddProductsBatch = (
+  const handleAddProductsBatch = async (
     items: Omit<ProductItem, "id" | "updatedAt">[]
-  ) => {
-    if (!items || items.length === 0) return;
+  ): Promise<{
+    ok: boolean;
+    savedCount: number;
+    savedIndices: number[];
+    failedIndices: number[];
+    errorMessage?: string;
+  }> => {
+    if (!items || items.length === 0) {
+      return {
+        ok: false,
+        savedCount: 0,
+        savedIndices: [],
+        failedIndices: [],
+        errorMessage: "ไม่มีรายการสินค้าที่พร้อมบันทึก",
+      };
+    }
 
-    const createdList: ProductItem[] = [];
+    const baseNow = Date.now();
     const seenNewCats = new Set(categories);
+    const prepared: Array<{
+      index: number;
+      id: string;
+      cleanProd: Omit<ProductItem, "id" | "updatedAt">;
+      created: ProductItem;
+    }> = [];
 
-    for (const rawItem of items) {
+    items.forEach((rawItem, idx) => {
       const cleanAddedBy = (rawItem.addedBy || "").trim().slice(0, 80);
-      if (!cleanAddedBy) continue;
+      if (!cleanAddedBy) return;
       const cleanCat = (rawItem.category || "").trim();
       if (cleanCat && !seenNewCats.has(cleanCat)) {
         seenNewCats.add(cleanCat);
         handleAddCategory(cleanCat);
       }
-
       const cleanProd: Omit<ProductItem, "id" | "updatedAt"> = {
         ...rawItem,
         addedBy: cleanAddedBy,
       };
-      const id = makeId("prod");
-      createdList.push({
+      const id = `${makeId("prod")}-${idx}`;
+      const created: ProductItem = {
         ...cleanProd,
         id,
         updatedAt: "เมื่อสักครู่",
-      });
+        createdAtMillis: baseNow + (items.length - idx),
+      };
+      prepared.push({ index: idx, id, cleanProd, created });
+    });
 
-      if (cloudUser) {
-        runCloudWrite(
-          createProductDoc(cloudUser.uid, id, cleanProd),
-          "บันทึกสินค้าบางรายการลงคลาวด์ไม่สำเร็จ"
-        );
-      }
+    if (prepared.length === 0) {
+      return {
+        ok: false,
+        savedCount: 0,
+        savedIndices: [],
+        failedIndices: items.map((_, i) => i),
+        errorMessage: "กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนบันทึก",
+      };
     }
 
-    if (createdList.length === 0) return;
+    const savedIndices: number[] = [];
+    const failedIndices: number[] = [];
+    const savedProducts: ProductItem[] = [];
+    let firstErrorMessage: string | undefined;
 
-    setProducts((prev) => [...createdList, ...prev]);
+    if (cloudUser) {
+      await ensureCloudWorkspaceReadyForWrite();
+      // Write in small chunks so Safari/iOS long-polling stays reliable and every doc commits before closing
+      const CHUNK_SIZE = 4;
+      for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+        const chunk = prepared.slice(i, i + CHUNK_SIZE);
+        const results = await Promise.allSettled(
+          chunk.map((entry) =>
+            createProductDoc(cloudUser.uid, entry.id, entry.cleanProd)
+          )
+        );
+        results.forEach((res, offset) => {
+          const entry = chunk[offset];
+          if (res.status === "fulfilled") {
+            savedIndices.push(entry.index);
+            savedProducts.push(entry.created);
+          } else {
+            console.error("Cloud batch createProductDoc error:", res.reason);
+            if (isFirestoreOfflineError(res.reason)) {
+              savedIndices.push(entry.index);
+              savedProducts.push(entry.created);
+            } else {
+              failedIndices.push(entry.index);
+              if (!firstErrorMessage) {
+                firstErrorMessage = formatProductCloudWriteError(res.reason);
+              }
+            }
+          }
+        });
+      }
+    } else {
+      prepared.forEach((entry) => {
+        savedIndices.push(entry.index);
+        savedProducts.push(entry.created);
+      });
+    }
+
+    if (savedProducts.length > 0) {
+      setProducts((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const dedupedNew = savedProducts.filter((p) => !existingIds.has(p.id));
+        return [...dedupedNew, ...prev];
+      });
+      const addedCategories = Array.from(
+        new Set(
+          savedProducts.flatMap((p) => [
+            p.category,
+            ...(p.extraCategories ?? []),
+          ])
+        )
+      );
+      setLastAddedProductSignal((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        categories: addedCategories,
+      }));
+      stampSynced();
+    }
+
+    if (failedIndices.length > 0) {
+      const msg =
+        savedProducts.length > 0
+          ? `บันทึกสำเร็จ ${savedProducts.length} รายการ แต่ไม่สำเร็จ ${failedIndices.length} รายการ (${firstErrorMessage || "กรุณากดลองใหม่อีกครั้ง"})`
+          : firstErrorMessage ||
+            "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ กรุณากดลองใหม่อีกครั้ง";
+      showToast(msg, "error");
+      return {
+        ok: false,
+        savedCount: savedProducts.length,
+        savedIndices,
+        failedIndices,
+        errorMessage: msg,
+      };
+    }
+
     setShowTempBatchPhotoModal(false);
     showToast(
-      `เพิ่มสินค้าเข้าคลังแล้ว ${createdList.length} รายการ (จากการอัปโหลดหลายรูป)`,
+      `บันทึกสินค้าเข้าคลังและซิงค์ขึ้นคลาวด์แล้ว ${savedProducts.length} รายการ`,
       "add_box"
     );
+    return {
+      ok: true,
+      savedCount: savedProducts.length,
+      savedIndices,
+      failedIndices: [],
+    };
   };
 
   const handleRestockExistingProduct = (
@@ -2707,6 +2875,7 @@ function DenewStockApp() {
           ...newProductBody,
           id: newId,
           updatedAt: "รับเข้าเมื่อสักครู่",
+          createdAtMillis: Date.now() + newlyCreatedProducts.length,
         };
         newlyCreatedProducts.push(createdProduct);
 
@@ -2723,6 +2892,15 @@ function DenewStockApp() {
       ...newlyCreatedProducts,
       ...prev.map((p) => updatedProductsMap.get(p.id) ?? p),
     ]);
+    if (newlyCreatedProducts.length > 0) {
+      const createdCats = Array.from(
+        new Set(newlyCreatedProducts.map((p) => p.category))
+      );
+      setLastAddedProductSignal((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        categories: createdCats,
+      }));
+    }
 
     // 3. Always create a Stock-In History record (so both Owner & Staff can audit what came in, when, and under which bill number)
     const nowTime = new Date();
@@ -3297,6 +3475,56 @@ function DenewStockApp() {
     }
     const actorSuffix = staffName?.trim() ? ` (โดย ${staffName.trim()})` : "";
     showToast(`อัปเดตข้อมูลสินค้า "${updated.name}" แล้ว${actorSuffix}`, "save");
+  };
+
+  const handleQuickSaveProductPhoto = async (
+    productId: string,
+    payload: { imageUrl?: string; colors?: ProductColorVariant[] }
+  ): Promise<boolean> => {
+    const previous = products.find((p) => p.id === productId);
+    if (!previous) return false;
+    const patch: Partial<ProductItem> = {
+      updatedAt: "อัปเดตรูปเมื่อสักครู่",
+      ...(payload.imageUrl !== undefined ? { imageUrl: payload.imageUrl } : {}),
+      ...(payload.colors !== undefined ? { colors: payload.colors } : {}),
+    };
+    const mergedProduct: ProductItem = { ...previous, ...patch };
+    setProducts((prev) =>
+      prev.map((p) => (p.id === productId ? mergedProduct : p))
+    );
+    setEditingProduct((prev) =>
+      prev && prev.id === productId ? { ...prev, ...patch } : prev
+    );
+    syncOrdersWithUpdatedProduct(mergedProduct, previous.sku);
+
+    if (cloudUser) {
+      try {
+        await updateProductDoc(cloudUser.uid, productId, {
+          ...(payload.imageUrl !== undefined
+            ? { imageUrl: payload.imageUrl || "" }
+            : {}),
+          ...(payload.colors !== undefined ? { colors: payload.colors } : {}),
+          updatedAtLabel: "อัปเดตรูปเมื่อสักครู่",
+        });
+        stampSynced();
+      } catch (err) {
+        console.error("Cloud quick photo save error:", err);
+        if (isFirestoreOfflineError(err)) {
+          showToast("บันทึกรูปไว้ในเครื่องชั่วคราว (ออฟไลน์)", "cloud_off");
+          return true;
+        }
+        setProducts((prev) =>
+          prev.map((p) => (p.id === productId ? previous : p))
+        );
+        setEditingProduct((prev) =>
+          prev && prev.id === productId ? previous : prev
+        );
+        showToast(formatProductCloudWriteError(err), "error");
+        return false;
+      }
+    }
+    showToast("บันทึกรูปสินค้าลงคลังแล้ว", "cloud_done");
+    return true;
   };
 
   const handleRequestStockChange = (
@@ -5991,6 +6219,7 @@ function DenewStockApp() {
             onSelectProduct={(prod) => setEditingProduct(prod)}
             onDeleteProduct={handleDeleteProduct}
             onDeleteCategory={handleDeleteCategory}
+            lastAddedProductSignal={lastAddedProductSignal}
           />
         )}
 
@@ -6372,6 +6601,7 @@ function DenewStockApp() {
           onClose={() => setEditingProduct(null)}
           onUpdateOwner={handleUpdateProductOwner}
           onUpdateProductDetails={handleUpdateProductDetails}
+          onQuickSavePhoto={handleQuickSaveProductPhoto}
           onRequestStockChange={handleRequestStockChange}
           onDeleteProduct={handleDeleteProduct}
           onMoveProductCategory={(productId, targetCategory) =>

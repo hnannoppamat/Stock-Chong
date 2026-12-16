@@ -38,7 +38,9 @@ interface AddProductModalProps {
     }
   ) => void;
   onClose: () => void;
-  onSave: (product: Omit<ProductItem, "id" | "updatedAt">) => void;
+  onSave: (
+    product: Omit<ProductItem, "id" | "updatedAt">
+  ) => void | boolean | Promise<void | boolean>;
 }
 
 function normalizeSkuKey(raw: string): string {
@@ -66,8 +68,18 @@ export function AddProductModal({
 
   const addedByInputRef = useRef<HTMLInputElement>(null);
 
-  const [addedBy, setAddedBy] = useState("");
+  const [addedBy, setAddedBy] = useState(() => {
+    try {
+      return (
+        window.localStorage.getItem("denewstock_last_staff_name_v1") || ""
+      );
+    } catch {
+      return "";
+    }
+  });
   const [addedByError, setAddedByError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [sku, setSku] = useState("");
   const [category, setCategory] = useState(categories[0] || "กระเป๋าสะพายข้าง");
@@ -462,11 +474,38 @@ export function AddProductModal({
     };
   };
 
-  const finalizeCreateNewProduct = () => {
+  const finalizeCreateNewProduct = async () => {
+    if (isSaving) return;
+    setSaveError(null);
     const payload = buildProductPayload();
-    onSave(payload);
-    setShowDuplicateSkuModal(false);
-    onClose();
+    try {
+      window.localStorage.setItem(
+        "denewstock_last_staff_name_v1",
+        payload.addedBy || ""
+      );
+    } catch {
+      // ignore storage errors
+    }
+    setIsSaving(true);
+    try {
+      const result = await onSave(payload);
+      if (result === false) {
+        setShowDuplicateSkuModal(false);
+        setSaveError("บันทึกสินค้าลงคลาวด์ไม่สำเร็จ กรุณากดลองใหม่อีกครั้ง");
+        return;
+      }
+      setShowDuplicateSkuModal(false);
+      onClose();
+    } catch (err) {
+      setShowDuplicateSkuModal(false);
+      setSaveError(
+        err instanceof Error && err.message
+          ? err.message
+          : "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ กรุณากดลองใหม่อีกครั้ง"
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleSelectExistingDuplicate = (existing: ProductItem) => {
@@ -474,8 +513,17 @@ export function AddProductModal({
     if (!cleanAddedBy) {
       setShowDuplicateSkuModal(false);
       setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนเลือกเพิ่มสต็อก");
+      addedByInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
       addedByInputRef.current?.focus();
       return;
+    }
+    try {
+      window.localStorage.setItem("denewstock_last_staff_name_v1", cleanAddedBy);
+    } catch {
+      // ignore
     }
     const payload = buildProductPayload();
     if (onRestockExistingProduct) {
@@ -501,10 +549,15 @@ export function AddProductModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isUploadingMainPhoto || uploadingColorIdx !== null) return;
+    if (isSaving || isUploadingMainPhoto || uploadingColorIdx !== null) return;
+    setSaveError(null);
     const cleanAddedBy = addedBy.trim().slice(0, 80);
     if (!cleanAddedBy) {
       setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้า");
+      addedByInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
       addedByInputRef.current?.focus();
       return;
     }
@@ -517,13 +570,29 @@ export function AddProductModal({
       return;
     }
 
-    finalizeCreateNewProduct();
+    void finalizeCreateNewProduct();
   };
+
+  const hasUnsavedDraft = Boolean(
+    imageUrl ||
+      sku.trim() ||
+      name.trim() ||
+      sellPrice.trim() ||
+      cost.trim() ||
+      selectedColors.length > 0 ||
+      isUploadingMainPhoto ||
+      uploadingColorIdx !== null ||
+      isSaving
+  );
 
   return (
     <div
       className="fixed inset-0 z-50 bg-inverse-surface/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={onClose}
+      onClick={() => {
+        if (!hasUnsavedDraft) {
+          onClose();
+        }
+      }}
     >
       <div
         className="w-full sm:max-w-md bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-md max-h-[90vh] flex flex-col overflow-hidden"
@@ -1790,28 +1859,47 @@ export function AddProductModal({
             />
           </div>
 
+          {(saveError || addedByError) && (
+            <div
+              role="alert"
+              className="rounded-xl bg-error-container/45 border border-error/50 px-3 py-2 text-[12px] font-semibold text-error flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[16px] shrink-0">
+                error
+              </span>
+              <span className="flex-1">{saveError || addedByError}</span>
+            </div>
+          )}
+
           <div className="flex items-center gap-2 pt-2">
             <button
               type="button"
+              disabled={isSaving}
               onClick={onClose}
-              className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[14px] cursor-pointer"
+              className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface font-semibold text-[14px] cursor-pointer disabled:opacity-50"
             >
               ยกเลิก
             </button>
             <button
               type="submit"
-              disabled={isUploadingMainPhoto || uploadingColorIdx !== null}
+              disabled={
+                isSaving || isUploadingMainPhoto || uploadingColorIdx !== null
+              }
               className="flex-[1.5] h-11 rounded-xl bg-primary text-on-primary font-semibold text-[14px] shadow-md active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
             >
-              {(isUploadingMainPhoto || uploadingColorIdx !== null) && (
+              {(isSaving ||
+                isUploadingMainPhoto ||
+                uploadingColorIdx !== null) && (
                 <span className="material-symbols-outlined text-[18px] animate-spin">
                   progress_activity
                 </span>
               )}
               <span>
-                {isUploadingMainPhoto || uploadingColorIdx !== null
-                  ? uploadStageLabel
-                  : "บันทึกสินค้าใหม่"}
+                {isSaving
+                  ? "กำลังบันทึกลงคลาวด์..."
+                  : isUploadingMainPhoto || uploadingColorIdx !== null
+                    ? uploadStageLabel
+                    : "บันทึกสินค้าใหม่"}
               </span>
             </button>
           </div>
@@ -1825,7 +1913,7 @@ export function AddProductModal({
           candidates={matchingExistingProducts}
           allowCreateNew
           onSelectProduct={handleSelectExistingDuplicate}
-          onCreateNew={finalizeCreateNewProduct}
+          onCreateNew={() => void finalizeCreateNewProduct()}
           onClose={() => setShowDuplicateSkuModal(false)}
         />
       )}

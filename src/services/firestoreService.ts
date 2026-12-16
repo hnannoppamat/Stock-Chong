@@ -1163,94 +1163,162 @@ export function subscribeProducts(
   uid: string,
   onData: (products: ProductItem[]) => void,
   onError: (err: unknown) => void,
-  maxItems = 500
+  maxItems = 2000
 ) {
   const path = `users/${uid}/products`;
-  const q = query(
+  let activeUnsub: (() => void) | null = null;
+  let unsubscribed = false;
+
+  const mapSnapshot = (snapshot: {
+    docs: Array<{
+      id: string;
+      metadata?: { hasPendingWrites?: boolean };
+      data: (options?: { serverTimestamps?: "estimate" | "previous" | "none" }) => Record<string, unknown>;
+    }>;
+  }): ProductItem[] => {
+    const withTime = snapshot.docs.map((d) => {
+      const data = (
+        typeof d.data === "function"
+          ? d.data({ serverTimestamps: "estimate" })
+          : {}
+      ) as Record<string, any>;
+      const isPending = Boolean(d.metadata?.hasPendingWrites);
+      const createdMs =
+        data.createdAt && typeof data.createdAt.toMillis === "function"
+          ? data.createdAt.toMillis()
+          : 0;
+      const updatedMs =
+        data.updatedAt && typeof data.updatedAt.toMillis === "function"
+          ? data.updatedAt.toMillis()
+          : 0;
+      const idTsMatch = d.id.match(/(\d{10,13})/);
+      const idMs = idTsMatch ? Number(idTsMatch[1]) : 0;
+      const sortMs =
+        createdMs ||
+        (isPending ? Math.max(idMs, Date.now()) : 0) ||
+        idMs ||
+        updatedMs;
+      const item: ProductItem = {
+        id: d.id,
+        name: String(data.name || ""),
+        sku: String(data.sku || ""),
+        origin: data.origin === "th" ? "th" : "cn",
+        category: String(data.category || "ทั่วไป"),
+        extraCategories: (() => {
+          const cleaned = sanitizeExtraCategories(
+            String(data.category || "ทั่วไป"),
+            Array.isArray(data.extraCategories) ? data.extraCategories : undefined
+          );
+          return cleaned.length > 0 ? cleaned : undefined;
+        })(),
+        stock: Number(data.stock || 0),
+        lowThreshold: Number(data.lowThreshold || 10),
+        landedCostThb: Number(data.landedCostThb || 0),
+        cnyUnitPrice: typeof data.cnyUnitPrice === "number" ? data.cnyUnitPrice : undefined,
+        freightPerUnitThb:
+          typeof data.freightPerUnitThb === "number" ? data.freightPerUnitThb : undefined,
+        sellPriceThb: Number(data.sellPriceThb || 0),
+        imageUrl: typeof data.imageUrl === "string" ? data.imageUrl : undefined,
+        thumbUrl: typeof data.thumbUrl === "string" ? data.thumbUrl : undefined,
+        mediumUrl: typeof data.mediumUrl === "string" ? data.mediumUrl : undefined,
+        image: typeof data.image === "string" ? data.image : undefined,
+        colors: Array.isArray(data.colors)
+          ? (data.colors as ProductColorVariant[])
+          : undefined,
+        size:
+          typeof data.size === "string" && data.size.trim()
+            ? data.size.trim().slice(0, LIMITS.PRODUCT_SIZE_MAX)
+            : undefined,
+        material:
+          typeof data.material === "string" && data.material.trim()
+            ? data.material.trim().slice(0, LIMITS.PRODUCT_MATERIAL_MAX)
+            : undefined,
+        usageStyle:
+          typeof data.usageStyle === "string" && data.usageStyle.trim()
+            ? data.usageStyle.trim().slice(0, LIMITS.PRODUCT_USAGE_STYLE_MAX)
+            : undefined,
+        targetGender:
+          typeof data.targetGender === "string" && data.targetGender.trim()
+            ? data.targetGender.trim().slice(0, LIMITS.PRODUCT_TARGET_GENDER_MAX)
+            : undefined,
+        searchTags:
+          typeof data.searchTags === "string" && data.searchTags.trim()
+            ? data.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX)
+            : undefined,
+        restockStatus:
+          data.restockStatus === "waiting_restock" ||
+          data.restockStatus === "no_restock"
+            ? data.restockStatus
+            : undefined,
+        addedBy:
+          typeof data.addedBy === "string" && data.addedBy.trim()
+            ? data.addedBy.trim()
+            : undefined,
+        updatedAt: String(data.updatedAtLabel || "เมื่อสักครู่"),
+        createdAtMillis: sortMs > 0 ? sortMs : undefined,
+      };
+      return { item, sortMs, idMs };
+    });
+    withTime.sort(
+      (a, b) =>
+        b.sortMs - a.sortMs ||
+        b.idMs - a.idMs ||
+        b.item.id.localeCompare(a.item.id)
+    );
+    return withTime.map((entry) => entry.item);
+  };
+
+  const attachFallback = () => {
+    if (unsubscribed) return;
+    const fallbackLimit = Math.max(maxItems, 2000);
+    const fallbackQ = query(
+      collection(db, "users", uid, "products"),
+      where("ownerUid", "==", uid),
+      limit(fallbackLimit)
+    );
+    activeUnsub = onSnapshot(
+      fallbackQ,
+      (snapshot) => {
+        if (unsubscribed) return;
+        onData(mapSnapshot(snapshot));
+      },
+      (error) => {
+        if (unsubscribed) return;
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped);
+        }
+      }
+    );
+  };
+
+  const orderedQ = query(
     collection(db, "users", uid, "products"),
     where("ownerUid", "==", uid),
+    orderBy("createdAt", "desc"),
     limit(maxItems)
   );
-  return onSnapshot(
-    q,
+
+  activeUnsub = onSnapshot(
+    orderedQ,
     (snapshot) => {
-      const withTime = snapshot.docs.map((d) => {
-        const data = d.data();
-        const createdMs =
-          data.createdAt && typeof data.createdAt.toMillis === "function"
-            ? data.createdAt.toMillis()
-            : 0;
-        const updatedMs =
-          data.updatedAt && typeof data.updatedAt.toMillis === "function"
-            ? data.updatedAt.toMillis()
-            : 0;
-        const idTsMatch = d.id.match(/(\d{10,13})/);
-        const idMs = idTsMatch ? Number(idTsMatch[1]) : 0;
-        const sortMs = createdMs || updatedMs || idMs;
-        const item: ProductItem = {
-          id: d.id,
-          name: String(data.name || ""),
-          sku: String(data.sku || ""),
-          origin: data.origin === "th" ? "th" : "cn",
-          category: String(data.category || "ทั่วไป"),
-          extraCategories: (() => {
-            const cleaned = sanitizeExtraCategories(
-              String(data.category || "ทั่วไป"),
-              Array.isArray(data.extraCategories) ? data.extraCategories : undefined
-            );
-            return cleaned.length > 0 ? cleaned : undefined;
-          })(),
-          stock: Number(data.stock || 0),
-          lowThreshold: Number(data.lowThreshold || 10),
-          landedCostThb: Number(data.landedCostThb || 0),
-          cnyUnitPrice: typeof data.cnyUnitPrice === "number" ? data.cnyUnitPrice : undefined,
-          freightPerUnitThb:
-            typeof data.freightPerUnitThb === "number" ? data.freightPerUnitThb : undefined,
-          sellPriceThb: Number(data.sellPriceThb || 0),
-          imageUrl: typeof data.imageUrl === "string" ? data.imageUrl : undefined,
-          thumbUrl: typeof data.thumbUrl === "string" ? data.thumbUrl : undefined,
-          mediumUrl: typeof data.mediumUrl === "string" ? data.mediumUrl : undefined,
-          image: typeof data.image === "string" ? data.image : undefined,
-          colors: Array.isArray(data.colors)
-            ? (data.colors as ProductColorVariant[])
-            : undefined,
-          size:
-            typeof data.size === "string" && data.size.trim()
-              ? data.size.trim().slice(0, LIMITS.PRODUCT_SIZE_MAX)
-              : undefined,
-          material:
-            typeof data.material === "string" && data.material.trim()
-              ? data.material.trim().slice(0, LIMITS.PRODUCT_MATERIAL_MAX)
-              : undefined,
-          usageStyle:
-            typeof data.usageStyle === "string" && data.usageStyle.trim()
-              ? data.usageStyle.trim().slice(0, LIMITS.PRODUCT_USAGE_STYLE_MAX)
-              : undefined,
-          targetGender:
-            typeof data.targetGender === "string" && data.targetGender.trim()
-              ? data.targetGender.trim().slice(0, LIMITS.PRODUCT_TARGET_GENDER_MAX)
-              : undefined,
-          searchTags:
-            typeof data.searchTags === "string" && data.searchTags.trim()
-              ? data.searchTags.trim().slice(0, LIMITS.SEARCH_TAGS_MAX)
-              : undefined,
-          restockStatus:
-            data.restockStatus === "waiting_restock" ||
-            data.restockStatus === "no_restock"
-              ? data.restockStatus
-              : undefined,
-          addedBy:
-            typeof data.addedBy === "string" && data.addedBy.trim()
-              ? data.addedBy.trim()
-              : undefined,
-          updatedAt: String(data.updatedAtLabel || "เมื่อสักครู่"),
-        };
-        return { item, sortMs };
-      });
-      withTime.sort((a, b) => b.sortMs - a.sortMs);
-      onData(withTime.map((entry) => entry.item));
+      if (unsubscribed) return;
+      onData(mapSnapshot(snapshot));
     },
     (error) => {
+      if (unsubscribed) return;
+      const code = (error as { code?: string })?.code || "";
+      const msg = String((error as { message?: string })?.message || "").toLowerCase();
+      if (code === "failed-precondition" || msg.includes("index")) {
+        try {
+          activeUnsub?.();
+        } catch {
+          // ignore
+        }
+        attachFallback();
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (wrapped) {
@@ -1258,6 +1326,15 @@ export function subscribeProducts(
       }
     }
   );
+
+  return () => {
+    unsubscribed = true;
+    try {
+      activeUnsub?.();
+    } catch {
+      // ignore
+    }
+  };
 }
 
 export function subscribeOrders(

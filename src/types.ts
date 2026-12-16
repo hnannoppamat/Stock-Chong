@@ -117,6 +117,7 @@ export interface ProductItem {
   restockStatus?: "waiting_restock" | "no_restock";
   addedBy?: string;
   updatedAt: string;
+  createdAtMillis?: number;
 }
 
 export interface OrderItem {

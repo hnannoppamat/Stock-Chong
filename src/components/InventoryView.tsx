@@ -79,6 +79,15 @@ interface InventoryViewProps {
   onSelectProduct: (product: ProductItem) => void;
   onDeleteProduct: (productId: string) => void;
   onDeleteCategory: (categoryName: string) => void;
+  lastAddedProductSignal?: { seq: number; categories: string[] } | null;
+}
+
+function getProductCreatedTime(p: ProductItem): number {
+  if (typeof p.createdAtMillis === "number" && Number.isFinite(p.createdAtMillis)) {
+    return p.createdAtMillis;
+  }
+  const match = p.id.match(/(\d{10,13})/);
+  return match ? Number(match[1]) : 0;
 }
 
 function escapeRegExp(value: string): string {
@@ -134,7 +143,9 @@ export const InventoryView = memo(function InventoryView({
   onSelectProduct,
   onDeleteProduct,
   onDeleteCategory,
+  lastAddedProductSignal,
 }: InventoryViewProps) {
+  const topOfInventoryRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [visibleCount, setVisibleCount] = useState(INVENTORY_INITIAL_BATCH);
@@ -593,7 +604,12 @@ export const InventoryView = memo(function InventoryView({
       return matchesSearch && matchesStock;
     });
 
-    if (sortMode === "default") return list;
+    if (sortMode === "default") {
+      return list
+        .map((item, idx) => ({ item, idx, ts: getProductCreatedTime(item) }))
+        .sort((a, b) => b.ts - a.ts || a.idx - b.idx)
+        .map((entry) => entry.item);
+    }
 
     return [...list].sort((a, b) => {
       switch (sortMode) {
@@ -620,6 +636,27 @@ export const InventoryView = memo(function InventoryView({
     sortMode,
     assistantMatchIds,
   ]);
+
+  useEffect(() => {
+    if (!lastAddedProductSignal?.seq) return;
+    setSortMode("default");
+    setSearchQuery("");
+    setAssistantMatchIds(null);
+    setStockFilter("all");
+    setSelectedCategory((prevCat) => {
+      if (prevCat === "ทั้งหมด") return prevCat;
+      const matchesAdded = lastAddedProductSignal.categories.some(
+        (c) => c.trim().toLowerCase() === prevCat.trim().toLowerCase()
+      );
+      return matchesAdded ? prevCat : "ทั้งหมด";
+    });
+    window.requestAnimationFrame(() => {
+      topOfInventoryRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }, [lastAddedProductSignal?.seq, lastAddedProductSignal?.categories]);
 
   useEffect(() => {
     setVisibleCount(
@@ -768,7 +805,7 @@ export const InventoryView = memo(function InventoryView({
   };
 
   return (
-    <div className="flex flex-col w-full gap-3.5 pb-24">
+    <div ref={topOfInventoryRef} className="flex flex-col w-full gap-3.5 pb-24">
 
       {/* Inventory / Stock-In History Sub-Navigation Switcher */}
       {onOpenStockHistory && (
@@ -1146,7 +1183,7 @@ export const InventoryView = memo(function InventoryView({
                   <div className="flex flex-col gap-1">
                     {(
                       [
-                        { id: "default", label: "ค่าเริ่มต้น (ไม่จัดเรียง)" },
+                        { id: "default", label: "เพิ่มเข้าใหม่ล่าสุด (อยู่บนสุด)" },
                         { id: "stock_asc", label: "สต็อกน้อย → มาก" },
                         { id: "stock_desc", label: "สต็อกมาก → น้อย" },
                         { id: "name_asc", label: "ชื่อสินค้า ก–ฮ" },

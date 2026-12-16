@@ -8,13 +8,23 @@ import { uploadPhoto } from "../../utils/image";
 import { sanitizeExtraCategories } from "../../utils/productCategories";
 import { PRESET_COLORS } from "./modalConstants";
 
+export interface BatchProductSaveResult {
+  ok: boolean;
+  savedCount: number;
+  savedIndices: number[];
+  failedIndices: number[];
+  errorMessage?: string;
+}
+
 interface TempBatchPhotoImportModalProps {
   role: RoleMode;
   products: ProductItem[];
   categories: string[];
   staffNames?: string[];
   onAddCategory: (categoryName: string) => void;
-  onSaveBatch: (items: Omit<ProductItem, "id" | "updatedAt">[]) => void;
+  onSaveBatch: (
+    items: Omit<ProductItem, "id" | "updatedAt">[]
+  ) => void | BatchProductSaveResult | Promise<void | BatchProductSaveResult>;
   onClose: () => void;
 }
 
@@ -109,8 +119,18 @@ export function TempBatchPhotoImportModal({
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
-  const [addedBy, setAddedBy] = useState("");
+  const [addedBy, setAddedBy] = useState(() => {
+    try {
+      return (
+        window.localStorage.getItem("denewstock_last_staff_name_v1") || ""
+      );
+    } catch {
+      return "";
+    }
+  });
   const [addedByError, setAddedByError] = useState("");
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
+  const [saveBatchError, setSaveBatchError] = useState<string | null>(null);
 
   // Batch-level category selector (import one category at a time)
   const [batchCategory, setBatchCategory] = useState(
@@ -583,12 +603,23 @@ export function TempBatchPhotoImportModal({
 
   const isAnalyzingBatch = stats.aiWorking > 0;
 
-  const handleSaveSelected = () => {
+  const handleSaveSelected = async () => {
+    if (isSavingBatch) return;
+    setSaveBatchError(null);
     const cleanAddedBy = addedBy.trim().slice(0, 80);
     if (!cleanAddedBy) {
       setAddedByError("กรุณาระบุชื่อผู้เพิ่มสินค้าก่อนบันทึก");
+      addedByInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
       addedByInputRef.current?.focus();
       return;
+    }
+    try {
+      window.localStorage.setItem("denewstock_last_staff_name_v1", cleanAddedBy);
+    } catch {
+      // ignore storage errors
     }
 
     const toSave = drafts.filter(
@@ -651,14 +682,56 @@ export function TempBatchPhotoImportModal({
       }
     );
 
-    onSaveBatch(payloads);
-    onClose();
+    setIsSavingBatch(true);
+    try {
+      const result = await onSaveBatch(payloads);
+      if (!mountedRef.current) return;
+      if (result && result.ok === false) {
+        if (result.savedIndices.length > 0) {
+          const savedDraftIds = new Set(
+            result.savedIndices
+              .map((idx) => toSave[idx]?.id)
+              .filter((id): id is string => Boolean(id))
+          );
+          setDrafts((prev) => {
+            prev.forEach((d) => {
+              if (savedDraftIds.has(d.id)) {
+                URL.revokeObjectURL(d.previewUrl);
+                previewUrlsRef.current.delete(d.previewUrl);
+              }
+            });
+            return prev.filter((d) => !savedDraftIds.has(d.id));
+          });
+        }
+        setSaveBatchError(
+          result.errorMessage ||
+            "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ กรุณากดลองใหม่อีกครั้ง"
+        );
+        return;
+      }
+      onClose();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setSaveBatchError(
+        err instanceof Error && err.message
+          ? err.message
+          : "บันทึกสินค้าลงคลาวด์ไม่สำเร็จ กรุณากดลองใหม่อีกครั้ง"
+      );
+    } finally {
+      if (mountedRef.current) {
+        setIsSavingBatch(false);
+      }
+    }
   };
 
   return (
     <div
       className="fixed inset-0 z-50 bg-on-surface/55 flex items-end md:items-center justify-center p-0 md:p-4"
-      onClick={onClose}
+      onClick={() => {
+        if (drafts.length === 0 && !isSavingBatch) {
+          onClose();
+        }
+      }}
     >
       <div
         role="dialog"
@@ -694,9 +767,10 @@ export function TempBatchPhotoImportModal({
           </div>
           <button
             type="button"
+            disabled={isSavingBatch}
             onClick={onClose}
             aria-label="ปิดหน้าต่าง"
-            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0"
+            className="h-9 px-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-[18px]">close</span>
             <span>ปิด</span>
@@ -1542,37 +1616,62 @@ export function TempBatchPhotoImportModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-outline-variant/30 bg-surface-container-low/60 flex items-center justify-between gap-2 flex-wrap shrink-0">
-          <span className="text-[12px] text-on-surface-variant tabular-nums">
-            {drafts.length === 0
-              ? `พร้อมเพิ่มสินค้าในหมวด "${batchCategory}"`
-              : isAnalyzingBatch
-                ? `AI กำลังอ่านรูป... (อ่านแล้ว ${stats.aiDone}/${drafts.length} รูป)`
-                : `เลือกนำเข้า ${stats.selectedReady} / ${drafts.length} รายการ (หมวด ${batchCategory})`}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-10 px-4 rounded-xl bg-surface-container text-on-surface-variant hover:text-on-surface text-[13px] font-semibold cursor-pointer"
+        <div className="px-5 py-3.5 border-t border-outline-variant/30 bg-surface-container-low/60 flex flex-col gap-2 shrink-0">
+          {(addedByError || saveBatchError) && (
+            <div
+              role="alert"
+              className="rounded-xl bg-error-container/45 border border-error/50 px-3 py-2 text-[12px] font-semibold text-error flex items-center gap-1.5"
             >
-              ยกเลิก
-            </button>
-            <button
-              type="button"
-              disabled={
-                isUploadingBatch || isAnalyzingBatch || stats.selectedReady === 0
-              }
-              onClick={handleSaveSelected}
-              className="h-10 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                done_all
+              <span className="material-symbols-outlined text-[16px] shrink-0">
+                error
               </span>
-              <span>
-                บันทึกเข้าคลังทั้งหมด ({stats.selectedReady} รายการ)
-              </span>
-            </button>
+              <span className="flex-1">{saveBatchError || addedByError}</span>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[12px] text-on-surface-variant tabular-nums">
+              {isSavingBatch
+                ? `กำลังบันทึกและซิงค์ขึ้นคลาวด์ ${stats.selectedReady} รายการ... กรุณาอย่าเพิ่งรีเฟรชหน้า`
+                : drafts.length === 0
+                  ? `พร้อมเพิ่มสินค้าในหมวด "${batchCategory}"`
+                  : isAnalyzingBatch
+                    ? `AI กำลังอ่านรูป... (อ่านแล้ว ${stats.aiDone}/${drafts.length} รูป)`
+                    : `เลือกนำเข้า ${stats.selectedReady} / ${drafts.length} รายการ (หมวด ${batchCategory})`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isSavingBatch}
+                onClick={onClose}
+                className="h-10 px-4 rounded-xl bg-surface-container text-on-surface-variant hover:text-on-surface text-[13px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isSavingBatch ||
+                  isUploadingBatch ||
+                  isAnalyzingBatch ||
+                  stats.selectedReady === 0
+                }
+                onClick={() => void handleSaveSelected()}
+                className="h-10 px-5 rounded-xl bg-primary hover:bg-primary-dim text-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <span
+                  className={`material-symbols-outlined text-[18px] ${
+                    isSavingBatch ? "animate-spin" : ""
+                  }`}
+                >
+                  {isSavingBatch ? "progress_activity" : "done_all"}
+                </span>
+                <span>
+                  {isSavingBatch
+                    ? "กำลังบันทึกลงคลาวด์..."
+                    : `บันทึกเข้าคลังทั้งหมด (${stats.selectedReady} รายการ)`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
